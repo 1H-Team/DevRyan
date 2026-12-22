@@ -1587,7 +1587,10 @@ keep spawning Git (research file 28, section 5).
   freshen with `utimes`, else up to five attempts of recursive `mkdir`,
   `stat`, `tmp_obj_<uuid>` written `wx` with mode 0o444, `link` (`EEXIST`
   is success), and always `unlink` of the temporary; `ENOENT`, or `EINVAL`
-  when the fan-out directory was removed or replaced, retries. Never synced.
+  when the fan-out directory was removed or replaced, retries. One intended
+  difference: `ENOENT` from the `mkdir` itself, which `git prune` causes by
+  removing the empty fan-out directory while `mkdir` looks at it, is one of
+  the five attempts, where the JavaScript throws it. Never synced.
   The zlib bytes are `miniz_oxide` at level 6 and differ from Node's zlib for
   most objects; **identity is the object id**, and the tests compare objects
   by content and id, never as files.
@@ -3400,14 +3403,18 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   is refused, `ledger_native_methods`), within 10 s (`nativeReadyTimeoutMs` tunes it for
   tests). Both ledgers order staged keys and restore rows by code unit
   (decision D25, X2a), so no default locale is refused.
-- **Fatal errors.** Any refusal above, a spawn error, an exit before
-  `ready`, a corrupt or foreign first line, no `ready` in time, and three
-  exits of a started process within 10 minutes (the next start is refused)
-  are fatal for the host's life: journaled once as `{phase:
+- **Failed starts.** An exit before `ready` and no `ready` in time are
+  journaled (`ledger_native_exit`, `ledger_native_ready_timeout`, not fatal)
+  and count against the same limit as an exit of a started process. The calls
+  that waited for that start go to the next one: they were never sent, so none
+  runs twice, and the limit bounds their wait at three starts.
+- **Fatal errors.** Any refusal above, a spawn error, a corrupt or foreign
+  first line, and three exits or failed starts within 10 minutes (the next
+  start is refused) are fatal for the host's life: journaled once as `{phase:
   'ledger_native', state: 'failed', code: 'ledger_native_<cause>', fatal:
   true, ...detail}` (`platform`, `missing`, `provenance`, `protocol`,
-  `build`, `hash`, `spawn`, `exit`, `corrupt`, `handshake`, `methods`,
-  `ready_timeout`, `crash_loop` with `exits` and `windowMs`), and every call
+  `build`, `hash`, `spawn`, `corrupt`, `handshake`, `methods`,
+  `crash_loop` with `exits` and `windowMs`), and every call
   then, including those that waited for that start, fails with
   `mutation_runtime_unavailable` (503) whose cause is
   `Error('devryan-ledger failed: <code>')` with that code. The host never

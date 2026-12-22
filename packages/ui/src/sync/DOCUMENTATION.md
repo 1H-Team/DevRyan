@@ -153,6 +153,16 @@ baseline checks remain separate. Stream disconnect invalidates runtime
 capabilities; successful reconnect refreshes authoritative `/health` identity
 and flags without subscribing the provider root to capability state.
 
+A lost stream of a page the local server serves (`isDesktopLocalOriginActive`)
+may mean the server has stopped: it ends with its edge and nothing restarts it.
+`local-server-watch.ts` probes `/health` every two seconds while the stream is
+down and, after five refused connections in a row, `LocalServerStoppedNotice`
+sets the config store's `localServerStopped`: a lasting notice says to quit and
+reopen DevRyan, and sends fail with the same text instead of asking to wait for
+a reconnection. Any HTTP answer or a reconnection clears it. Remote pages
+(tunnel, LAN, a remote instance's forwarded port) are never probed, and a sleep
+or a probe without an answer starts the count again.
+
 Creating a directory store and bootstrapping its OpenCode runtime are separate
 operations. `useDirectoryStore()` and explicit-directory `useSession()` reads
 grant bootstrap authority only when the normalized requested directory equals

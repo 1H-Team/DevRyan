@@ -35,3 +35,15 @@ test('a lost reference names its ledger and record key by identifier only', () =
       .toEqual({ code: 'bundle_message_reference_lost' });
   expect(describeReferenceFailure({ code: 'bundle_message_reference_lost' })).not.toContain('Record:');
 });
+
+test('edge and ledger codes reach the copied diagnostics, and only their codes', () => {
+  for (const code of ['edge_native_missing', 'edge_native_hash', 'edge_ready_timeout', 'ledger_native_exit', 'ledger_native_crash_loop'])
+    expect(JSON.parse(startupDiagnosticSummary({ code, message: '/private/token', stack: '/private/stack', path: '/private/path' }))).toEqual({ code });
+  for (const code of ['edge_/private/token', 'edge_native missing', 'edge_', 'EDGE_NATIVE', 'ledger_native_exit\n/private', 'ledger_' + 'a'.repeat(101), 'xedge_native_missing', 'EADDRINUSE'])
+    expect(JSON.parse(startupDiagnosticSummary({ code }))).toEqual({ code: 'opencode_startup_failed' });
+  // The ledger's own code is the cause of the error its calls reject with; no other cause is read.
+  const cause = { code: 'ledger_native_hash', message: '/private/token' };
+  expect(JSON.parse(startupDiagnosticSummary({ code: 'mutation_runtime_unavailable', cause }))).toEqual({ code: 'ledger_native_hash' });
+  for (const code of ['worker_exit', 'ledger_/private/token', 'native_other'])
+    expect(JSON.parse(startupDiagnosticSummary({ code: 'mutation_runtime_unavailable', cause: { code } }))).toEqual({ code: 'opencode_startup_failed' });
+});

@@ -13,8 +13,9 @@
 //!
 //! `--hold` (Electron): the secrets descriptor carries `{"key":"<base64>"}`;
 //! the server runs in the parent's process. The edge binds, prints its ready
-//! line, and resets every connection until `go` arrives on stdin; `stop` or the
-//! end of stdin stops it. With `--shell` the edge also connects to Electron's
+//! line, and resets every connection until `go` arrives on stdin, which it
+//! answers with `open` once connections are forwarded (`open-refused` for an
+//! unknown profile, and it stays held); `stop` or the end of stdin stops it. With `--shell` the edge also connects to Electron's
 //! shell channel `DIR/s.sock` (crates/edge/src/shell.rs) and proves the key
 //! before it reports ready; a channel it cannot open refuses the start. The
 //! secrets may then also carry `browserCdpDiscoveryToken`, held for the rows
@@ -29,8 +30,8 @@
 //! command sets its send and receive buffers (sys::UPSTREAM_SOCKET_BUFFER),
 //! which every connection it accepts takes, and prints `tuned` with the sizes.
 //!
-//! Output on stdout is one JSON object per line (`ready`, `child-exited`,
-//! `stopped`). No key, password or environment value is ever printed.
+//! Output on stdout is one JSON object per line (`ready`, `open`,
+//! `open-refused`, `child-exited`, `stopped`). No key, password or environment value is ever printed.
 //!
 //! Exit codes: 0 stopped cleanly, 2 refused (a bad option or address, a child
 //! that could not start or never got ready), 3 the child or its watchdog died.
@@ -365,8 +366,12 @@ fn serve(args: &Args) -> Result<u8, String> {
                 match line.as_deref().map(str::trim) {
                     Ok("stop") | Err(_) => break,
                     Ok(command) if command == "go" || command.starts_with("go ") => match Front::named(command.strip_prefix("go ").map(str::trim)) {
-                        Some(front) => opening.open_as(front),
-                        None => eprintln!("{}", json!({ "event": "unknown-profile" })),
+                        // The parent reports ready only after this line: before it a connection is reset.
+                        Some(front) => {
+                            opening.open_as(front);
+                            emit(json!({ "event": "open" }));
+                        }
+                        None => emit(json!({ "event": "open-refused", "reason": "unknown-profile" })),
                     },
                     Ok(_) => {}
                 }

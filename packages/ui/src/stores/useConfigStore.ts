@@ -634,6 +634,8 @@ interface ConfigStore {
     hasEverConnected: boolean;
     connectionPhase: "connecting" | "connected" | "reconnecting";
     lastDisconnectReason: string | null;
+    /** The local server refuses connections and will not come back by itself (sync/local-server-watch.ts). */
+    localServerStopped: boolean;
     isInitialized: boolean;
     initializationLoadStatus: ConfigLoadStatus;
     initializationLoadError: string | undefined;
@@ -842,6 +844,7 @@ export const useConfigStore = create<ConfigStore>()(
                 hasEverConnected: false,
                 connectionPhase: "connecting",
                 lastDisconnectReason: null,
+                localServerStopped: false,
                 isInitialized: false,
                 initializationLoadStatus: "idle",
                 initializationLoadError: undefined,

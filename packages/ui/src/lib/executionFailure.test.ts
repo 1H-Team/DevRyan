@@ -7,6 +7,16 @@ test('explains typed startup failures and preserves uncertainty about cleanup', 
   expect(describeExecutionFailure('provider error')).toBeUndefined();
 });
 
+// The code also means a failed read of the OpenCode session, with a healthy file-change service.
+test('an unavailable mutation runtime names no part as the culprit, and says to retry and to restart DevRyan', () => {
+  const text = describeExecutionFailure('Error: mutation_runtime_unavailable');
+  expect(text).toContain('could not prepare this work\'s file changes');
+  expect(text).not.toContain('service');
+  expect(text).toContain('Retry');
+  expect(text).toContain('restart DevRyan');
+  expect(text).toContain('(mutation_runtime_unavailable)');
+});
+
 describe('characterization (CT1)', () => {
   test('describeExecutionRecoveryFailure answers only for its two fences and names its own code', () => {
     expect(describeExecutionRecoveryFailure('provider error')).toBeUndefined();

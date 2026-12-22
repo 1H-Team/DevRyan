@@ -32,10 +32,13 @@
 // refused (`ledger_native_protocol`): it serves no change service. Then the
 // handshake: the protocol, the provenance's build and every method of both
 // services (`ledger_native_methods` when one is missing), within 10 s.
-// There is no fallback. A refusal, a spawn failure, an exit, a corrupt line
-// or a 10 s wait before `ready`, and three exits of a started child within
-// 10 minutes are fatal for the owner and so for every service (decision
-// OD-1, shared fate): the owner journals it once (`ledger_native` /
+// There is no fallback. An exit before `ready` and a 10 s wait for it are
+// failed starts: each is journaled and counts as an exit of a started child
+// does, and the calls that waited go to the next process (none was sent to
+// the failed one, so none runs twice). A refusal, a spawn failure and a
+// corrupt or foreign first line can never succeed: they are fatal at once,
+// as are three exits or failed starts within 10 minutes, for the owner and
+// so for every service (decision OD-1, shared fate): the owner journals it once (`ledger_native` /
 // `failed`, `ledger_native_<cause>`, `fatal: true`), starts no process
 // again, and every call from then on rejects with its service's unavailable
 // error (`mutation_runtime_unavailable` or `session_changes_unavailable`,
@@ -97,6 +100,8 @@ export const NATIVE_LEDGER_READY_TIMEOUT_MS = 10_000;
 export const NATIVE_LEDGER_CRASH_LIMIT = 3;
 export const NATIVE_LEDGER_CRASH_WINDOW_MS = 10 * 60_000;
 const CLOSE_GRACE_MS = 2_000;
+// Starts that may succeed the next time; every other refusal would repeat.
+const FAILED_STARTS = new Set(['ledger_native_exit', 'ledger_native_ready_timeout']);
 
 // Packaged apps load this module from app.asar; the binary is one of the
 // unpacked files beside it, as the worker script is.
@@ -436,7 +441,14 @@ export function createNativeLedgerOwner({ location, methods, storage }) {
         }
         fail(code || signal ? Object.assign(new Error(`worker exited with ${code ?? signal}`), { code: 'worker_exit' }) : undefined);
       } });
-    if (!started.ok) { if (!closed) failFatally(started.code); return; }
+    if (!started.ok) {
+      if (closed) return;
+      if (!FAILED_STARTS.has(started.code)) { failFatally(started.code); return; }
+      // Not fatal: the waiting calls ask again, up to the limit an exit counts against.
+      exits.push(Date.now());
+      journal({ state: 'failed', code: started.code });
+      return;
+    }
     if (closed) { started.endpoint.kill(); return; }
     live = started.endpoint;
     hold();
@@ -503,8 +515,9 @@ export function createNativeLedgerOwner({ location, methods, storage }) {
         },
         // The steady state calls the live process directly; a call that finds no
         // process waits for the start, in its caller's context, then goes to the
-        // process it started (prepared by its service first) or reports the
-        // start's fatal failure.
+        // process it started (prepared by its service first), asks for another
+        // start when that one failed (at most the crash limit's) or reports the
+        // owner's fatal failure. It is sent only to a process that is ready.
         dispatch(prepared) {
           if (fatal) return Promise.reject(fatalError ??= service.unavailable(fatal));
           if (released || closed) return Promise.reject(service.unavailable());

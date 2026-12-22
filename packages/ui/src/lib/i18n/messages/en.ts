@@ -21,6 +21,8 @@ export const dict = {
   'chat.reasoning.thoughtFor': 'Thought for {duration}',
   'chat.reasoning.expand': 'Expand reasoning',
   'chat.reasoning.collapse': 'Collapse reasoning',
+  'connection.localServerStopped.title': 'DevRyan’s local server has stopped',
+  'connection.localServerStopped.description': 'Running work was interrupted. Quit and reopen DevRyan to continue.',
   'chat.managedTasks.title': 'Agent Dispatch',
   'chat.managedTasks.child.open': 'Open Subtask',
   'chat.managedTasks.summary.preparing': 'Preparing...',

@@ -50,7 +50,12 @@ export const createServerStartupRuntime = (dependencies) => {
       const onListening = async () => {
         server.off('error', onError);
         try {
-          edge.ready?.(server);
+          // An edge that is not open yet resets every connection: announce nothing before it is.
+          // One that did not open fails the start, which stops this server (lib/edge/held.js).
+          if (await edge.ready?.(server) === false) {
+            resolve();
+            return;
+          }
         } catch (error) {
           reject(error);
           return;
