@@ -27,7 +27,6 @@
 //! Parse, stringify and drop all run with explicit stacks, so no input can
 //! exhaust a thread's stack.
 
-use crate::qs::Q;
 use devryan_config_text::js;
 
 /// The nesting (containers in a path from the root) beyond which V8's JSON.stringify with a gap runs out of stack
@@ -48,7 +47,6 @@ pub struct Variant {
     pub duplicate_last_place: bool,
     pub proto_dropped: bool,
     pub negative_zero_kept: bool,
-    pub form_holes_kept: bool,
     pub depth_limit: Option<usize>,
 }
 
@@ -60,7 +58,6 @@ const PLAIN: Variant = Variant {
     duplicate_last_place: false,
     proto_dropped: false,
     negative_zero_kept: false,
-    form_holes_kept: false,
     depth_limit: None,
 };
 
@@ -714,26 +711,6 @@ pub fn from_units(units: &[u16], limit: Option<usize>) -> Result<Parsed, Thrown>
     parse_limited(&wtf8_of_units(units), true, limit)
 }
 
-/// The object qs built (after its final `compact`, which drops the holes of its arrays).
-pub fn from_form(form: &Q) -> V {
-    match form {
-        Q::Str(text) if crate::plant::named("rv-form-number-coerce") && !text.is_empty() && text.iter().all(|unit| (0x30..=0x39).contains(unit)) => {
-            V::Num(String::from_utf16_lossy(text).parse().unwrap_or(0.0))
-        }
-        Q::Str(text) => V::Str(wtf8_of_units(text)),
-        Q::Arr(items) if variant().form_holes_kept => V::Arr(items.iter().map(|item| item.as_ref().map_or(V::Null, from_form)).collect()),
-        Q::Arr(items) => V::Arr(items.iter().flatten().map(from_form).collect()),
-        Q::Obj(props, _) => {
-            let mut object = Obj::new();
-            for (key, value) in props.entries() {
-                object.define(wtf8_of_units(&key), from_form(value));
-            }
-            object.settle();
-            V::Obj(Box::new(object))
-        }
-    }
-}
-
 // ------------------------------------------------------------------ stringify
 
 /// `JSON.stringify`'s quoting of a WTF-8 string.
@@ -834,8 +811,8 @@ fn indent(out: &mut Vec<u8>, gap: usize, level: usize) {
 }
 
 /// `JSON.stringify(value)` (`gap` 0) or `JSON.stringify(value, null, gap)`. Stops once the output passes `stop`
-/// bytes (the caller then only needs to know it is longer). The value's objects are settled (parse and
-/// [`from_form`] settle every object they finish).
+/// bytes (the caller then only needs to know it is longer). The value's objects are settled (parse
+/// settles every object it finishes).
 pub fn stringify(value: &V, gap: usize, stop: usize) -> Vec<u8> {
     enum Open<'a> {
         Arr(std::slice::Iter<'a, V>, bool),

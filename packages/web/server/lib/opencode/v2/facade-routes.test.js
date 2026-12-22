@@ -1,6 +1,7 @@
 import express from 'express';
 import request from '../../../test-supertest.js';
 import { describe, expect, it, vi } from 'vitest';
+import { createOpenCodeClient } from '../opencode-client/index.js';
 import { createOpenCodeV2FacadeRouter } from './facade-routes.js';
 import { buildDevryanPromptMetadata, buildV2PromptContent, buildV2PromptFingerprint, createOpenCodeAdmission, PROMPT_ORIGIN_HEADER } from './admission.js';
 
@@ -43,6 +44,115 @@ describe('gen-2 browser facade', () => {
     for (const path of ['path', 'global/config', 'provider', 'lsp']) expect((await request(app).get(`/api/${path}`)).status).toBe(200);
     expect(client.catalog.path).toHaveBeenCalledWith({ directory: '/workspace' }, expect.objectContaining({ directory: '/workspace' }));
     expect((await request(app).get('/api/lsp')).body).toEqual([]);
+  });
+
+  it('serves the config without set-cookie, passwd or secrets inside arrays', async () => {
+    const info = {
+      providers: { custom: {
+        name: 'Custom',
+        settings: {
+          baseURL: 'https://api.example.test', maxTokens: 4096, tokenizer: 'o200k', passwordless: true,
+          fallbacks: [{ baseURL: 'https://b.example.test', apiKey: 'fake-array-key', nested: [{ passwd: 'fake-deep-passwd', region: 'eu' }] }],
+        },
+        headers: { 'Set-Cookie': 'fake-set-cookie', 'X-Region': 'eu' },
+      } },
+      mcp: { servers: { db: {
+        type: 'local', command: ['db-mcp'],
+        environment: { DB_PASSWD: 'fake-env-passwd', passwd: 'fake-passwd', DB_HOST: 'localhost' },
+      } } },
+    };
+    const openCodeClient = createOpenCodeClient({
+      getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:12345' }),
+      fetchImpl: async () => Response.json([{ type: 'document', info }]),
+    });
+    const { app } = setup({ openCodeClient });
+    const response = await request(app).get('/api/config').expect(200);
+    expect(response.text).not.toContain('fake-');
+    expect(response.body.provider.custom.options).toEqual({
+      baseURL: 'https://api.example.test', maxTokens: 4096, tokenizer: 'o200k', passwordless: true,
+      fallbacks: [{ baseURL: 'https://b.example.test', nested: [{ region: 'eu' }] }],
+      headers: { 'X-Region': 'eu' },
+    });
+    expect(response.body.mcp.db.environment).toEqual({ DB_PASSWD: '', passwd: '', DB_HOST: '' });
+  });
+
+  it.each([
+    ['secretAccessKey', { providers: { p: { settings: { region: 'eu', accessKeyId: 'id', secretAccessKey: 'fake-secret' } } } },
+      (config) => config.provider.p.options, { region: 'eu', accessKeyId: 'id' }],
+    ['AWS_SECRET_ACCESS_KEY', { mcp: { servers: { s: { type: 'local', command: ['s'], environment: { AWS_REGION: 'eu', AWS_SECRET_ACCESS_KEY: 'fake-secret' } } } } },
+      (config) => config.mcp.s.environment, { AWS_REGION: '', AWS_SECRET_ACCESS_KEY: '' }],
+    ['privateKey and private_key', { providers: { p: { settings: { auth: { clientEmail: 'a@example.test', privateKey: 'fake-a', privateKeyId: 'id', private_key: 'fake-b' } } } } },
+      (config) => config.provider.p.options, { auth: { clientEmail: 'a@example.test', privateKeyId: 'id' } }],
+    ['plugin options', { plugins: ['a', { package: 'b', options: { region: 'eu', nested: [{ apiKey: 'fake-secret' }] } }] },
+      (config) => config.plugin, ['a', ['b', { region: 'eu', nested: [{}] }]]],
+    ['lsp environment and initialization', { lsp: { key: { command: ['l'], env: { LEVEL: '1', API_TOKEN: 'fake-a' }, initialization: { maxTokens: 8, password: 'fake-b' } }, off: { disabled: true } } },
+      (config) => config.lsp, { key: { command: ['l'], env: { LEVEL: '1' }, initialization: { maxTokens: 8 } }, off: { disabled: true } }],
+    ['formatter environment', { formatter: { token: { command: ['f'], environment: { LEVEL: '1', API_TOKEN: 'fake-secret' } } } },
+      (config) => config.formatter, { token: { command: ['f'], environment: { LEVEL: '1' } } }],
+    ['names that hold a secret word', {
+      providers: { p: {
+        settings: { secretKey: 'fake-a', accessKey: 'fake-b', encryptionKey: 'fake-c', apiKeys: ['fake-d'], tokens: { a: 'fake-e' }, promptCacheKey: 'chat', thinking: { budgetTokens: 16 } },
+        headers: { 'Ocp-Apim-Subscription-Key': 'fake-f', 'X-Region': 'eu' },
+      } },
+      mcp: { servers: { s: { type: 'local', command: ['s'], environment: {
+        STRIPE_SECRET_KEY: 'fake-g', SUPABASE_SERVICE_ROLE_KEY: 'fake-h', SSH_PASSPHRASE: 'fake-i',
+        DATABASE_URL: 'postgres://user:fake-j@db.example.test/app', DB_HOST: 'localhost',
+      } } } },
+    }, (config) => [config.provider.p.options, config.mcp.s.environment],
+    [{ promptCacheKey: 'chat', thinking: { budgetTokens: 16 }, headers: { 'X-Region': 'eu' } },
+      { STRIPE_SECRET_KEY: '', SUPABASE_SERVICE_ROLE_KEY: '', SSH_PASSPHRASE: '', DATABASE_URL: '', DB_HOST: '' }]],
+  ])('serves the config without a secret in %s', async (_name, info, select, expected) => {
+    const openCodeClient = createOpenCodeClient({
+      getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:12345' }),
+      fetchImpl: async () => Response.json([{ type: 'document', info }]),
+    });
+    const response = await request(setup({ openCodeClient }).app).get('/api/config').expect(200);
+    expect(response.text).not.toContain('fake-');
+    expect(select(response.body)).toEqual(expected);
+  });
+
+  it.each(['/api/config', '/api/global/config'])('serves MCP servers without values, arguments or URL credentials in %s', async (path) => {
+    const info = { mcp: { servers: {
+      db: { type: 'local', command: ['npx', 'pg', 'postgresql://u:fake-pass@h/d', '--key=fake-arg'], environment: { PLAIN: 'fake-plain', API_TOKEN: 'fake-token' } },
+      api: {
+        type: 'remote', url: 'https://user:fake-pass@mcp.example.test/mcp?api_key=fake-query#fake-hash', headers: { 'X-Custom': 'fake-header' },
+        oauth: { client_id: 'id', client_secret: 'fake-secret', scope: 's' },
+      },
+      plain: { type: 'remote', url: 'https://mcp.example.test?x=fake-query' },
+      broken: { type: 'remote', url: 'https://user:fake#pass@mcp.example.test' },
+    } } };
+    const openCodeClient = createOpenCodeClient({
+      getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:12345' }),
+      fetchImpl: async () => Response.json([{ type: 'document', info }]),
+    });
+    const response = await request(setup({ openCodeClient }).app).get(path).expect(200);
+    expect(response.text).not.toContain('fake');
+    expect(response.body.mcp).toEqual({
+      db: { type: 'local', enabled: true, command: ['npx'], environment: { PLAIN: '', API_TOKEN: '' } },
+      api: { type: 'remote', enabled: true, url: 'https://mcp.example.test/mcp', headers: { 'X-Custom': '' }, oauth: { clientId: 'id', scope: 's' } },
+      plain: { type: 'remote', enabled: true, url: 'https://mcp.example.test' },
+      broken: { type: 'remote', enabled: true, url: '' },
+    });
+  });
+
+  it('serves the model list without user info in a base URL', async () => {
+    const bodies = {
+      '/api/provider': [{ id: 'p', name: 'P', package: 'x', settings: { baseURL: 'https://user:fake-pass@api.example.test/v1' } }],
+      '/api/model': [
+        { id: 'inherits', providerID: 'p', enabled: true },
+        { id: 'own', providerID: 'p', enabled: true, settings: { baseURL: 'https://fake-token@own.example.test/v1?api-version=2' } },
+      ],
+      '/api/model/default': null,
+    };
+    const openCodeClient = createOpenCodeClient({
+      getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:12345' }),
+      fetchImpl: async (url) => Response.json({ location: { directory: '/w' }, data: bodies[new URL(url).pathname] }),
+    });
+    const response = await request(setup({ openCodeClient }).app).get('/api/config/providers').expect(200);
+    expect(response.text).not.toContain('fake-');
+    const { models } = response.body.providers[0];
+    expect(models.inherits.api.url).toBe('https://api.example.test/v1');
+    expect(models.own.api.url).toBe('https://own.example.test/v1?api-version=2');
   });
 
   it('rejects ambiguous directories and invalid scalar queries without dispatch', async () => {

@@ -240,7 +240,7 @@ function formSteps() {
       add(`${name}-json-plus-type`, json(path(), bodyOf[method], [['Content-Type', 'application/merge-patch+json']]), { read: readsBody });
       add(`${name}-not-json-type`, json(path(), bodyOf[method], [['Content-Type', 'text/plain']]), { read: readsBody });
       add(`${name}-no-content-type`, json(path(), bodyOf[method], []), { read: readsBody });
-      add(`${name}-urlencoded`, raw(method, path(), new URLSearchParams(Object.entries(bodyOf[method]).map(([key, value]) => [key, String(value)])).toString(), [['Content-Type', 'application/x-www-form-urlencoded']]), { read: 1 });
+      add(`${name}-urlencoded`, raw(method, path(), new URLSearchParams(Object.entries(bodyOf[method]).map(([key, value]) => [key, String(value)])).toString(), [['Content-Type', 'application/x-www-form-urlencoded']]), { read: readsBody });
       for (const [encoding, pack] of [['gzip', zlib.gzipSync], ['deflate', zlib.deflateSync], ['br', zlib.brotliCompressSync]]) add(`${name}-encoding-${encoding}`, raw(method, path(), pack(Buffer.from(text(bodyOf[method]))), [...JSON_TYPE, ['Content-Encoding', encoding]]), { read: 1 });
       add(`${name}-encoding-unsupported`, raw(method, path(), Buffer.from(text(bodyOf[method])), [...JSON_TYPE, ['Content-Encoding', 'x-harness']]), { edge: true });
     }

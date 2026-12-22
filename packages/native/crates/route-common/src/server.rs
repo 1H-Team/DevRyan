@@ -54,7 +54,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::body::{self, Body, Encoding, JsonReader, Plan, Reader};
+use crate::body::{self, Body, Encoding, JsonReader, Plan};
 use crate::http::{self, BodyDecoder, Framing, Headers, ReadError, Response};
 use crate::order::{Ticket, Turns};
 use crate::plant::{self, Plant};
@@ -466,7 +466,7 @@ impl Read for SocketBody {
 
 /// Inflates a compressed body as it arrives, then asks the reader for the request's place in the order of
 /// writes (as zlib's last thread-pool call reports back to Node's loop) and answers.
-fn inflate_then_serve<G: Group>(body: SocketBody, request: Started, encoding: Encoding, limit: usize, reader: Reader, shared: Arc<Shared<G>>) {
+fn inflate_then_serve<G: Group>(body: SocketBody, request: Started, encoding: Encoding, limit: usize, charset: String, shared: Arc<Shared<G>>) {
     let mut body = body;
     let outcome = body::inflate_content(encoding, &mut body, limit);
     let SocketBody {
@@ -484,7 +484,7 @@ fn inflate_then_serve<G: Group>(body: SocketBody, request: Started, encoding: En
     shared.finished_bodies.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push_back(send);
     let _ = (&shared.wake).write(&[1]);
     let Ok(ticket) = receive.recv() else { return };
-    let body = body::parse_with::<G::Reader>(&reader, content);
+    let body = body::parse_with::<G::Reader>(&charset, content);
     serve(stream, request, body, ticket, &shared);
 }
 
@@ -625,14 +625,14 @@ mod poller {
 enum Phase {
     /// Reading the head.
     Head,
-    /// A parser reads the body in plain form: collected up to `limit`, then the handler goes.
+    /// The parser reads the body in plain form: collected up to `limit`, then the handler goes.
     Collect {
         request: Started,
         decoder: BodyDecoder,
         bytes: Vec<u8>,
         limit: usize,
         over: bool,
-        reader: Reader,
+        charset: String,
     },
     /// The handler already went (or the edge refuses at the body's end): the body is read and dropped.
     Discard {
@@ -771,7 +771,7 @@ impl<G: Group> EventLoop<G> {
             Plan::Read {
                 limit,
                 encoding: Encoding::Identity,
-                reader,
+                charset,
             } => {
                 // raw-body refuses a declared length over the limit at once, then reads the body off.
                 let over = matches!(framing, Framing::Length(length) if length > limit as u64);
@@ -786,11 +786,11 @@ impl<G: Group> EventLoop<G> {
                     bytes: Vec::with_capacity(declared),
                     limit,
                     over,
-                    reader,
+                    charset,
                 };
                 self.more_body(connection, &rest, ended)
             }
-            Plan::Read { limit, encoding, reader } => {
+            Plan::Read { limit, encoding, charset } => {
                 self.leave(&connection);
                 let _ = connection.stream.set_nonblocking(false);
                 let body = SocketBody {
@@ -815,12 +815,12 @@ impl<G: Group> EventLoop<G> {
                     let stream = body.stream;
                     spawn(move || {
                         if let Some(content) = body::content_of(body::inflate_content(encoding, raw.as_slice(), limit)) {
-                            serve(stream, request, body::parse_with::<G::Reader>(&reader, content), ticket, &shared);
+                            serve(stream, request, body::parse_with::<G::Reader>(&charset, content), ticket, &shared);
                         }
                     });
                     return None;
                 }
-                spawn(move || inflate_then_serve(body, request, encoding, limit, reader, shared));
+                spawn(move || inflate_then_serve(body, request, encoding, limit, charset, shared));
                 None
             }
         }
@@ -851,10 +851,10 @@ impl<G: Group> EventLoop<G> {
         let Connection { stream, phase, .. } = connection;
         match phase {
             Phase::Collect {
-                request, bytes, over, reader, ..
+                request, bytes, over, charset, ..
             } => {
                 let ticket = self.shared.turns.issue();
-                let body = body::parse_with::<G::Reader>(&reader, body::identity_content(bytes, over));
+                let body = body::parse_with::<G::Reader>(&charset, body::identity_content(bytes, over));
                 spawn_serve(stream, request, body, ticket, &self.shared);
             }
             Phase::Discard { request, then, .. } => {

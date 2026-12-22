@@ -3,6 +3,7 @@ import path from 'path';
 
 import { buildDevRyanDefaultPluginInventory } from './default-plugins.js';
 import { readConfigFile as defaultReadConfigFile } from './shared.js';
+import { redactCredentials } from './v2/projection/catalog.js';
 
 const PLUGIN_FILE_NAME_PATTERN = /^[a-z0-9][a-z0-9-_.]*\.(js|ts|mjs|cjs)$/;
 
@@ -97,7 +98,8 @@ const listEntriesFromSource = (source, config, errors) => {
       entries.push({
         id: encodePluginId('config', `${source.scope}:${source.path}:${index}:${parsed.spec}`),
         spec: parsed.spec,
-        ...(parsed.options !== undefined ? { options: parsed.options } : {}),
+        // The list is display-only, so no reader needs a credential here.
+        ...(parsed.options !== undefined ? { options: redactCredentials(parsed.options) } : {}),
         scope: source.scope,
         kind: 'config',
         parsedKind: parsedKindForSpec(parsed.spec),

@@ -63,8 +63,6 @@ pub enum Plant {
     ReadErrorsAsEmpty,
     /// Values nested beyond 100 levels are taken for V8's stack overflow.
     DepthLimit100,
-    /// A form's sparse arrays keep their holes (as null).
-    FormHolesKept,
     /// An empty JSON body is refused.
     EmptyJsonRefused,
     // The independent review's plants (BH7 fix round 1, `rv-*`): the group's own here, the shared path's read by id
@@ -145,12 +143,8 @@ pub enum Plant {
     RvIndexKeyMax,
     /// The one pass copies integers of any length (shared path).
     RvCanonicalIntegerAnyLength,
-    /// A form's digit texts stored as numbers (shared path).
-    RvFormNumberCoerce,
     /// A UTF-16 body's byte-order mark kept (shared path).
     RvBomKept,
-    /// The form parameter limit one higher (shared path).
-    RvParamLimit10zero1,
     /// Chunk extensions refused (shared path).
     RvChunkExtRefused,
 }
@@ -186,7 +180,6 @@ pub const ALL: &[(&str, Plant)] = &[
     ("rust-error-text", Plant::RustErrorText),
     ("read-errors-as-empty", Plant::ReadErrorsAsEmpty),
     ("depth-limit-100", Plant::DepthLimit100),
-    ("form-holes-kept", Plant::FormHolesKept),
     ("empty-json-refused", Plant::EmptyJsonRefused),
     ("rv-empty-doc-order", Plant::RvEmptyDocOrder),
     ("rv-get-text-no-path", Plant::RvGetTextNoPath),
@@ -226,9 +219,7 @@ pub const ALL: &[(&str, Plant)] = &[
     ("rv-index-key-01", Plant::RvIndexKeyZero1),
     ("rv-index-key-max", Plant::RvIndexKeyMax),
     ("rv-canonical-integer-any-length", Plant::RvCanonicalIntegerAnyLength),
-    ("rv-form-number-coerce", Plant::RvFormNumberCoerce),
     ("rv-bom-kept", Plant::RvBomKept),
-    ("rv-param-limit-1001", Plant::RvParamLimit10zero1),
     ("rv-chunk-ext-refused", Plant::RvChunkExtRefused),
 ];
 

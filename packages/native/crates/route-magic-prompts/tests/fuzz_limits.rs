@@ -233,7 +233,6 @@ fn request_decoding_never_panics_and_holds_its_limit() {
             let copy = match &decoded {
                 Ok(Body::Unparsed) => Ok(Body::Unparsed),
                 Ok(Body::Json(text)) => Ok(Body::Json(text.clone())),
-                Ok(Body::Form(_)) => Ok(Body::Unparsed),
                 Err(refusal) => Err(body::Refusal {
                     status: refusal.status,
                     message: refusal.message.clone(),

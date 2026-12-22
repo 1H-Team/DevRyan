@@ -163,4 +163,29 @@ describe('read-only plugin routes', () => {
     expect(listPlugins).toHaveBeenCalledWith('/tmp/project');
     expect(postResponse.status).toBe(404);
   });
+
+  it('serves plugin options without credentials', async () => {
+    const app = express();
+    const configPath = '/fixture/opencode.json';
+    const { listPlugins } = createPluginReadModel({
+      fs: { existsSync: () => false },
+      homedir: () => '/fixture',
+      env: { OPENCODE_CONFIG: configPath },
+      readConfigFile: () => ({ plugin: [
+        ['plugin-a', { region: 'eu', apiKey: 'fake-key', nested: [{ STRIPE_SECRET_KEY: 'fake-secret', maxTokens: 8 }] }],
+        'plugin-b',
+      ] }),
+    });
+    registerReadonlyPluginRoutes(app, {
+      resolveOptionalProjectDirectory: async () => ({ directory: null }),
+      listPlugins,
+    });
+
+    const response = await request(app).get('/api/config/plugins').expect(200);
+    expect(response.text).not.toContain('fake-');
+    expect(response.body.entries).toEqual([
+      expect.objectContaining({ spec: 'plugin-a', options: { region: 'eu', nested: [{ maxTokens: 8 }] } }),
+      expect.objectContaining({ spec: 'plugin-b' }),
+    ]);
+  });
 });

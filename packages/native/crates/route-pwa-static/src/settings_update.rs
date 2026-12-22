@@ -728,6 +728,7 @@ impl Settings {
             sanitized.set("chatWidth", Value::Number(1024.0));
         }
         sanitized.remove(&JsStr::from("managedRemoteTunnelToken"));
+        sanitized.remove(&JsStr::from("managedRemoteTunnelPresetTokens"));
         if let Some(kind) = match settings {
             Value::Null => Some("null"),
             Value::Undefined => Some("undefined"),

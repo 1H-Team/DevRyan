@@ -87,23 +87,25 @@ export const READS_AND_WRITES = defineScenario({
 });
 
 /**
- * The runtime's own 1 MiB limit, counted in UTF-8 bytes after the final newline is added: reachable through a body
- * the edge's Content-Length check does not see (a compressed URL-encoded form, whose parser allows 50 MB).
+ * The runtime's own 1 MiB limit, counted in UTF-8 bytes after the final newline is added. The edge and the shared
+ * parser hold the body to 1 MiB too, so only a body smaller than its content's UTF-8 reaches it: JSON in UTF-16,
+ * where a character of three UTF-8 bytes takes two.
  */
 export const LIMIT = defineScenario({
   id: 'global-agents-md.limit', group: 'global-agents-md',
-  description: 'the 1 MiB content limit, at it and one byte over, in ASCII and in two-byte characters, through compressed forms',
+  description: 'the 1 MiB content limit, at it and one byte over, in characters of three, two and one UTF-8 bytes, through UTF-16 bodies',
   principals,
   fixture: () => {},
   steps: (v) => {
-    const form = (text) => typed('application/x-www-form-urlencoded', zlib.gzipSync(Buffer.from(`content=${text}`)), [['Content-Encoding', 'gzip']]);
+    const utf16 = (text) => typed('application/json; charset=utf-16', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(JSON.stringify({ content: text }), 'utf16le')]));
+    const wide = (MIB - 1) / 3; // 349 525 characters of three bytes: with the newline, exactly 1 MiB
     return [
-      step.exchange('put-form-at-limit', form(v.text('text.form-at-limit', 'c'.repeat(MIB - 1)))),
+      step.exchange('put-at-limit', utf16(v.text('text.at-limit', '中'.repeat(wide)))),
       step.exchange('get-at-limit', get()),
-      step.exchange('put-form-over-limit', form(v.text('text.form-over-limit', 'd'.repeat(MIB)))),
-      // é is two bytes: 524 287 of them and the newline are 1 048 575 bytes; one more is over.
-      step.exchange('put-form-two-byte-at-limit', form(encodeURIComponent(v.text('text.two-byte-at-limit', 'é'.repeat((MIB - 2) / 2))))),
-      step.exchange('put-form-two-byte-over', form(encodeURIComponent(v.text('text.two-byte-over', 'è'.repeat(MIB / 2))))),
+      step.exchange('put-over-limit', utf16(v.text('text.over-limit', `${'中'.repeat(wide)}d`))),
+      // é is two bytes: 3 * 50 000 of them weigh what 100 000 of the wide ones do.
+      step.exchange('put-mixed-at-limit', utf16(v.text('text.mixed-at-limit', `${'é'.repeat(150_000)}${'中'.repeat(wide - 100_000)}`))),
+      step.exchange('put-mixed-over', utf16(v.text('text.mixed-over', `${'è'.repeat(150_000)}${'中'.repeat(wide - 100_000)}e`))),
       step.exchange('get-after', get()),
     ];
   },
@@ -241,8 +243,6 @@ export const REQUEST_FORMS = defineScenario({
       step.exchange('put-not-json', typed('text/plain', body('text-plain'))),
       step.exchange('put-no-content-type', typed(null, body('no-type'))),
       step.exchange('put-form', typed('application/x-www-form-urlencoded', `content=${encodeURIComponent(v.text('text.form', 'a form & more'))}`)),
-      step.exchange('put-form-array', typed('application/x-www-form-urlencoded', 'content=a&content=b')),
-      step.exchange('put-form-object', typed('application/x-www-form-urlencoded', 'content[x]=y')),
       step.exchange('put-chunked-extension', put(rawBody(chunked([[body('chunked').slice(0, 9), ';name=value'], [body('chunked').slice(9), ';x']], ';last')), 'local-admin', [['Content-Type', 'application/json'], ['Transfer-Encoding', 'chunked']])),
       step.exchange('get-after-forms', get()),
       // What the tail answers.

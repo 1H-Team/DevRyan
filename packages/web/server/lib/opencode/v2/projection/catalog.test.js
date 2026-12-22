@@ -58,6 +58,61 @@ describe('credential redaction', () => {
     })).toEqual({ baseURL: 'https://x', nested: { keep: 1 } });
     expect(redactCredentials(null)).toEqual({});
   });
+
+  it.each([
+    'secretKey', 'secret_key', 'STRIPE_SECRET_KEY', 'AWS_SECRET_KEY', 'accessKey', 'SUPABASE_SERVICE_ROLE_KEY',
+    'encryptionKey', 'signingKey', 'Ocp-Apim-Subscription-Key', 'OPENAI_API_KEY_2', 'APIkey', 'apikeys', 'passphrase',
+    'SSH_PASSPHRASE', 'pwd', 'DB_PWD', 'PGPASSWORD', 'apiKeys', 'tokens', 'refreshTokens', 'secrets', 'authtoken',
+    'X-Auth', 'authHeader', 'jwt', 'sessionCookies', 'GOOGLE_CREDENTIALS_JSON', 'publicApiKey', 'connectionString',
+    'pass', 'DB_PASS', 'smtpPass', 'pat', 'GITHUB_PAT',
+  ])('drops %s by the words in its name', (key) => {
+    expect(redactCredentials({ [key]: SECRET_PLACEHOLDER, region: 'eu' })).toEqual({ region: 'eu' });
+  });
+
+  it.each([
+    'cacheKey', 'promptCacheKey', 'prompt_cache_key', 'setCacheKey', 'publicKey', 'accessKeyId', 'AWS_ACCESS_KEY_ID',
+    'maxTokens', 'max_completion_tokens', 'MAX_OUTPUT_TOKENS', 'budgetTokens', 'maxtokens', 'tokenizer', 'token_type',
+    'tokenUrl', 'tokenLimit', 'keybinds', 'keyboard', 'passwordless', 'SSH_KEY_PATH', 'author', 'authMode', 'monkey',
+    'passthrough', 'passThrough', 'pass_through_headers', 'bypass', 'compass', 'path', 'PATH', 'pattern', 'patch',
+  ])('keeps %s, which is not a credential', (key) => {
+    const clean = { [key]: 'plain' };
+    expect(redactCredentials(clean)).toBe(clean);
+  });
+
+  it('strips the user info of a URL inside a list of strings, and keeps its place', () => {
+    const command = ['db', 'postgres://user:fake-pass@db.example.test/app', 'ssh://git@h/r', '-v'];
+    expect(redactCredentials({ command })).toEqual({ command: ['db', 'postgres://db.example.test/app', 'ssh://git@h/r', '-v'] });
+  });
+
+  it('drops a URL that carries a password, whatever its name, and keeps switches', () => {
+    expect(redactCredentials({ DATABASE_URL: 'postgres://user:fake-pass@db.example.test/app', baseURL: 'https://p.example.test:8443/v1@2' }))
+      .toEqual({ baseURL: 'https://p.example.test:8443/v1@2' });
+    const switches = { includeCredentials: true, useToken: false };
+    expect(redactCredentials(switches)).toBe(switches);
+  });
+
+  it('keeps the reference of clean arrays and of clean items beside a redacted one', () => {
+    const clean = { stop: ['a', 'b'], routes: [{ region: 'eu' }, [1, null]] };
+    expect(redactCredentials(clean)).toBe(clean);
+    const mixed = { routes: [clean, { token: 'fake-token' }], stop: clean.stop };
+    const redacted = redactCredentials(mixed);
+    expect(redacted).toEqual({ routes: [clean, {}], stop: ['a', 'b'] });
+    expect(redacted.routes[0]).toBe(clean);
+    expect(redacted.stop).toBe(clean.stop);
+  });
+
+  it('passes clean plugin options, lsp and formatter values through by reference', () => {
+    const info = {
+      plugins: [{ package: 'b', options: { maxTokens: 1 } }],
+      lsp: { key: { command: ['l'], env: { LEVEL: '1' } } },
+      formatter: { f: { command: ['f'] } },
+    };
+    const config = toV1Config([{ type: 'document', info }]);
+    expect(config.plugin[0][1]).toBe(info.plugins[0].options);
+    expect(config.lsp.key).toBe(info.lsp.key);
+    expect(config.formatter.f).toBe(info.formatter.f);
+    expect(toV1Config([{ type: 'document', info: { lsp: true, formatter: false } }])).toEqual({ lsp: true, formatter: false });
+  });
 });
 
 describe('providers and models (15-catalog-warm vector)', () => {
@@ -418,9 +473,9 @@ describe('merged config view', () => {
       agent: { title: { model: 'p/small', prompt: 'Title it', disable: true } },
       small_model: 'p/small',
       mcp: {
-        local: { type: 'local', enabled: true, command: ['node', 'x.js'], environment: { MODE: 'x' }, timeout: 3000 },
+        local: { type: 'local', enabled: true, command: ['node'], environment: { TOKEN: '', MODE: '' }, timeout: 3000 },
         remote: {
-          type: 'remote', enabled: false, url: 'https://mcp.invalid', headers: {},
+          type: 'remote', enabled: false, url: 'https://mcp.invalid', headers: { Authorization: '' },
           oauth: { clientId: 'id', scope: 's' }, timeout: 9000,
         },
       },

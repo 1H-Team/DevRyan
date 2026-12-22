@@ -236,7 +236,6 @@ export const ROUTES_AND_FORMS = defineScenario({
       step.exchange('put-if-none-match', putAs(`${BASE}/${id}`, 'application/json', body('text.conditional', 'a conditional write'), [['If-None-Match', '*']])),
       step.exchange('put-no-content-type', putAs(`${BASE}/${id}`, null, body('text.untyped', 'no content type'))),
       step.exchange('put-urlencoded', putAs(`${BASE}/${other}`, 'application/x-www-form-urlencoded', `text=${encodeURIComponent(v.text('text.form', 'from a form'))}`)),
-      step.exchange('put-urlencoded-nested', putAs(`${BASE}/${other}`, 'application/x-www-form-urlencoded', `text[${v.text('text.form-key', 'nested')}]=${v.text('text.form-value', 'value')}`)),
       step.exchange('put-deflate', putAs(`${BASE}/${other}`, 'application/json', zlib.deflateSync(Buffer.from(body('text.deflate', 'inflated from deflate'))), [['Content-Encoding', 'deflate']])),
       step.exchange('put-brotli', putAs(`${BASE}/${other}`, 'application/json', zlib.brotliCompressSync(Buffer.from(body('text.brotli', 'decompressed from brotli'))), [['Content-Encoding', 'br']])),
       step.exchange('put-unknown-encoding', { ...putAs(`${BASE}/${other}`, 'application/json', body('text.compress', 'an encoding nobody reads'), [['Content-Encoding', 'compress']]), edge: true }),

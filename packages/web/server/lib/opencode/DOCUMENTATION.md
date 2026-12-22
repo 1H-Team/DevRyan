@@ -261,7 +261,7 @@ Ponytail is retired (2026-10). Its reviewed input, compiled `devryan.ponytail` r
   by selected icon, color, and background updates.
 - `packages/web/server/lib/opencode/skill-routes.js`: route registration for skill config CRUD, supporting files, and skills catalog scan/install flows. Skill lifecycle actions are distinct: `POST /api/config/skills/:name/hide` records the canonical skill path in `hiddenSkills` without changing files, `POST /api/config/skills/hidden/restore` makes a hidden skill visible again, and `DELETE /api/config/skills/:name` permanently removes only the exact discovered skill directory. Path-qualified hide/delete requests use strict identity matching. Successful mutations append their exact scope to the shared revisioned configuration-apply batch and never infer a restart from historical session state. A catalog scan or install that cannot authenticate answers 401 with the host's Git identity profiles. A managed principal gets none, because its catalog Git clones over HTTPS with only its own GitHub token ([managed principals](../skills-catalog/DOCUMENTATION.md#managed-principals)).
 - `packages/web/server/lib/opencode/config-apply-runtime.js`: route adapter for the shared revisioned configuration-apply coordinator. It exposes status, managed wait/force apply, external-runtime acknowledgement, and the legacy reload compatibility alias without owning restart policy.
-- `packages/web/server/lib/opencode/plugins-readonly.js`: read-only OpenCode plugin discovery for Settings. Lists top-level `plugin` config entries plus user/project files from both OpenCode's singular `plugin/` directory and DevRyan's plural `plugins/` compatibility directory without mutating plugin lists. Same-named files at distinct paths remain distinct because both can execute. The neighboring Slim setup routes are explicit Settings actions and do not make the plugin list itself editable.
+- `packages/web/server/lib/opencode/plugins-readonly.js`: read-only OpenCode plugin discovery for Settings. Lists top-level `plugin` config entries plus user/project files from both OpenCode's singular `plugin/` directory and DevRyan's plural `plugins/` compatibility directory without mutating plugin lists. Credentials in plugin options are dropped for every reader (`redactCredentials`). Same-named files at distinct paths remain distinct because both can execute. The neighboring Slim setup routes are explicit Settings actions and do not make the plugin list itself editable.
 - `packages/web/server/lib/opencode/settings-runtime.js`: Settings persistence runtime (disk IO, migrations, normalization, project validation, and persisted update serialization), including the versioned theme-catalog migration that preserves legacy Default selections after built-in theme IDs change. Writes use a `settings.json.tmp-<pid>-<ts>-<rand>` sibling plus rename, remove that temporary file when the write fails, and sweep temporaries older than a day (left by a process killed mid-write) once per runtime through `cleanupStaleAtomicFiles`.
 - `packages/web/server/lib/opencode/notification-settings.js`: canonical six-event notification-template defaults and total-shape normalization shared by host settings migration and managed-account projections.
 - `packages/web/server/lib/opencode/settings-helpers.js`: Settings payload sanitization/format helpers runtime for response shaping and persisted merge prep. `lastDirectory: ''` is kept as written: the UI sends it when the last project is removed, and every reader (startup warm-up, the legacy last-directory-to-project migration, working-directory resolution) treats it as unset.
@@ -655,7 +655,7 @@ discard them when the call ends: measured on 2026-09-30 at 10 to 20 seconds and
   for a request path (`1mb` for behavior, `16kb` for lease/apply/preview,
   `50mb` for the listed `/api` prefixes and every non-API path), or `null` for
   any other `/api` path. The dedicated `/api/provider/openai/oauth` subtree also
-  bypasses shared JSON and URL-encoded parsing so local/admin/CSRF guards run
+  bypasses shared JSON parsing so local/admin/CSRF guards run
   before its route-owned bounded parser. Other raw paths stay unparsed so the OpenCode proxy can stream
   them; a route there that reads `req.body` mounts its own bounded
   `express.json`. `api-json-body-coverage.test.js` parses every server source
@@ -667,7 +667,8 @@ discard them when the call ends: measured on 2026-09-30 at 10 to 20 seconds and
   - the `selectionIngress` timing middleware (`selection-timing.js`) first
   - JSON body parsing bounded by `resolveSharedJsonBodyLimit`, including
     bounded multi-user `/api/analytics/events` batches
-  - URL-encoded parser setup
+  - no URL-encoded parser: form bodies stay unread, because no route takes one
+    and an HTML form can send one cross-origin without a preflight
   - request logging middleware
 
 ## Public routes (config-apply-runtime.js)
