@@ -18,6 +18,8 @@ pub struct Peer {
 
 impl Peer {
     pub fn new(stream: UnixStream) -> Self {
+        // An other end that does not read fails the test instead of holding it up.
+        stream.set_write_timeout(Some(WAIT)).unwrap();
         Self {
             reader: BufReader::new(stream.try_clone().unwrap()),
             writer: stream,

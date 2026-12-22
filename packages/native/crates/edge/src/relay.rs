@@ -16,14 +16,19 @@
 //! - notifications and pushes pass as they are; the shell's last pushed values
 //!   are sent to the server when it connects.
 //!
+//! What goes to the server waits in an outbox that the link's writer thread
+//! empties, so a server that does not read holds up nobody: least of all the
+//! shell channel's one reader, which must see the shell go. Of the pushed
+//! values only each row's last one waits.
+//!
 //! Neither end ever waits on one that is gone: when the shell channel ends,
 //! the server's calls end with its reason, and later ones are refused; when
 //! the server goes, the shell's calls end with `shell_server_gone` and the
 //! server's own are cancelled. Before the server has connected the shell's
 //! calls are refused with `shell_server_not_connected`.
 
-use std::collections::HashMap;
-use std::io::BufReader;
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,23 +46,55 @@ pub const SOCKET_NAME: &str = "k.sock";
 /// The call whose granted answer means the server is about to exit on purpose.
 const STOP_ROW: &str = "server.stop";
 
+/// The most that may wait for a server that does not read; past it the link ends.
+const OUTBOX_LIMIT: usize = 64 * 1024 * 1024;
+
 struct Link {
-    writer: Mutex<UnixStream>,
-    shutdown: UnixStream,
+    stream: UnixStream,
+    closed: AtomicBool,
 }
 
 impl Link {
-    /// One message to the server. A failed write ends the link: its reader sees the end.
-    fn send(&self, value: &Value) -> bool {
-        let mut writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let sent = shell::write_value(&mut writer, value).is_ok();
-        if !sent {
-            self.close();
-        }
-        sent
-    }
+    /// Ends the link: its reader sees the end, and a write blocked by a server that does not read fails.
     fn close(&self) {
-        let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// A line that waits to be written to the server, and the push row it carries, if it is one.
+struct Waiting {
+    push: Option<String>,
+    line: Vec<u8>,
+}
+
+/// What waits to be written to the server, in order. The link's writer thread
+/// takes from it, so nobody who sends ever waits on a server that does not read.
+#[derive(Default)]
+struct Outbox {
+    lines: VecDeque<Waiting>,
+    bytes: usize,
+}
+
+impl Outbox {
+    fn add(&mut self, message: &Value) {
+        let push = message.get("push").and_then(Value::as_str).map(str::to_owned);
+        if push.is_some() {
+            // The reader keeps the last value: one that still waits is of no use to it.
+            self.retain(|waiting| waiting.push != push);
+        }
+        let line = format!("{message}\n").into_bytes();
+        self.bytes += line.len();
+        self.lines.push_back(Waiting { push, line });
+    }
+    fn take(&mut self) -> Option<Waiting> {
+        let waiting = self.lines.pop_front()?;
+        self.bytes -= waiting.line.len();
+        Some(waiting)
+    }
+    fn retain(&mut self, keep: impl Fn(&Waiting) -> bool) {
+        self.lines.retain(keep);
+        self.bytes = self.lines.iter().map(|waiting| waiting.line.len()).sum();
     }
 }
 
@@ -72,6 +109,7 @@ struct ServerCall {
 #[derive(Default)]
 struct State {
     link: Option<Arc<Link>>,
+    outbox: Outbox,
     /// The server connected and has gone.
     ended: bool,
     /// The server's calls and streams on the shell channel: by the edge's id.
@@ -80,10 +118,23 @@ struct State {
     shell_calls: HashMap<u64, &'static str>,
 }
 
+impl State {
+    /// One message to the server, if it is connected. Never blocks.
+    fn send(&mut self, message: &Value) {
+        let Some(link) = &self.link else { return };
+        self.outbox.add(message);
+        if self.outbox.bytes > OUTBOX_LIMIT {
+            link.close();
+        }
+    }
+}
+
 /// What passes between the shell channel and the server.
 #[derive(Default)]
 pub struct Relay {
     state: Mutex<State>,
+    /// The outbox has a line, or its link was closed.
+    filled: Condvar,
     ended: Condvar,
     stopped: AtomicBool,
     /// The edge is ending the server itself: a `server.stop` now would be answered by a stop half done.
@@ -131,29 +182,25 @@ impl Relay {
         if row == STOP_ROW && self.stopping.load(Ordering::SeqCst) {
             return Err(ShellError::new("shell_server_stopping", "the edge is already stopping the server"));
         }
-        let link = {
-            let mut state = self.lock();
-            let Some(link) = state.link.clone() else {
-                return Err(if state.ended {
-                    ShellError::new("shell_server_gone", "the server has ended")
-                } else {
-                    ShellError::new("shell_server_not_connected", "the server is still starting")
-                });
-            };
-            state.shell_calls.insert(id, row);
-            link
-        };
-        // A write that fails ends the link, whose end answers every call in `shell_calls`, this one included.
-        link.send(message);
+        let mut state = self.lock();
+        if state.link.is_none() {
+            return Err(if state.ended {
+                ShellError::new("shell_server_gone", "the server has ended")
+            } else {
+                ShellError::new("shell_server_not_connected", "the server is still starting")
+            });
+        }
+        // The link's end answers every call in `shell_calls`, one that was never written included.
+        state.shell_calls.insert(id, row);
+        state.send(message);
+        self.filled.notify_all();
         Ok(())
     }
 
-    /// A notification, push or cancel from the shell.
+    /// A notification, push or cancel from the shell, or a refusal of the edge's own.
     pub(crate) fn pass_to_server(&self, message: &Value) {
-        let link = self.lock().link.clone();
-        if let Some(link) = link {
-            link.send(message);
-        }
+        self.lock().send(message);
+        self.filled.notify_all();
     }
 
     /// The shell cancels its call `id`; true when the server was answering it.
@@ -167,48 +214,71 @@ impl Relay {
 
     /// An answer, item or end for `id` on the shell channel; true when the call was the server's.
     pub(crate) fn answer_to_server(&self, id: u64, message: &Value) -> bool {
-        let (call, link) = {
-            let mut state = self.lock();
-            let Some(call) = state.server_calls.get(&id).copied() else {
-                return false;
-            };
-            let opens = call.stream && message.get("result").is_some();
-            if !opens && message.get("item").is_none() {
-                state.server_calls.remove(&id);
-            }
-            (call, state.link.clone())
+        let mut state = self.lock();
+        let Some(call) = state.server_calls.get(&id).copied() else {
+            return false;
         };
-        if let Some(link) = link {
-            link.send(&with_id(message.clone(), call.server_id));
+        let opens = call.stream && message.get("result").is_some();
+        if !opens && message.get("item").is_none() {
+            state.server_calls.remove(&id);
         }
+        state.send(&with_id(message.clone(), call.server_id));
+        self.filled.notify_all();
         true
     }
 
     /// The shell channel ended: the server's calls end with its reason.
     pub(crate) fn shell_ended(&self, reason: &ShellError) {
-        let (calls, link) = {
-            let mut state = self.lock();
-            (std::mem::take(&mut state.server_calls), state.link.clone())
-        };
-        if let Some(link) = link {
-            for call in calls.into_values() {
-                link.send(&failure(call.server_id, reason));
-            }
+        let mut state = self.lock();
+        for call in std::mem::take(&mut state.server_calls).into_values() {
+            state.send(&failure(call.server_id, reason));
         }
+        self.filled.notify_all();
     }
 
     // ---- from the server (its one reader) ----
 
-    fn read_server(&self, mut reader: BufReader<UnixStream>, link: &Link, channel: &Channel) {
+    /// Writes what waits for the server until the link ends.
+    fn write_server(&self, link: &Link) {
+        loop {
+            let waiting = {
+                let mut state = self.lock();
+                loop {
+                    if link.closed.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if let Some(waiting) = state.outbox.take() {
+                        break waiting;
+                    }
+                    state = self.filled.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            if (&link.stream).write_all(&waiting.line).is_err() {
+                // The link's reader sees the end and does the rest.
+                link.close();
+                return;
+            }
+        }
+    }
+
+    /// Passes messages both ways until the link ends.
+    fn serve(self: &Arc<Self>, mut reader: BufReader<UnixStream>, link: &Arc<Link>, channel: &Channel) {
+        let (relay, writing) = (Arc::clone(self), Arc::clone(link));
+        let writer = thread::spawn(move || relay.write_server(&writing));
         while let Ok(Some(message)) = shell::read_line(&mut reader, MAX_LINE) {
-            if !self.pass_from_server(message, link, channel) {
+            if !self.pass_from_server(message, channel) {
                 break;
             }
         }
         link.close();
+        // Under the lock, so the writer has either seen the end or is waiting to be told.
+        drop(self.lock());
+        self.filled.notify_all();
+        let _ = writer.join();
         let (server_calls, shell_calls) = {
             let mut state = self.lock();
             state.link = None;
+            state.outbox = Outbox::default();
             state.ended = true;
             (std::mem::take(&mut state.server_calls), std::mem::take(&mut state.shell_calls))
         };
@@ -223,7 +293,7 @@ impl Relay {
     }
 
     /// One message from the server; false when it is not the protocol's.
-    fn pass_from_server(&self, message: Value, link: &Link, channel: &Channel) -> bool {
+    fn pass_from_server(&self, message: Value, channel: &Channel) -> bool {
         let id = match message.get("id").map(Value::as_u64) {
             Some(None) => return false,
             Some(id) => id,
@@ -239,7 +309,7 @@ impl Relay {
                 };
                 if !allowed(method, kind) {
                     let error = ShellError::new("shell_unknown_method", format!("{method} is not a server-to-shell {kind:?} row"));
-                    link.send(&failure(server_id, &error));
+                    self.pass_to_server(&failure(server_id, &error));
                     return true;
                 }
                 let edge_id = channel.take_id();
@@ -249,7 +319,7 @@ impl Relay {
                 if let Err(error) = channel.send_open(&with_id(message, edge_id))
                     && self.lock().server_calls.remove(&edge_id).is_some()
                 {
-                    link.send(&failure(server_id, &error));
+                    self.pass_to_server(&failure(server_id, &error));
                 }
             }
             (None, Some(method)) => {
@@ -318,12 +388,11 @@ fn handshake(mut stream: UnixStream, key: &[u8]) -> Result<(BufReader<UnixStream
     }
     shell::write_value(&mut stream, &json!({ "proof": proof(key, "relay", theirs, &mine) })).map_err(failed)?;
     stream.set_read_timeout(None).map_err(failed)?;
-    let shutdown = stream.try_clone().map_err(failed)?;
     Ok((
         reader,
         Link {
-            writer: Mutex::new(stream),
-            shutdown,
+            stream,
+            closed: AtomicBool::new(false),
         },
     ))
 }
@@ -362,12 +431,13 @@ pub fn listen(dir: &Path, key: Vec<u8>, relay: Arc<Relay>, channel: Arc<Channel>
                 drop(listener);
                 // Under the pushed values' lock, so a value pushed meanwhile is not overtaken by an older one.
                 channel.with_pushed(|pushed| {
-                    relay.lock().link = Some(Arc::clone(&link));
+                    let mut state = relay.lock();
+                    state.link = Some(Arc::clone(&link));
                     for (name, value) in pushed {
-                        link.send(&json!({ "push": name, "value": value }));
+                        state.send(&json!({ "push": name, "value": value }));
                     }
                 });
-                relay.read_server(reader, &link, &channel);
+                relay.serve(reader, &link, &channel);
                 return;
             }
         })

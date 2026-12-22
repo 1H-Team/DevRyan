@@ -423,6 +423,26 @@ fn an_app_that_dies_takes_the_edge_and_the_server_with_it() -> Result<(), String
     gone(&app, &pids(&ready))
 }
 
+/// SIGSTOP stands in for a server whose event loop is blocked.
+fn an_app_that_dies_beside_a_server_that_hangs_takes_it_along() -> Result<(), String> {
+    let mut app = App::launch(&scripted(&[]))?;
+    let ready = app.ready()?;
+    signal("-STOP", pids(&ready)[0]);
+    let mut peer = app.peer.take().unwrap();
+    for at in 0..20_000 {
+        peer.writer
+            .write_all(format!("{}\n", json!({ "push": "window.focused", "value": at % 2 == 0 })).as_bytes())
+            .map_err(|error| format!("the edge does not read the app: {error}"))?;
+    }
+    peer.close();
+    let (closed, stopped) = (app.event()?, app.event()?);
+    let status = app.edge.wait().map_err(text)?;
+    if closed["event"] != "shell-closed" || stopped["event"] != "stopped" || !status.success() {
+        return Err(format!("expected shell-closed and stopped, got {closed}, {stopped} and {status}"));
+    }
+    gone(&app, &pids(&ready))
+}
+
 fn an_app_that_dies_during_the_start_leaves_nothing() -> Result<(), String> {
     let mut app = App::launch(&scripted(&["--never-ready"]))?;
     let me = scripted(&["--never-ready"]).join(" ");
@@ -632,6 +652,10 @@ fn main() {
         (
             "an_app_that_dies_takes_the_edge_and_the_server_with_it",
             an_app_that_dies_takes_the_edge_and_the_server_with_it,
+        ),
+        (
+            "an_app_that_dies_beside_a_server_that_hangs_takes_it_along",
+            an_app_that_dies_beside_a_server_that_hangs_takes_it_along,
         ),
         (
             "an_app_that_dies_during_the_start_leaves_nothing",

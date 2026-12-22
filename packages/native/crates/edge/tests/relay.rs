@@ -238,3 +238,34 @@ fn an_owner_in_the_edge_still_wins_and_its_calls_do_not_mix_with_the_servers() {
     assert_eq!(server.recv(), json!({ "id": from_edge["id"], "result": "to the server" }));
     assert_eq!(own.join().unwrap().unwrap(), json!("to the edge"));
 }
+
+#[test]
+fn a_server_that_does_not_read_holds_up_neither_the_shell_nor_its_end() {
+    let mut rig = rig(Owners::default());
+    let mut server = rig.server();
+    // Far more than a socket buffer holds; only each row's last value is worth keeping.
+    for at in 0..20_000 {
+        rig.shell.send(json!({ "push": "window.focused", "value": at }));
+    }
+    rig.shell.send(json!({ "id": 1, "method": "quitRisk.status" }));
+    // The edge still reads the shell: a call it refuses itself is answered.
+    rig.shell.send(json!({ "id": 2, "method": "checkpoint" }));
+    assert_eq!(rig.shell.recv()["error"]["code"], "shell_unknown_method");
+    let mut last = Value::Null;
+    let mut read = 0;
+    let call = loop {
+        let message = server.recv();
+        if message["method"] == "quitRisk.status" {
+            break message;
+        }
+        last = message["value"].clone();
+        read += 1;
+    };
+    assert_eq!((call["id"].clone(), last), (json!(1), json!(19_999)));
+    assert!(read < 10_000, "{read} values were kept for a server that did not read");
+    for at in 0..20_000 {
+        rig.shell.send(json!({ "id": 10 + at, "method": "quitRisk.status" }));
+    }
+    rig.shell.writer.shutdown(std::net::Shutdown::Both).unwrap();
+    assert!(rig.channel.wait_ended(WAIT), "the shell's end was not seen");
+}
