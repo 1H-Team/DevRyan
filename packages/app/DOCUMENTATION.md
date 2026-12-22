@@ -19,6 +19,18 @@ DevRyan's own windows, on [Rune](https://github.com/anomalyco/rune). It starts `
 - `Shell` (`crates/app/src/shell.rs`) is Rune's one state, shared by all windows: the owner, and a `View` for each window under its key with what is that window's alone (its page, whether its diagnostics were copied). Every window draws from the same lifecycle, so a failure, a restart and its notice are the same in all of them, and the notice is read once.
 - Closing one of several windows closes it and its page. Closing the last one on screen hides it, page included, and the backend goes on; the Dock, a second start and New Window bring it back. Rune's first window (`main`) can only hide, because it is the one that hears the system ask the app to quit; closed beside others, its view is dropped and the window stays away until none is left.
 
+## The stream and the engine
+
+Not built yet; their place is the `Server` (`crates/app/src/server.rs`), of which the owner makes one per signed-in run. The session list and the chat build on this together:
+
+- **One stream, one reader.** `Server::new` starts one thread. It alone reads the server's event stream (`GET /api/global/event`, server-sent events for all directories, through `Connection`), reconnects it with the last event's id, and alone holds the client engine (`packages/native/crates/client-engine`), whose values are `Rc` and never leave their thread. No window, page or other thread opens a stream or sees an engine value.
+- **A window gets a snapshot.** A page asks the `Server` in `connect` for a watch on what it shows (all sessions, one chat). A watch holds the newest `Arc` of a plain Rust value made by the engine's thread, `Send`, without engine or JSON types, and is filled at once if the engine already has it: a second window, or one opened late, waits for nothing. Two windows with the same subject hold the same `Arc`.
+- **News is a wake.** After it has put a new snapshot in a watch, the engine's thread calls the wake once per batch, at most once per frame. `poll` takes the newest and says whether it was new; those in between are never seen. A subject nobody watches is not made into snapshots.
+- **What a user does** goes to the server over `Connection` from the page's own thread. What must show before the server answers (a message just sent) is told to the engine's thread first, as today's `packages/ui/src/sync/optimistic.ts` does, so that every window shows it.
+- **A restart** drops the `Server` and with it the thread, the stream and the engine. Pages keep the last snapshot on screen under the lifecycle's notice and get new watches from the next `connect`; nothing is carried from one engine to the next, because the server is the authority.
+
+Each subject is a module of its own with its snapshot type, its watch and the engine families it needs, so the list and the chat share only the reader. Whoever starts first builds the reader with its first subject.
+
 ## A start and its end
 
 - `DevRyan-app` is started by the updater's guardian, a small program without window code that also answers `--runtime-service` (`packages/native/crates/app-update`). The app owes it two things: word of its first real frame (`crates/app/src/launch_report.rs`, one function, nobody listens yet), and a clean end when told to stop (a stop signal quits as Command-Q does).
