@@ -158,7 +158,8 @@ Managed Git authenticates only with the principal's own GitHub token, never with
 - the host's credential helpers (system, global, URL-scoped) and `core.askPass`;
 - inherited `GIT_ASKPASS` and `SSH_ASKPASS`;
 - terminal prompts;
-- the SSH transport (`protocol.ssh.allow=never`).
+- the SSH transport (`protocol.ssh.allow=never`);
+- hooks and every transport but HTTPS, once the token is attached ([Commands that carry the token](../git/DOCUMENTATION.md#commands-that-carry-the-token)).
 
 Only DevRyan's askpass helper answers, with the principal's token and only for `https://github.com`. A managed user with no connected GitHub account, or whose account cannot read a private repository, gets `authRequired`: 401 from scan and install, 500 from the catalog source listing.
 

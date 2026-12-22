@@ -413,9 +413,66 @@ const ensureGitAskPassHelper = async () => {
 // argument; it does not screen this variable.
 const ISOLATED_CREDENTIAL_CONFIG = "'credential.helper=' 'core.askPass=' 'protocol.ssh.allow=never'";
 
+// Events of the hooks a network command, its maintenance or a clone can run.
+const TOKEN_COMMAND_HOOK_EVENTS = [
+  'reference-transaction', 'pre-push', 'post-checkout', 'post-merge', 'post-rewrite', 'pre-auto-gc', 'post-index-change',
+];
+
+// `-c` settings for a Git command that carries the token: Git starts no
+// program that the repository names. `:` is the shell's no-op. Automatic
+// maintenance (gc.recentObjectsHook) is left to the next command without the
+// token. Transports are limited by GIT_ALLOW_PROTOCOL below, which no
+// configuration can widen.
+const TOKEN_COMMAND_CONFIG = [
+  'core.hooksPath=/dev/null',
+  ...TOKEN_COMMAND_HOOK_EVENTS.map((event) => `hook.${event}.enabled=false`),
+  'core.fsmonitor=false',
+  'core.alternateRefsCommand=:',
+  'maintenance.auto=false',
+  'gc.auto=0',
+  'push.gpgSign=false',
+].map((setting) => `'${setting}'`).join(' ');
+
+const quoteGitConfig = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+
+const readGitForToken = async (directory, args, env) => {
+  const cwd = normalizeDirectoryPath(directory);
+  try {
+    const { stdout } = await execFileAsync(getGitBinary(), args, {
+      cwd: cwd && fs.existsSync(cwd) ? cwd : globalGitDirectory, env, windowsHide: true, timeout: 10_000,
+    });
+    return String(stdout || '');
+  } catch {
+    return '';
+  }
+};
+
+// Whether `remote` (a name or URL; empty for the current branch's own) is on
+// github.com over HTTPS after the configured URL rewrites. The askpass helper
+// answers for no other host, so Git gets no token for one. Without a `remote`
+// the token is attached and Git may still use only HTTPS.
+const isTokenRemote = async (directory, remote, env) => {
+  if (remote === undefined) return true;
+  const url = await readGitForToken(directory, ['ls-remote', '--get-url', ...(remote ? ['--', remote] : [])], env);
+  return /^https:\/\/(?:[^/@]*@)?github\.com\//i.test(url.trim());
+};
+
+// `hook.<name>.enabled=false` for every hook defined in configuration. Git
+// 2.54 runs those although core.hooksPath is empty, and does not know the
+// per-event switches above.
+const disabledConfiguredHooks = async (directory, env) => {
+  const keys = await readGitForToken(directory, ['config', '--null', '--name-only', '--get-regexp', '^hook\\..*\\.command$'], env);
+  const names = new Set(keys.split('\0').filter(Boolean).map((key) => key.slice('hook.'.length, -'.command'.length)));
+  return [...names].map((name) => `${quoteGitConfig(`hook.${name}.enabled`)}='false'`);
+};
+
+// `includeCredentials` attaches the account's token. Only a command that talks
+// to a remote may ask for it, and names that `remote`; what follows (merge,
+// rebase, checkout, ref updates) runs in an environment without it, where the
+// repository's hooks and filters run as usual.
 export const buildGitEnv = async (
   directory = null,
-  { includeCredentials = false, githubAccountId = null, optionalLocks = true } = {},
+  { includeCredentials = false, githubAccountId = null, optionalLocks = true, remote } = {},
 ) => {
   const env = { ...process.env };
   // Git sees an askpass token only when this call attaches one below.
@@ -461,8 +518,18 @@ export const buildGitEnv = async (
     }
   }
   if (token) {
+    // Read before the token is attached: these commands never carry it.
+    const attach = await isTokenRemote(directory, remote, env);
+    const configuredHooks = attach ? await disabledConfiguredHooks(directory, env) : [];
+    // Without the token the helper refuses every prompt.
     env.GIT_ASKPASS = await ensureGitAskPassHelper();
-    env.DEVRYAN_GIT_ASKPASS_TOKEN = token;
+    if (attach) {
+      env.GIT_CONFIG_PARAMETERS = [env.GIT_CONFIG_PARAMETERS, TOKEN_COMMAND_CONFIG, ...configuredHooks].join(' ');
+      env.GIT_ALLOW_PROTOCOL = typeof env.GIT_ALLOW_PROTOCOL === 'string'
+        ? env.GIT_ALLOW_PROTOCOL.split(':').filter((name) => name === 'https').join(':')
+        : 'https';
+      env.DEVRYAN_GIT_ASKPASS_TOKEN = token;
+    }
   }
   if (!env.SSH_AUTH_SOCK || !env.SSH_AUTH_SOCK.trim()) {
     const resolved = await resolveSshAuthSock();
@@ -1368,7 +1435,7 @@ const fetchRemoteBranchRef = async (
     primaryWorktree,
     ['fetch', fetchTarget, refspec],
     `Failed to fetch ${remote}/${branch}`,
-    { includeCredentials: true, githubAccountId },
+    { includeCredentials: true, githubAccountId, remote: fetchTarget },
   );
 };
 
@@ -1384,7 +1451,7 @@ const checkRemoteBranchExists = async (primaryWorktree, remoteName, branchName, 
   const lsRemote = await runGitCommand(
     primaryWorktree,
     ['ls-remote', '--heads', target, `refs/heads/${branch}`],
-    { includeCredentials: true },
+    { includeCredentials: true, remote: target },
   );
   if (!lsRemote.success) {
     return { success: false, found: false };
@@ -2250,7 +2317,7 @@ async function applyHunkUnlocked(directory, filePath, options = {}) {
 }
 
 async function pullUnlocked(directory, options = {}) {
-  const git = await createGit(directory, { includeCredentials: true });
+  const git = await createGit(directory);
   await assertGitRemoteReady(git);
   const { principal, assignment } = resolveManagedGitAssignment(directory);
   if (principal) {
@@ -2262,7 +2329,8 @@ async function pullUnlocked(directory, options = {}) {
     }
     try {
       const remote = assignment.remoteUrl || 'origin';
-      await git.raw(['fetch', remote, `refs/heads/${currentBranch}:refs/remotes/origin/${currentBranch}`]);
+      const network = await createGit(directory, { includeCredentials: true, remote });
+      await network.raw(['fetch', remote, `refs/heads/${currentBranch}:refs/remotes/origin/${currentBranch}`]);
       if (options.rebase === true) await git.raw(['rebase', `origin/${currentBranch}`]);
       else await git.raw(['merge', '--ff-only', `origin/${currentBranch}`]);
       return { success: true, summary: {}, files: [], insertions: 0, deletions: 0 };
@@ -2441,7 +2509,7 @@ async function runPush(git, args, directory) {
 }
 
 export async function push(directory, options = {}) {
-  const git = await createGit(directory, { includeCredentials: true });
+  const git = await createGit(directory);
   await assertGitRemoteReady(git);
   const { principal, assignment } = resolveManagedGitAssignment(directory);
   if (principal) {
@@ -2454,8 +2522,10 @@ export async function push(directory, options = {}) {
     if (options.branch && cleanBranchName(options.branch) !== currentBranch) {
       throw new Error('Managed workspaces may only push the checked-out branch');
     }
-    const result = await runPush(git, [
-      assignment.remoteUrl || 'origin',
+    const remote = assignment.remoteUrl || 'origin';
+    const network = await createGit(directory, { includeCredentials: true, remote });
+    const result = await runPush(network, [
+      remote,
       `refs/heads/${currentBranch}:refs/heads/${currentBranch}`,
     ], directory);
     // Pushing to a URL does not update the remote-tracking ref; sync it so
@@ -2522,7 +2592,7 @@ export async function deleteRemoteBranch(directory, options = {}) {
 }
 
 export async function fetch(directory, options = {}) {
-  const git = await createGit(directory, { includeCredentials: true });
+  const git = await createGit(directory);
   const { principal, assignment } = resolveManagedGitAssignment(directory);
   if (principal) {
     await assertManagedMutationBranch(directory, git);
@@ -2535,9 +2605,11 @@ export async function fetch(directory, options = {}) {
       currentBranch,
       requestedBranch: options.branch,
     });
-    await git.raw([
+    const remote = assignment.remoteUrl || 'origin';
+    const network = await createGit(directory, { includeCredentials: true, remote });
+    await network.raw([
       'fetch',
-      assignment.remoteUrl || 'origin',
+      remote,
       `refs/heads/${fetchBranch}:refs/remotes/origin/${fetchBranch}`,
     ]);
     return { success: true };
@@ -2648,7 +2720,7 @@ async function commitUnlocked(directory, message, options = {}) {
 // never fetches.
 export async function getBranches(directory, { remote = 'local' } = {}) {
   const live = remote === 'live';
-  const git = await createGit(directory, live ? { includeCredentials: true } : {});
+  const git = await createGit(directory);
 
   try {
     const result = await git.branch();
@@ -2656,7 +2728,7 @@ export async function getBranches(directory, { remote = 'local' } = {}) {
     const allBranches = result.all;
     const remoteBranches = parseRemoteBranches(allBranches.filter(branch => branch.startsWith('remotes/')));
     const activeRemoteBranches = live
-      ? await filterActiveRemoteBranches(git, remoteBranches)
+      ? await filterActiveRemoteBranches(directory, git, remoteBranches)
       : remoteBranches.map(({ remoteBranch }) => remoteBranch);
 
     const filteredAll = [
@@ -2701,14 +2773,18 @@ function parseRemoteBranches(remoteBranches) {
     .filter(({ branchName }) => branchName !== 'HEAD');
 }
 
-async function filterActiveRemoteBranches(git, parsedRemoteBranches) {
+async function filterActiveRemoteBranches(directory, git, parsedRemoteBranches) {
+  const { principal } = resolveManagedGitAssignment(directory);
   try {
     const remotes = await git.getRemotes();
     const branchesByRemote = new Map();
 
     await Promise.all(remotes.map(async (remote) => {
       try {
-        const lsRemoteResult = await git.raw(['ls-remote', '--heads', remote.name]);
+        const network = principal
+          ? await createGit(directory, { includeCredentials: true, remote: remote.name })
+          : git;
+        const lsRemoteResult = await network.raw(['ls-remote', '--heads', remote.name]);
         const actualRemoteBranches = new Set();
         const lines = lsRemoteResult.trim().split('\n');
         for (const line of lines) {
@@ -2847,7 +2923,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
           const lsRemote = await runGitCommand(
             context.primaryWorktree,
             ['ls-remote', '--heads', ensureRemoteUrl, `refs/heads/${parsedExistingRemote.branch}`],
-            { includeCredentials: true },
+            { includeCredentials: true, remote: ensureRemoteUrl },
           );
           if (!lsRemote.success) {
             throw new Error(`Unable to query remote ${ensureRemoteName}`);

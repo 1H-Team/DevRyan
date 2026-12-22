@@ -15,6 +15,7 @@ vi.mock('../github/auth.js', () => ({
 
 import { runWithRequestPrincipal } from '../multi-user/request-context.js';
 import { buildGitEnv, commit, continueMerge, continueRebase, getStatus, push, rebase } from './service.js';
+import { gitHttpHandler, startHttpsHosts } from './test-https-hosts.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -30,6 +31,7 @@ let dataDirectory;
 let realGit;
 let root;
 let log;
+let hosts = null;
 
 beforeAll(async () => {
   realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
@@ -69,11 +71,18 @@ beforeEach(async () => {
   // Never read the user's global Git configuration, signing or hooks.
   vi.stubEnv('HOME', home);
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  vi.stubEnv('GIT_CONFIG_GLOBAL', undefined);
+  // Git reaches a host only through a test's own proxy: any other request goes
+  // to a closed local port and never leaves the machine.
+  for (const name of ['NO_PROXY', 'no_proxy', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'all_proxy']) vi.stubEnv(name, undefined);
+  for (const name of ['https_proxy', 'http_proxy']) vi.stubEnv(name, 'http://127.0.0.1:9');
   vi.stubEnv('SSH_AUTH_SOCK', path.join(root, 'inherited-agent.sock'));
   vi.stubEnv('DEVRYAN_DATA_DIR', dataDirectory);
 });
 
 afterEach(async () => {
+  await hosts?.close();
+  hosts = null;
   vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
 });
@@ -123,12 +132,32 @@ const createDivergedRepository = async () => {
   return directory;
 };
 
-const addBareOrigin = async (directory, name = 'remote.git') => {
-  const remote = path.join(root, name);
+const addBareOrigin = async (directory) => {
+  const remote = path.join(root, 'remote.git');
   await execFileAsync(realGit, ['init', '-q', '--bare', remote]);
   await git(directory, ['remote', 'add', 'origin', remote]);
   return remote;
 };
+
+// Serves one bare repository at https://github.com/owner/<name>.git per entry,
+// each to its own token only.
+const serveGitHub = async (tokens) => {
+  const projectRoot = path.join(root, 'served');
+  const handlers = new Map();
+  for (const [name, token] of Object.entries(tokens)) {
+    await execFileAsync(realGit, ['init', '-q', '--bare', path.join(projectRoot, 'owner', `${name}.git`)]);
+    handlers.set(`/owner/${name}.git/`, gitHttpHandler({ gitBinary: realGit, projectRoot, token }));
+  }
+  hosts = await startHttpsHosts({
+    'github.com': (request, response) => {
+      const [, handler] = [...handlers].find(([prefix]) => request.url.startsWith(prefix));
+      handler(request, response);
+    },
+  });
+  await fs.writeFile(path.join(process.env.HOME, '.gitconfig'), `${hosts.gitConfig.join('\n')}\n`);
+};
+
+const gitHubUrl = (name) => `https://github.com/owner/${name}.git`;
 
 const account = (login, id, token) => ({
   accessToken: token,
@@ -210,7 +239,8 @@ describe.skipIf(process.platform === 'win32')('Git child environment', () => {
 
   it("hands a managed push its own account's token through the askpass helper", async () => {
     const directory = await createRepository();
-    const remote = await addBareOrigin(directory);
+    await serveGitHub({ pushed: 'push-token' });
+    const remote = gitHubUrl('pushed');
     accounts.set('account-push', account('push-user', 606, 'push-token'));
     const { GIT_ASKPASS: helper } = await runWithRequestPrincipal(managedPrincipal(directory, 'account-push', remote), () => (
       buildGitEnv(directory, { includeCredentials: true })
@@ -226,8 +256,9 @@ describe.skipIf(process.platform === 'win32')('Git child environment', () => {
   it('gives concurrent managed pushes only their own principal’s token', async () => {
     const first = await createRepository('first');
     const second = await createRepository('second');
-    const firstRemote = await addBareOrigin(first, 'first.git');
-    const secondRemote = await addBareOrigin(second, 'second.git');
+    await serveGitHub({ first: 'token-first', second: 'token-second' });
+    const firstRemote = gitHubUrl('first');
+    const secondRemote = gitHubUrl('second');
     accounts.set('account-first', account('first-user', 101, 'token-first'));
     accounts.set('account-second', account('second-user', 202, 'token-second'));
 
@@ -343,7 +374,8 @@ describe.skipIf(process.platform === 'win32')('Git child environment', () => {
 
   it('keeps the askpass token out of simple-git debug output', async () => {
     const directory = await createRepository();
-    const remote = await addBareOrigin(directory);
+    await serveGitHub({ debugged: 'debug-token' });
+    const remote = gitHubUrl('debugged');
     accounts.set('account-debug', account('debug-user', 808, 'debug-token'));
 
     const output = await captureSimpleGitDebug(() => (

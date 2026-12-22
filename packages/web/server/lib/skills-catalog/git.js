@@ -88,7 +88,9 @@ export function authRequiredError() {
 // A managed principal's catalog Git runs in the Git service's environment
 // (buildGitEnv in lib/git/service.js): without the host's credential helpers,
 // askpass programs and SSH transport, with only the principal's own GitHub
-// token. Everyone else's keeps the server's environment.
+// token. That Git starts no hook and uses only HTTPS; its repositories are
+// fresh clones, so a filter it runs is one the host itself configured.
+// Everyone else's keeps the server's environment.
 const gitEnvironment = async () => {
   if (!isManagedRequest()) {
     return { ...process.env, GIT_TERMINAL_PROMPT: '0' };

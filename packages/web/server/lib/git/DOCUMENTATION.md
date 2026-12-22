@@ -272,7 +272,9 @@ inherited `DEVRYAN_GIT_ASKPASS_TOKEN`, and changes only these variables:
 - `GIT_ASKPASS` (DevRyan's helper) and `DEVRYAN_GIT_ASKPASS_TOKEN` with
   `includeCredentials`, when the managed principal's GitHub account (or an
   explicit `githubAccountId` for durable provisioning retries) has a token.
-  The helper gives the token only to `https://github.com` (see below).
+  The helper gives the token only to `https://github.com` (see below). A
+  command that carries the token starts no program the repository names (see
+  [Commands that carry the token](#commands-that-carry-the-token)).
   Unmanaged requests never receive a token and keep the host's credential
   helpers and inherited askpass programs.
 - `SSH_AUTH_SOCK` from the gpg-agent SSH socket when the server has none.
@@ -373,6 +375,40 @@ first on `PATH`. It records the agent socket and key Git hands it and serves a
 local bare repository. The test checks that managed operations never start
 ssh, whatever the host's agent, identity profile, URL rewrite or
 `GIT_ALLOW_PROTOCOL`, and that unmanaged operations keep the host's agent.
+
+### Commands that carry the token
+
+Git passes its environment to every program it starts, so the token goes only
+to commands that talk to a remote: `fetch`, `push`, `ls-remote` and `clone`.
+Pass `includeCredentials` with the `remote` (a name or URL, `''` for the current
+branch's own) for exactly that command, and run everything after it (merge,
+rebase, checkout, `update-ref`) in an environment without it, where the
+repository's hooks, filters and merge drivers run as usual.
+
+`buildGitEnv` asks Git for the remote's URL after `insteadOf` rewrites. For one
+that is not `https://github.com/`, it attaches no token, because the askpass
+helper would answer for no other host; `GIT_ASKPASS` stays set and refuses every
+prompt. When it attaches the token, it also sets:
+
+- `GIT_ALLOW_PROTOCOL=https`, which replaces every `protocol.*.allow` setting.
+  Git then starts no local `upload-pack` or `receive-pack` (nor the receiving
+  repository's hooks), `ext::` command, other remote helper (`remote.*.vcs`),
+  `core.gitProxy` or ssh, whatever a URL is rewritten to.
+- `core.hooksPath=/dev/null`, `hook.<event>.enabled=false` for the events such a
+  command can fire, and `hook.<name>.enabled=false` for each hook defined in
+  configuration.
+- `core.fsmonitor=false`, `core.alternateRefsCommand=:`, `push.gpgSign=false`,
+  `maintenance.auto=false` and `gc.auto=0`. The next command without the token
+  runs automatic maintenance.
+
+Submodule fetches inherit the same settings. A clone's filters are the ones the
+host itself configured (a fresh clone has no configuration of its own), so they
+keep the token; Git LFS needs it. After a managed clone `POST /api/fs/clone` runs
+the host's `post-checkout` hook without the token. After a managed pull, a Git
+LFS smudge filter has no credential, as in every other managed checkout.
+
+`service.git-token.test.js` gives a repository a recording program for each of
+these settings and checks that none is started with the token.
 
 ### Local identity profiles
 

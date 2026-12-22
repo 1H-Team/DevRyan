@@ -774,9 +774,9 @@ export const registerFsRoutes = (app, dependencies) => {
       }
       // The Git service's environment: a managed principal's clone runs without
       // the host's credential helpers and askpass programs, with only its own
-      // GitHub account's token.
+      // GitHub account's token, and Git that carries the token starts no hook.
       const { buildGitEnv } = await import('../git/index.js');
-      const gitEnv = await buildGitEnv(parentPath, { includeCredentials: true });
+      const gitEnv = await buildGitEnv(parentPath, { includeCredentials: true, remote });
 
       await fsPromises.mkdir(parentPath, { recursive: true });
       try {
@@ -788,14 +788,14 @@ export const registerFsRoutes = (app, dependencies) => {
         }
       }
 
-      const output = await new Promise((resolve, reject) => {
-        const child = spawn(resolveGitBinaryForSpawn(), gitArgs, {
-          cwd: parentPath,
+      const runCloneGit = (args, cwd, env) => new Promise((resolve, reject) => {
+        const child = spawn(resolveGitBinaryForSpawn(), args, {
+          cwd,
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
           env: {
-            ...gitEnv,
-            PATH: buildAugmentedPath ? buildAugmentedPath(gitEnv.PATH || '') : gitEnv.PATH,
+            ...env,
+            PATH: buildAugmentedPath ? buildAugmentedPath(env.PATH || '') : env.PATH,
             GIT_TERMINAL_PROMPT: '0',
           },
         });
@@ -815,6 +815,26 @@ export const registerFsRoutes = (app, dependencies) => {
           reject(new Error(message));
         });
       });
+      const output = await runCloneGit(gitArgs, parentPath, gitEnv);
+
+      if (gitEnv.DEVRYAN_GIT_ASKPASS_TOKEN) {
+        // The host's post-checkout hook, which the clone skipped, runs as Git
+        // runs it after a clone, without the token. An empty repository has no
+        // checkout.
+        try {
+          const hookEnv = await buildGitEnv(resolvedDestination);
+          const head = await runCloneGit(['rev-parse', '--verify', '--quiet', 'HEAD'], resolvedDestination, hookEnv).catch(() => '');
+          if (head) {
+            await runCloneGit(
+              ['hook', 'run', '--ignore-missing', 'post-checkout', '--', '0'.repeat(head.length), head, '1'],
+              resolvedDestination,
+              hookEnv,
+            );
+          }
+        } catch (error) {
+          console.warn('The post-checkout hook failed after clone:', error);
+        }
+      }
 
       if (identity?.userName && identity?.userEmail) {
         try {

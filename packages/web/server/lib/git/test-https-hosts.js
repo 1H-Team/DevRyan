@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -74,4 +74,50 @@ export const startHttpsHosts = async (handlers) => {
       await closed;
     },
   };
+};
+
+// Serves the repositories under `projectRoot` through `git http-backend` to
+// requests that carry `x-access-token` and `token`; any other gets a 401.
+export const gitHttpHandler = ({ gitBinary, projectRoot, token }) => (request, response) => {
+  const expected = `Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`;
+  if (request.headers.authorization !== expected) {
+    response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="devryan-test"' }).end();
+    return;
+  }
+  const url = new URL(request.url, 'http://127.0.0.1');
+  const backend = spawn(gitBinary, ['http-backend'], {
+    env: {
+      PATH: process.env.PATH,
+      HOME: path.join(projectRoot, 'no-home'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_PROJECT_ROOT: projectRoot,
+      GIT_HTTP_EXPORT_ALL: '1',
+      PATH_INFO: url.pathname,
+      QUERY_STRING: url.search.slice(1),
+      REQUEST_METHOD: request.method,
+      CONTENT_TYPE: request.headers['content-type'] || '',
+      REMOTE_USER: 'principal',
+      REMOTE_ADDR: '127.0.0.1',
+      ...(request.headers['content-encoding'] ? { HTTP_CONTENT_ENCODING: request.headers['content-encoding'] } : {}),
+      ...(request.headers['git-protocol'] ? { GIT_PROTOCOL: request.headers['git-protocol'] } : {}),
+    },
+  });
+  request.pipe(backend.stdin);
+  backend.stderr.resume();
+  const chunks = [];
+  backend.stdout.on('data', (chunk) => chunks.push(chunk));
+  backend.stdout.on('end', () => {
+    const output = Buffer.concat(chunks);
+    const end = output.indexOf('\r\n\r\n');
+    let status = 200;
+    const headers = {};
+    for (const line of output.subarray(0, Math.max(end, 0)).toString('latin1').split('\r\n').filter(Boolean)) {
+      const separator = line.indexOf(':');
+      const name = line.slice(0, separator).trim();
+      const value = line.slice(separator + 1).trim();
+      if (name.toLowerCase() === 'status') status = Number.parseInt(value, 10);
+      else headers[name] = value;
+    }
+    response.writeHead(end < 0 ? 500 : status, headers).end(output.subarray(end + 4));
+  });
 };

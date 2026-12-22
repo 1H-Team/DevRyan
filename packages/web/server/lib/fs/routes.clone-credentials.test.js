@@ -304,6 +304,27 @@ describe.skipIf(process.platform === 'win32')('POST /api/fs/clone credential sou
     expect(remote.elsewhere.authenticated).toEqual([]);
   });
 
+  it("runs the host's hooks of a managed clone without the principal's token", async () => {
+    connectPrincipalAccount();
+    const log = path.join(root, 'hooks.log');
+    const hooks = path.join(root, 'hooks');
+    await fs.mkdir(hooks);
+    for (const hook of ['post-checkout', 'reference-transaction']) {
+      await fs.writeFile(path.join(hooks, hook), [
+        '#!/bin/sh',
+        `printf '%s %s %s\\n' '${hook}' "\${DEVRYAN_GIT_ASKPASS_TOKEN+with-token}" "$*" >> '${log}'`,
+        '',
+      ].join('\n'), { mode: 0o755 });
+    }
+    await writeGlobalConfig(['[core]', `\thooksPath = ${hooks}`]);
+
+    await expectCloned(await clone(managedAdmin('account-principal')).expect(200));
+
+    const lines = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
+    expect(lines.filter((line) => line.includes('with-token'))).toEqual([]);
+    expect(lines).toContain(`post-checkout  ${'0'.repeat(40)} ${remote.head} 1`);
+  });
+
   it.each([
     ['a credential helper', async () => writeGlobalConfig(['[credential]', `\thelper = ${await hostCredentialHelper(true)} global`])],
     ['an inherited GIT_ASKPASS', async () => vi.stubEnv('GIT_ASKPASS', await hostAskPass('GIT_ASKPASS'))],

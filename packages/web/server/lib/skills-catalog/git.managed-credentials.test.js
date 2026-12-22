@@ -355,6 +355,23 @@ describe.skipIf(process.platform === 'win32')('skills catalog Git credential sou
     expect(fsSync.existsSync(projectDirectory())).toBe(false);
   });
 
+  it.each(ROUTES)("starts no hook with the principal's token on a managed user's %s", async (_, call, status, expectDone) => {
+    connectPrincipalAccount();
+    const log = path.join(root, 'hooks.log');
+    const hooks = path.join(root, 'hooks');
+    await fs.mkdir(hooks);
+    for (const hook of ['post-checkout', 'reference-transaction', 'post-index-change']) {
+      await fs.writeFile(path.join(hooks, hook), `#!/bin/sh\nprintf '%s\\n' "\${DEVRYAN_GIT_ASKPASS_TOKEN+with-token}" >> '${log}'\n`, { mode: 0o755 });
+    }
+    await writeGlobalConfig(['[core]', `\thooksPath = ${hooks}`]);
+
+    const response = await call(managedAdmin('account-principal'));
+
+    expect(response.status).toBe(status);
+    await expectDone(response);
+    expect(await fs.readFile(log, 'utf8').catch(() => '')).not.toContain('with-token');
+  });
+
   it.each([
     ['an inherited GIT_ASKPASS', async () => vi.stubEnv('GIT_ASKPASS', await hostAskPass('GIT_ASKPASS'))],
     ['an inherited SSH_ASKPASS', async () => vi.stubEnv('SSH_ASKPASS', await hostAskPass('SSH_ASKPASS'))],

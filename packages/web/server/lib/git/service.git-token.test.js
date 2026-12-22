@@ -1,0 +1,293 @@
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const accounts = vi.hoisted(() => new Map());
+
+vi.mock('../github/auth.js', () => ({
+  getGitHubAuthById: (accountId) => accounts.get(accountId) || null,
+}));
+
+import { runWithRequestPrincipal } from '../multi-user/request-context.js';
+import { integrateCommits } from './integrate.js';
+import {
+  fetch as fetchRemote, getBranches, pull, push, runGitCommand, validateWorktreeCreate,
+} from './service.js';
+import { gitHttpHandler, startHttpsHosts } from './test-https-hosts.js';
+
+const execFileAsync = promisify(execFile);
+
+const TOKEN = 'made-up-principal-token';
+const REMOTE_URL = 'https://github.com/owner/repository.git';
+const HOOKS = [
+  'reference-transaction', 'pre-push', 'post-checkout', 'post-merge', 'post-rewrite', 'pre-rebase', 'pre-auto-gc',
+  'post-index-change',
+];
+
+let dataDirectory;
+let realGit;
+let root;
+let log;
+let bare;
+let hosts;
+
+beforeAll(async () => {
+  realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  // The askpass helper is created once per process, so one data root serves the file.
+  dataDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-git-token-data-'));
+});
+
+afterAll(async () => {
+  await fs.rm(dataDirectory, { recursive: true, force: true });
+});
+
+beforeEach(async () => {
+  accounts.clear();
+  accounts.set('account-principal', {
+    accessToken: TOKEN,
+    user: { login: 'principal-user', id: 909, name: 'principal-user Name', email: 'principal-user@example.test' },
+  });
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-git-token-'));
+  log = path.join(root, 'programs.log');
+  const home = path.join(root, 'home');
+  await fs.mkdir(home);
+  for (const name of Object.keys(process.env)) {
+    if (/^(GIT_|SSH_|XDG_|DEVRYAN_)|_proxy$/i.test(name)) vi.stubEnv(name, undefined);
+  }
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  // Git reaches github.com only through the test's own proxy: any other request
+  // goes to a closed local port and never leaves the machine.
+  for (const name of ['https_proxy', 'http_proxy']) vi.stubEnv(name, 'http://127.0.0.1:9');
+  vi.stubEnv('GIT_TERMINAL_PROMPT', '0');
+  vi.stubEnv('SSH_AUTH_SOCK', path.join(root, 'agent.sock'));
+  vi.stubEnv('DEVRYAN_DATA_DIR', dataDirectory);
+  const served = path.join(root, 'served');
+  bare = path.join(served, 'owner', 'repository.git');
+  await execFileAsync(realGit, ['init', '-q', '--bare', '-b', 'main', bare]);
+  hosts = await startHttpsHosts({
+    'github.com': gitHttpHandler({ gitBinary: realGit, projectRoot: served, token: TOKEN }),
+  });
+  await fs.writeFile(path.join(home, '.gitconfig'), `${hosts.gitConfig.join('\n')}\n`);
+});
+
+afterEach(async () => {
+  await hosts?.close();
+  vi.unstubAllEnvs();
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+const git = (directory, args) => execFileAsync(realGit, ['-C', directory, ...args], { encoding: 'utf8' });
+
+// A program that records its label and whether it was given the token, never
+// the token itself.
+const program = async (label, body = ['exit 0'], directory = path.join(root, 'programs')) => {
+  const file = path.join(directory, label);
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(file, [
+    '#!/bin/sh',
+    `printf '%s %s\\n' '${label}' "\${DEVRYAN_GIT_ASKPASS_TOKEN:+token}" >> '${log}'`,
+    ...body,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return file;
+};
+
+const programs = async () => (await fs.readFile(log, 'utf8').catch(() => ''))
+  .split('\n').filter(Boolean).map((line) => {
+    const [label, token] = line.split(' ');
+    return { label, token: token === 'token' };
+  });
+const withToken = async () => [...new Set((await programs()).filter((entry) => entry.token).map(({ label }) => label))];
+const started = async () => new Set((await programs()).map(({ label }) => label));
+
+// A `developer` checkout, one commit behind its origin and with one commit
+// `main` does not have. Its files are set up before any program is configured.
+const createRepository = async () => {
+  const directory = path.join(root, 'repository');
+  await fs.mkdir(directory);
+  await git(directory, ['init', '-q', '-b', 'main']);
+  await git(directory, ['config', 'user.name', 'Repository Config']);
+  await git(directory, ['config', 'user.email', 'repository@example.test']);
+  await fs.writeFile(path.join(directory, '.gitattributes'), '*.txt filter=recorded\n');
+  await fs.writeFile(path.join(directory, 'file.txt'), 'initial\n');
+  await git(directory, ['add', '.']);
+  await git(directory, ['commit', '-q', '-m', 'initial']);
+  await git(directory, ['remote', 'add', 'origin', REMOTE_URL]);
+  await git(directory, ['push', '-q', bare, 'main']);
+  await git(directory, ['fetch', '-q', bare, '+refs/heads/main:refs/remotes/origin/main']);
+  await git(directory, ['branch', '-q', '--set-upstream-to=origin/main', 'main']);
+  await git(directory, ['checkout', '-q', '-b', 'developer']);
+  await fs.writeFile(path.join(directory, 'file.txt'), 'published\n');
+  await git(directory, ['commit', '-q', '-am', 'published']);
+  await git(directory, ['push', '-q', bare, 'developer']);
+  await git(directory, ['reset', '-q', '--hard', 'HEAD^']);
+  return directory;
+};
+
+// Every way the repository can name a program for Git to start.
+const configurePrograms = async (directory) => {
+  // An alternate object store, so Git has a use for core.alternateRefsCommand.
+  await fs.writeFile(path.join(directory, '.git', 'objects', 'info', 'alternates'), `${path.join(bare, 'objects')}\n`);
+  for (const hook of HOOKS) await program(hook, ['exit 0'], path.join(directory, '.husky'));
+  await fs.writeFile(path.join(directory, '.git', 'info', 'exclude'), '.husky\n');
+  const settings = {
+    'core.hooksPath': '.husky',
+    'hook.recorded.command': await program('configured-hook'),
+    'core.fsmonitor': await program('fsmonitor', ['exit 1']),
+    'core.alternateRefsCommand': await program('alternate-refs'),
+    'gc.recentObjectsHook': await program('recent-objects'),
+    'gc.auto': '1',
+    'gc.autoDetach': 'false',
+    'maintenance.autoDetach': 'false',
+    'core.pager': await program('pager', ['cat']),
+    'core.editor': await program('editor'),
+    'core.sshCommand': await program('ssh', ['exit 1']),
+    'core.gitProxy': await program('git-proxy', ['exit 1']),
+    'core.askPass': await program('askpass', ['exit 1']),
+    'credential.helper': await program('credential-helper'),
+    'gpg.program': await program('gpg', ['exit 1']),
+    'push.gpgSign': 'if-asked',
+    'diff.external': await program('external-diff'),
+    'merge.recorded.driver': await program('merge-driver'),
+    'filter.recorded.clean': await program('filter-clean', ['cat']),
+    'filter.recorded.smudge': await program('filter-smudge', ['cat']),
+    'remote.origin.uploadpack': await program('upload-pack', ['exit 1']),
+    'remote.origin.receivepack': await program('receive-pack', ['exit 1']),
+    'protocol.allow': 'always',
+    'protocol.ext.allow': 'always',
+    'fetch.recurseSubmodules': 'on-demand',
+  };
+  for (const [name, value] of Object.entries(settings)) await git(directory, ['config', name, value]);
+  for (const hook of HOOKS) await git(directory, ['config', '--add', 'hook.recorded.event', hook]);
+  await fs.rm(log, { force: true });
+};
+
+const managedPrincipal = (directory, remoteUrl = REMOTE_URL) => ({
+  id: 'managed-principal',
+  email: 'managed-user@example.test',
+  displayName: 'managed-user',
+  role: 'developer',
+  scope: 'managed',
+  githubAccountId: 'account-principal',
+  assignments: [{
+    projectId: 'project-1',
+    repositoryPath: directory,
+    publicDirectory: directory,
+    worktreeContainerPath: path.join(root, 'worktrees'),
+    branchName: 'developer',
+    githubAccountId: 'account-principal',
+    remoteUrl,
+  }],
+});
+
+describe.skipIf(process.platform === 'win32')('Git commands that carry an askpass token', () => {
+  it.each([
+    ['fast-forward', {}, 'post-merge'],
+    ['rebase', { rebase: true }, 'pre-rebase'],
+  ])('pulls with a %s whose hooks and filters run without the token', async (_, options, hook) => {
+    const directory = await createRepository();
+    if (options.rebase) {
+      await fs.writeFile(path.join(directory, 'LOCAL.md'), 'local\n');
+      await git(directory, ['add', 'LOCAL.md']);
+      await git(directory, ['commit', '-q', '-m', 'local']);
+    }
+    await configurePrograms(directory);
+
+    await expect(runWithRequestPrincipal(managedPrincipal(directory), () => pull(directory, options)))
+      .resolves.toMatchObject({ success: true });
+
+    expect(await fs.readFile(path.join(directory, 'file.txt'), 'utf8')).toBe('published\n');
+    expect(await withToken()).toEqual([]);
+    const ran = await started();
+    expect(ran).toContain(hook);
+    expect(ran).toContain('configured-hook');
+    expect(ran).toContain('filter-smudge');
+  });
+
+  it('starts no program of the repository with the token on fetch, push and live listings', async () => {
+    const directory = await createRepository();
+    await configurePrograms(directory);
+    const asPrincipal = (operation) => runWithRequestPrincipal(managedPrincipal(directory), operation);
+
+    await expect(asPrincipal(() => fetchRemote(directory))).resolves.toEqual({ success: true });
+    await git(directory, ['merge', '-q', '--ff-only', 'origin/developer']);
+    await fs.writeFile(path.join(directory, 'LOCAL.md'), 'local\n');
+    await git(directory, ['add', 'LOCAL.md']);
+    await git(directory, ['commit', '-q', '-m', 'local']);
+    await expect(asPrincipal(() => push(directory))).resolves.toMatchObject({ success: true });
+    await expect(asPrincipal(() => getBranches(directory, { remote: 'live' })))
+      .resolves.toMatchObject({ all: expect.arrayContaining(['developer', 'remotes/origin/developer']) });
+
+    expect((await git(bare, ['rev-parse', 'developer'])).stdout).toBe((await git(directory, ['rev-parse', 'HEAD'])).stdout);
+    expect(await withToken()).toEqual([]);
+  });
+
+  it('starts no program of the repository with the token on provisioning fetches, worktree checks and reintegration', async () => {
+    const directory = await createRepository();
+    await configurePrograms(directory);
+    const asPrincipal = (operation) => runWithRequestPrincipal(managedPrincipal(directory), operation);
+
+    // A durable provisioning retry selects the account without a request principal.
+    await expect(runGitCommand(directory, ['fetch', REMOTE_URL, '+refs/heads/developer:refs/remotes/origin/developer'], {
+      includeCredentials: true,
+      githubAccountId: 'account-principal',
+    })).resolves.toMatchObject({ success: true });
+    await expect(asPrincipal(() => validateWorktreeCreate(directory, {
+      mode: 'existing', existingBranch: 'origin/developer', branchName: 'from-remote',
+      ensureRemoteName: 'origin', ensureRemoteUrl: REMOTE_URL,
+    }))).resolves.toMatchObject({ ok: true, errors: [] });
+    await git(directory, ['merge', '-q', '--ff-only', 'origin/developer']);
+    await expect(asPrincipal(() => integrateCommits(directory, { sourceBranch: 'developer', targetBranch: 'main' })))
+      .resolves.toEqual({ kind: 'success', moved: 1 });
+
+    expect(await withToken()).toEqual([]);
+    expect(await started()).toContain('filter-smudge');
+  });
+
+  it.each([
+    ['a local repository', 'insteadOf', () => `${path.join(root, 'served')}/`],
+    ['a local repository for pushes only', 'pushInsteadOf', () => `${path.join(root, 'served')}/`],
+    ['an ext:: command', 'insteadOf', () => `ext::${path.join(root, 'programs', 'ext')} `],
+    ['a git:// host', 'insteadOf', () => 'git://git.example.test/'],
+  ])('keeps the token from programs behind a URL that the repository rewrites to %s', async (_, rewrite, target) => {
+    const directory = await createRepository();
+    await configurePrograms(directory);
+    await program('ext', ['exit 1']);
+    for (const hook of ['pre-receive', 'update', 'post-receive', 'reference-transaction']) {
+      await program(hook, ['exit 0'], path.join(bare, 'hooks'));
+    }
+    await git(directory, ['config', `url.${target()}.${rewrite}`, 'https://github.com/']);
+    const asPrincipal = (operation) => runWithRequestPrincipal(managedPrincipal(directory), () => operation().catch(() => null));
+
+    await asPrincipal(() => fetchRemote(directory));
+    await asPrincipal(() => pull(directory));
+    await fs.writeFile(path.join(directory, 'LOCAL.md'), 'local\n');
+    await git(directory, ['add', 'LOCAL.md']);
+    await git(directory, ['commit', '-q', '-m', 'local']);
+    await asPrincipal(() => push(directory));
+    await asPrincipal(() => getBranches(directory, { remote: 'live' }));
+
+    expect(await withToken()).toEqual([]);
+  });
+
+  it('gives no token to Git for a remote that is not on github.com', async () => {
+    const directory = await createRepository();
+    await configurePrograms(directory);
+    for (const name of ['uploadpack', 'receivepack']) await git(directory, ['config', '--unset', `remote.origin.${name}`]);
+    await program('pre-receive', ['exit 0'], path.join(bare, 'hooks'));
+    const asPrincipal = (operation) => runWithRequestPrincipal(managedPrincipal(directory, bare), operation);
+
+    await expect(asPrincipal(() => pull(directory))).resolves.toMatchObject({ success: true });
+    await fs.writeFile(path.join(directory, 'LOCAL.md'), 'local\n');
+    await git(directory, ['add', 'LOCAL.md']);
+    await git(directory, ['commit', '-q', '-m', 'local']);
+    await expect(asPrincipal(() => push(directory))).resolves.toMatchObject({ success: true });
+
+    expect(await started()).toContain('pre-receive');
+    expect(await withToken()).toEqual([]);
+  });
+});
