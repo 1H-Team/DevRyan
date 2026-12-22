@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@cursor/sdk": "1.0.28",
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.0",
     "zod": "4.6.6"
   }
 }
