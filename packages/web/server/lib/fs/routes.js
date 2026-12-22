@@ -4,6 +4,8 @@ import { createDeterministicGitReadCache } from './git-read-cache.js';
 import { createFsWatchHandler, createFsWatchHub, FS_WATCH_MAX_DIRECTORIES } from './watch.js';
 import { isProtectedDotenvPath, shouldHideProtectedDotenv } from '../multi-user/dotenv-visibility.js';
 import { sshCommandKeyPath } from '../git/ssh-command.js';
+import { managedGitProcessEnv } from '../managed-process-env.js';
+import { getRequestPrincipal } from '../multi-user/request-context.js';
 
 const EXEC_JOB_TTL_MS = 30 * 60 * 1000;
 const IMAGE_ASSET_GRANT_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
@@ -505,7 +507,9 @@ const runCommandInDirectory = ({ shell, shellFlag, command, resolvedCwd, spawn, 
     let timedOut = false;
 
     const envPath = buildAugmentedPath();
-    const execEnv = { ...process.env, PATH: envPath };
+    // A managed user's command sees what that user's Git and terminal see.
+    const base = getRequestPrincipal()?.scope === 'managed' ? managedGitProcessEnv(process.env) : process.env;
+    const execEnv = { ...base, PATH: envPath };
 
     const child = spawn(shell, [shellFlag, command], {
       cwd: resolvedCwd,

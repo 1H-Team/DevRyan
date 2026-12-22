@@ -20,6 +20,13 @@ The public runtime declarations live in `index.d.ts`. New plan prompts publish
 `metadata.devryanPlanMode`; transcript readers also accept the legacy
 `openchamberPlanMode` flag.
 
+Every worker starts from `getWorkerEnvironment()`, or the host's environment
+without it, plus the worker's own settings. While the multi-user runtime is
+enabled, the web server gives `managedCursorWorkerEnv`
+(`packages/web/server/lib/managed-process-env.js`), because the agent's commands
+run in the worker. A prompt that runs in the server process, without a worker,
+sees the server's environment.
+
 Explicit native connection verification uses the existing twenty-second owned
 catalog deadline, including metadata-worker cancellation and physical
 settlement. It does not inherit the public quick-discovery cap (1.5 seconds by

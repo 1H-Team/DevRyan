@@ -246,6 +246,8 @@ export interface CursorPresentationProgress {
   phase: 'finalizing' | 'cleared'; progress: number;
 }
 export function createCursorSdkRuntime(options: Record<string, unknown> & {
+  /** What each worker process, and so the agent's commands, sees of the host's environment; the host's own by default. */
+  getWorkerEnvironment?: () => NodeJS.ProcessEnv;
   /** Trusted presentation observer only; cannot grant execution authority. */
   onPresentationProgress?: (input: CursorPresentationProgress) => void;
   onPresentationOwnerRetired?: (ownerID: string) => void;

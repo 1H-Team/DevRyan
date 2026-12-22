@@ -1638,6 +1638,8 @@ export function createCursorSdkRuntime(options = {}) {
     workerCwd,
     workerEnv,
   } = workerConfig;
+  // A worker runs the agent's commands, so the host decides what it sees.
+  const workerEnvironment = () => ({ ...(options.getWorkerEnvironment?.() ?? process.env), ...workerEnv });
   if (useNodeWorkerForPrompts && trimString(workerEnv.CURSOR_SDK_RIPGREP_PATH)) {
     lastRipgrepStatus = {
       configured: true,
@@ -2346,15 +2348,12 @@ export function createCursorSdkRuntime(options = {}) {
     const preflightWire = serializeWorkerPayload(frozen);
     const inputForLease = (lease) => serializeWorkerPayload({ ...frozen, directory: lease.workingDirectory });
     const owned = options.executionAdapter ? await options.executionAdapter.startReadOnly({
-      input: preflightWire, inputForLease, command: nodeBinary, args: [workerPath], env: { ...process.env, ...workerEnv },
+      input: preflightWire, inputForLease, command: nodeBinary, args: [workerPath], env: workerEnvironment(),
       ...(signal ? { signal } : {}) }) : null;
     const child = owned ? owned.child : spawnImpl(nodeBinary, [workerPath], {
       cwd: workerCwd,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        ...workerEnv,
-      },
+      env: workerEnvironment(),
     });
     onCatalogPhase?.('worker_started');
     let stderr = '';
@@ -2461,15 +2460,12 @@ export function createCursorSdkRuntime(options = {}) {
     signal?.throwIfAborted();
     const workerStartedAt = now();
     const owned = options.executionAdapter ? await options.executionAdapter.start({ sessionID, messageID, assistantMessageID,
-      directory, signal, input: preflightWire, inputForLease, command: nodeBinary, args: [workerPath], env: { ...process.env, ...workerEnv } }) : null;
+      directory, signal, input: preflightWire, inputForLease, command: nodeBinary, args: [workerPath], env: workerEnvironment() }) : null;
     if (owned && !owned.child) throw Object.assign(new Error('This Cursor execution was already published'), { code: 'execution_already_started' });
     const child = owned ? owned.child : spawnImpl(nodeBinary, [workerPath], {
       cwd: trimString(directory) || workerCwd,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        ...workerEnv,
-      },
+      env: workerEnvironment(),
     });
     if (owned) child.kill = () => { owned.cancel(); return true; };
     const markMetadata = { providerID: CURSOR_PROVIDER_ID, modelID };
@@ -2927,10 +2923,7 @@ export function createCursorSdkRuntime(options = {}) {
       const worker = spawnImpl(nodeBinary, [persistentWorkerPath], {
         cwd: runtimeWorkerCwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
-          ...workerEnv,
-        },
+        env: workerEnvironment(),
       });
       child = worker;
       // A replacement can start before this worker's close event arrives, so

@@ -369,6 +369,41 @@ describe('Cursor SDK worker runtime config', () => {
     } finally { await runtime.dispose(); }
   });
 
+  test.each([
+    ['one-shot', { usePersistentWorkerForPrompts: false }],
+    ['persistent', { usePersistentWorkerForPrompts: true }],
+    ['confined', { confined: true }],
+  ])('starts a %s worker, and a title worker, from the environment the host gives', async (_, { confined, ...workers }) => {
+    tempDir = makeTempDir('cursor-worker-environment-');
+    process.env.ACME_INTERNAL_SETTING = 'made-up';
+    const environments = [];
+    const capture = { calls: [], children: [], commands: [], input: null };
+    const fake = workers.usePersistentWorkerForPrompts ? createFakePersistentWorkerSpawn(capture) : createFakeWorkerSpawn(capture);
+    const start = async ({ command, args, env, inputForLease }) => {
+      environments.push(env);
+      return { child: createFakeWorkerSpawn(capture)(command, args, { cwd: tempDir }), workerInput: inputForLease({ workingDirectory: tempDir }),
+        lease: { workingDirectory: tempDir }, result: Promise.resolve({ state: 'published' }), cancel() {} };
+    };
+    const runtime = createCursorSdkRuntime({ storageDir: tempDir, env: { CURSOR_API_KEY: 'synthetic' }, logger: { error() {} },
+      useNodeWorkerForPrompts: true, workerEnv: { ACME_WORKER_OPTION: 'kept' }, ...workers,
+      getWorkerEnvironment: () => ({ PATH: process.env.PATH }), getWorkspaceDiff: async () => '',
+      spawnImpl: (command, args, options) => { environments.push(options.env); return fake(command, args, options); },
+      ...(confined ? { executionAdapter: { beforePrompt: async () => null, start, startReadOnly: start } } : {}),
+    });
+    try {
+      await runtime.generateTitle({ text: 'Summarize', directory: tempDir });
+      const titles = environments.length;
+      await runtime.handlePromptAsync({ sessionID: 'ses_environment', directory: tempDir, body: {
+        messageID: 'msg_environment', model: { providerID: 'cursor-acp', modelID: 'composer-2.5' }, parts: [{ type: 'text', text: 'Inspect' }] } });
+      await waitFor(() => environments.length > (workers.usePersistentWorkerForPrompts ? 0 : titles));
+      expect(titles).toBeGreaterThan(0);
+      for (const env of environments) {
+        expect(env.ACME_INTERNAL_SETTING).toBeUndefined();
+        expect(env.ACME_WORKER_OPTION).toBe('kept');
+      }
+    } finally { delete process.env.ACME_INTERNAL_SETTING; await runtime.dispose(); }
+  });
+
   test('owned prompt retains original scope through physical settlement and final persistence', async () => {
     tempDir = makeTempDir('cursor-owned-lifetime-');
     const capture = { calls: [], input: null }, phases = [];

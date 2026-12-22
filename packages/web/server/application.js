@@ -170,6 +170,7 @@ import { registerManagedOrchestrationRoutes, captureRequiredCheckUserAuthority, 
 import { createWebHarnessRuntime, createManagedOperatorStopPreparation } from './lib/harness/runtime.js';
 import { createNativeLedgerOwnerFor, createSessionChangeHost } from '@devryan/harness-runtime';
 import { configuredAsManaged, ledgerProcessEnv } from './lib/harness/ledger-environment.js';
+import { managedCursorWorkerEnv } from './lib/managed-process-env.js';
 import { createSessionActivityGate } from './lib/opencode/session-activity-gate.js';
 import { createSessionRetention, registerSessionRetentionRoutes } from './lib/opencode/session-retention.js';
 import { createWebPrimaryRecoveryRuntime } from './lib/harness/provider-recovery.js';
@@ -539,6 +540,7 @@ async function constructWebHost(options = {}) {
   const isRequestOriginAllowed = (...args) => requestSecurityRuntime.isRequestOriginAllowed(...args);
   let globalMessageStreamHub = null;
   let multiUserRuntime = null;
+  const hostIsManaged = () => (multiUserRuntime ? Boolean(multiUserRuntime.enabled) : configuredAsManaged(DEVRYAN_DATA_DIR));
   let browserObservationRuntime = null;
 
   const notificationEmitterRuntime = createNotificationEmitterRuntime({
@@ -717,6 +719,8 @@ async function constructWebHost(options = {}) {
     storageDir: path.join(DEVRYAN_DATA_DIR, 'cursor-sdk-sessions'),
     readAuth: readAuthFile,
     env: process.env,
+    // Workers are shared between sessions, so the host's mode decides.
+    getWorkerEnvironment: () => (hostIsManaged() ? managedCursorWorkerEnv(process.env) : process.env),
     emitEvent: emitSyntheticOpenCodeEvent,
     onSessionChangeExecution: (input) => sessionChangeHost.acceptExecution(input),
     onUsageObservation: ({ sessionID, messageID, userMessageID, directory, observation }) => harnessRuntime.record({
@@ -1586,7 +1590,7 @@ async function constructWebHost(options = {}) {
   // graceful shutdown closes this one (`closeSessionLedger`), so the two
   // children never overlap and this one's pending captures end interrupted.
   const ledgerOwner = createNativeLedgerOwnerFor(path.join(DEVRYAN_DATA_DIR, 'harness', 'session-mutations'), undefined, {
-    getEnv: () => ledgerProcessEnv(multiUserRuntime ? Boolean(multiUserRuntime.enabled) : configuredAsManaged(DEVRYAN_DATA_DIR)),
+    getEnv: () => ledgerProcessEnv(hostIsManaged()),
   });
   const sessionChangeHost = createSessionChangeHost({
     ledgerOwner,

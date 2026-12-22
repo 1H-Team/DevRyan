@@ -47,6 +47,17 @@ const safeDirectoryPairs = (env) => {
   })));
 };
 
+// What a Cursor worker reads beyond managed Git's list.
+const CURSOR_WORKER_NAMES = new Set([
+  'NODE_EXTRA_CA_CERTS', 'NODE_USE_ENV_PROXY', 'NODE_USE_SYSTEM_CA',
+  'CURSOR_SDK_RIPGREP_PATH', 'CURSOR_RIPGREP_PATH', 'DEVRYAN_CURSOR_SETTING_SOURCES',
+]);
+
+export const managedCursorWorkerEnv = (env) => ({
+  ...managedGitProcessEnv(env),
+  ...Object.fromEntries(Object.entries(env).filter(([name]) => CURSOR_WORKER_NAMES.has(name))),
+});
+
 export const managedGitProcessEnv = (env, platform = process.platform) => ({
   ...managedProcessEnv(env, (name) => (
     GIT_NAMES.has(name) || name.startsWith('XDG_') || (platform === 'win32' && WINDOWS_NAMES.has(name.toUpperCase()))

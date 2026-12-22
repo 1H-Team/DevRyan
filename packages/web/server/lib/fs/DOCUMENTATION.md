@@ -22,7 +22,7 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
     - `POST /api/fs/delete`
     - `POST /api/fs/rename`
     - `POST /api/fs/reveal`
-    - `POST /api/fs/exec`
+    - `POST /api/fs/exec` (a managed user's command starts from `managedGitProcessEnv`, `../managed-process-env.js`; the owner's from the server's environment)
     - `GET /api/fs/exec/:jobId`
     - `GET /api/fs/list`
     - `GET /api/fs/watch` (scoped change notifications; see below)
