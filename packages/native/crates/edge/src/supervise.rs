@@ -300,11 +300,13 @@ pub fn watchdog_main(pgid: i32, expect: &str, grace: Duration) -> i32 {
     let leader_matches = command_line(pgid).is_some_and(|line| line.contains(expect));
     if !leader_matches && sys::pid_alive(pgid) {
         // The group id now belongs to something else: touch nothing.
-        crate::util::log_event(&serde_json::json!({ "event": "watchdog-skipped", "reason": "group leader is not the child" }));
+        let logged = crate::util::log_event(&serde_json::json!({ "event": "watchdog-skipped", "reason": "group leader is not the child" }));
+        let _ = logged.recv_timeout(Duration::from_secs(1));
         return 0;
     }
-    crate::util::log_event(&serde_json::json!({ "event": "watchdog-stopping-child", "pgid": pgid }));
+    // The signal first: nothing about the log may delay it.
     let _ = sys::kill_group(pgid, sys::SIGTERM);
+    let logged = crate::util::log_event(&serde_json::json!({ "event": "watchdog-stopping-child", "pgid": pgid }));
     let deadline = Instant::now() + grace;
     while sys::group_alive(pgid) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(50));
@@ -312,5 +314,6 @@ pub fn watchdog_main(pgid: i32, expect: &str, grace: Duration) -> i32 {
     if sys::group_alive(pgid) {
         let _ = sys::kill_group(pgid, sys::SIGKILL);
     }
+    let _ = logged.recv_timeout(Duration::from_secs(1));
     0
 }

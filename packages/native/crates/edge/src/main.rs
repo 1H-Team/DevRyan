@@ -538,6 +538,11 @@ fn tune_upstream(args: &Args) -> Result<u8, String> {
     Ok(0)
 }
 
+/// Says why the command did not run; a stderr nobody reads does not keep the edge from exiting.
+fn refuse(error: &str) {
+    let _ = util::log_line(format!("devryan-edge: {error}")).recv_timeout(Duration::from_secs(1));
+}
+
 fn main() -> ExitCode {
     std::sync::LazyLock::force(&STARTED);
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -548,7 +553,7 @@ fn main() -> ExitCode {
     let args = match parse(&command, &argv[1..]) {
         Ok(args) => args,
         Err(error) => {
-            eprintln!("devryan-edge: {error}");
+            refuse(&error);
             return ExitCode::from(REFUSED);
         }
     };
@@ -566,7 +571,7 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             // A refusal: the command did not run (see packages/native/DOCUMENTATION.md).
-            eprintln!("devryan-edge: {error}");
+            refuse(&error);
             ExitCode::from(REFUSED)
         }
     }

@@ -39,6 +39,7 @@ fn text(error: impl std::fmt::Display) -> String {
 /// `c.sock`, says ready on 4 and answers every request with what it was handed.
 /// It grants the shell's `server.stop` and exits by itself, with code 0. On
 /// `openCode.restart` it loses its link and connects again, or not with `--no-relink`.
+/// With `--bad-line` a line that is no message breaks the link. `--flood` fills stderr.
 /// `--slow-stop` takes a while to stop; `--mute-stop` stops, but its answer is lost.
 /// On SIGTERM it dies as any program does; `--release-on-term` calls the shell
 /// first, as the real server releases its browser leases.
@@ -63,6 +64,11 @@ fn child_server(args: &[String]) -> ! {
             writer.send(json!({ "id": 1, "method": "browserLease.release", "params": { "leaseId": "l" } }));
         });
     }
+    if flag("--flood") {
+        // Nobody reads the edge's stderr: this fills its pipe, then blocks.
+        std::thread::spawn(|| while std::io::stderr().write_all(&[b'.'; 4096]).is_ok() {});
+    }
+    let bad_line = flag("--bad-line");
     let (no_relink, relay_dir) = (flag("--no-relink"), dir.clone());
     let (slow_stop, mute_stop) = (flag("--slow-stop"), flag("--mute-stop"));
     std::thread::spawn(move || {
@@ -83,6 +89,10 @@ fn child_server(args: &[String]) -> ! {
                 link.send(json!({ "id": message["id"], "result": true }));
             }
             if message["method"] == "openCode.restart" {
+                if bad_line {
+                    link.writer.write_all(b"no message\n").expect("a line");
+                    assert_eq!(link.try_recv(WAIT), None);
+                }
                 link.close();
                 if no_relink {
                     return;
@@ -511,9 +521,21 @@ fn an_app_that_dies_during_the_start_leaves_nothing() -> Result<(), String> {
 
 /// The watchdog and the edge write to the app's pipe; nobody reads it any more.
 fn an_app_that_dies_with_its_edge_leaves_no_server() -> Result<(), String> {
-    let mut app = App::launch(&scripted(&[]))?;
+    an_edge_dies_unread(&[], true)
+}
+
+/// The app lives, holds the pipe and does not read it: it is full when the watchdog writes.
+fn an_edge_that_dies_behind_a_full_log_leaves_no_server() -> Result<(), String> {
+    an_edge_dies_unread(&["--flood"], false)
+}
+
+fn an_edge_dies_unread(mode: &[&str], closed: bool) -> Result<(), String> {
+    let mut app = App::launch(&scripted(mode))?;
     let ready = app.ready()?;
-    drop(app.edge.stderr.take());
+    std::thread::sleep(FLOODED);
+    if closed {
+        drop(app.edge.stderr.take());
+    }
     signal("-KILL", i64::from(app.edge.id()));
     app.edge.wait().map_err(text)?;
     let left = wait_until("the end of the server and the watchdog", WAIT, || !pids(&ready).iter().any(|pid| alive(*pid)));
@@ -547,8 +569,20 @@ fn an_app_whose_edge_dies_hears_it_and_starts_again() -> Result<(), String> {
 
 /// The server and the edge both live; only what ties them is gone.
 fn a_lost_link_is_repaired_and_costs_the_server_nothing() -> Result<(), String> {
-    let mut app = App::launch(&scripted(&[]))?;
+    a_link_is_repaired(&[])
+}
+
+fn a_broken_link_is_repaired_though_nobody_reads_the_log() -> Result<(), String> {
+    a_link_is_repaired(&["--bad-line", "--flood"])
+}
+
+/// Long enough for `--flood` to fill the pipes.
+const FLOODED: Duration = Duration::from_secs(1);
+
+fn a_link_is_repaired(mode: &[&str]) -> Result<(), String> {
+    let mut app = App::launch(&scripted(mode))?;
     let ready = app.ready()?;
+    std::thread::sleep(FLOODED);
     let peer = app.peer.as_mut().unwrap();
     peer.send(json!({ "id": 1, "method": "openCode.restart" }));
     let answer = peer.recv();
@@ -765,6 +799,14 @@ fn main() {
         (
             "an_app_that_dies_during_the_start_leaves_nothing",
             an_app_that_dies_during_the_start_leaves_nothing,
+        ),
+        (
+            "an_edge_that_dies_behind_a_full_log_leaves_no_server",
+            an_edge_that_dies_behind_a_full_log_leaves_no_server,
+        ),
+        (
+            "a_broken_link_is_repaired_though_nobody_reads_the_log",
+            a_broken_link_is_repaired_though_nobody_reads_the_log,
         ),
         (
             "an_app_that_dies_with_its_edge_leaves_no_server",

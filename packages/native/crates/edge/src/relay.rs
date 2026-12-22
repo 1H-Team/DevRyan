@@ -339,9 +339,6 @@ impl Relay {
             }
         };
         link.close();
-        if let Some(reason) = broken {
-            crate::util::log_event(&json!({ "event": "server-link-lost", "code": reason.code, "reason": reason.message }));
-        }
         // Under the lock, so the writer has either seen the end or is waiting to be told.
         drop(self.lock());
         self.filled.notify_all();
@@ -356,6 +353,9 @@ impl Relay {
             state.stop_unanswered |= shell_calls.values().any(|call| call.row == STOP_ROW);
             (std::mem::take(&mut state.server_calls), shell_calls)
         };
+        if let Some(reason) = broken {
+            crate::util::log_event(&json!({ "event": "server-link-lost", "code": reason.code, "reason": reason.message }));
+        }
         for edge_id in server_calls.into_keys() {
             let _ = channel.send(&json!({ "id": edge_id, "cancel": true }));
         }
