@@ -311,7 +311,7 @@ impl Shell {
     /// What the user can send on: what failed, and of which app. No path, no name, no data.
     fn diagnostics(&self) -> String {
         let state = match self.owner.state() {
-            State::Failed(failure) => format!("start failed: {}", screens::described(failure)),
+            State::Failed(failure) => format!("start failed: {} ({})", failure.message, failure.code),
             state => format!("{state:?}"),
         };
         format!(

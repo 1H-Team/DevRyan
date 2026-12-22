@@ -71,6 +71,8 @@ pub fn described(failure: &Failure) -> String {
     match (failure.message.trim(), failure.code.as_str()) {
         ("", "") => "The local service could not be started.".into(),
         ("", code) => format!("The local service could not be started. ({code})"),
+        // Its text says all there is to say; the copied diagnostics have the code.
+        (message, "native_runtime_artifacts_unverified") => message.into(),
         (message, code) if code.is_empty() || message.contains(code) => message.into(),
         (message, code) => format!("{message} ({code})"),
     }
