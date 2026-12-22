@@ -1,0 +1,16 @@
+[package]
+name = "devryan-app-ui"
+description = "DevRyan's colours, type and controls for Rune, and the screens of the app's lifecycle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+devryan-app-lifecycle.workspace = true
+rune.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
