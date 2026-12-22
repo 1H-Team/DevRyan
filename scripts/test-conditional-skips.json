@@ -266,6 +266,13 @@
       ]
     },
     {
+      "file": "packages/web/server/lib/security/request-boundary.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
+      ]
+    },
+    {
       "file": "packages/web/server/lib/skills-catalog/git.managed-credentials.test.js",
       "ciJobs": ["tests"],
       "guards": [
