@@ -1,8 +1,8 @@
 {
   "baseline": {
-    "version": "2.0.14",
-    "size": 297000300,
-    "sha256": "8ec8c776f318d0d5f3bf97bb9e879410b7f8b1a955ff32bf6ff9f678fba52ed6"
+    "version": "2.0.15",
+    "size": 299388673,
+    "sha256": "08d771751899d0f2490a22912bba0849cf8f8be9b960f622c7149410fefa11d6"
   },
   "groups": {
     "update": [
