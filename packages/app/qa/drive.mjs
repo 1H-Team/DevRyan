@@ -1,0 +1,144 @@
+// Drives a real window of the app (built with `--features driver`) without a
+// person: Rune's inspector socket reads the accessibility tree, presses and
+// takes pictures of the app's own window, which opens behind the user's and
+// never takes the focus. Each app has a home of its own, which its server
+// shares, and is gone with everything it started.
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repository = path.resolve(here, '../../..');
+export const EDGE = path.join(repository, 'packages/web/server/lib/edge/native/devryan-edge');
+export const APP = process.env.DEVRYAN_APP_BINARY || path.join(process.env.CARGO_TARGET_DIR || path.join(here, '../target'), 'debug/devryan-app');
+const FIXTURE = path.join(here, 'server.fixture.mjs');
+const WAIT_MS = 90_000;
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+export async function until(what, check, ms = WAIT_MS) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const found = await check();
+    if (found) return found;
+    if (Date.now() > end) throw new Error(`waited too long for ${what}`);
+    await sleep(50);
+  }
+}
+
+/** Every process of `root`: its command line names it. */
+export function processesOf(root) {
+  return spawnSync('/bin/ps', ['-ww', '-axo', 'pid=,ppid=,rss=,command='], { encoding: 'utf8' }).stdout.split('\n')
+    .filter((line) => line.includes(root))
+    .map((line) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line))
+    .map(([, pid, ppid, rss, command]) => ({ pid: Number(pid), ppid: Number(ppid), rssKiB: Number(rss), command }));
+}
+
+/** The process whose window is in front; the app under test must never be it. */
+export function frontPid() {
+  const ask = (...args) => spawnSync('/usr/bin/lsappinfo', args, { encoding: 'utf8' }).stdout;
+  const answer = ask('info', '-only', 'pid', ask('front').trim());
+  const pid = /\bpid"?\s*=\s*(\d+)/.exec(answer)?.[1];
+  if (!pid) throw new Error('cannot tell which app is in front');
+  return Number(pid);
+}
+
+class Inspector {
+  #socket; #next = 1; #open = new Map(); #rest = '';
+  constructor(socket) {
+    this.#socket = socket;
+    socket.setEncoding('utf8');
+    socket.on('data', (text) => {
+      const lines = (this.#rest + text).split('\n');
+      this.#rest = lines.pop();
+      for (const line of lines.filter(Boolean)) {
+        const answer = JSON.parse(line);
+        const call = this.#open.get(answer.id);
+        this.#open.delete(answer.id);
+        if (answer.error) call?.reject(new Error(answer.error.message));
+        else call?.resolve(answer.result);
+      }
+    });
+    const end = () => { for (const call of this.#open.values()) call.reject(new Error('the app is gone')); this.#open.clear(); };
+    socket.on('close', end);
+    socket.on('error', end);
+  }
+  call(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      if (this.#socket.destroyed) { reject(new Error('the app is gone')); return; }
+      const id = this.#next++;
+      this.#open.set(id, { resolve, reject });
+      this.#socket.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  }
+  close() { this.#socket.destroy(); }
+}
+
+const nodesOf = (value) => (Array.isArray(value) ? value.flatMap(nodesOf)
+  : value && typeof value === 'object' ? [...(typeof value.role === 'string' ? [value] : []), ...Object.values(value).flatMap(nodesOf)] : []);
+
+export class App {
+  /** `server`: the arguments after `<root>` of server.fixture.mjs, or a whole `{ program, args, env }`, or null for none. */
+  static async open(server, { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dra-qa-'))), keep = false } = {}) {
+    const app = new App();
+    app.root = root;
+    app.keep = keep;
+    app.milestones = {};
+    app.log = '';
+    const socket = path.join(root, `inspect-${Date.now() % 100_000}`);
+    const { program, args, env } = Array.isArray(server) ? { program: 'node', args: [FIXTURE, root, ...server], env: {} } : server ?? {};
+    app.started = Date.now();
+    app.process = spawn(APP, ['--inspect-socket', socket, ...(program ? ['--edge', EDGE, '--server-directory', root, '--', program, ...args] : [])], {
+      env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), LANG: 'en_US.UTF-8', HOME: root, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    app.ended = new Promise((resolve) => { app.process.once('close', (code, signal) => resolve({ code, signal })); });
+    app.process.stderr.on('data', (text) => { app.log += text; });
+    let rest = '';
+    app.process.stdout.on('data', (text) => {
+      const lines = (rest + text).split('\n');
+      rest = lines.pop();
+      for (const line of lines.filter((candidate) => candidate.startsWith('{"'))) {
+        const { milestone, at } = JSON.parse(line);
+        if (milestone) (app.milestones[milestone] ??= []).push(at);
+      }
+    });
+    try {
+      await until('the inspector', () => app.process.exitCode !== null || fs.existsSync(socket));
+      app.inspector = new Inspector(await new Promise((resolve, reject) => {
+        const connection = net.connect(socket, () => resolve(connection));
+        connection.once('error', reject);
+      }));
+      return app;
+    } catch (error) {
+      await app.end();
+      throw new Error(`${error.message}\n${app.log}`, { cause: error });
+    }
+  }
+  async nodes() { return nodesOf(await this.inspector.call('tree')); }
+  /** The words and names in the window, in order. */
+  async words() { return (await this.nodes()).flatMap((node) => [node.name, node.label, node.text].filter(Boolean)); }
+  async sees(words, ms) {
+    let last = [];
+    try {
+      return await until(words, async () => { last = await this.words(); return last.some((text) => text.includes(words)); }, ms);
+    } catch (error) { throw new Error(`${error.message}; the window has ${JSON.stringify(last)}\n${this.log}`, { cause: error }); }
+  }
+  async press(key) { await this.inspector.call('input', { type: 'click', key }); }
+  async key(name) { await this.inspector.call('input', { type: 'key', name }); }
+  async picture(file) { await this.inspector.call('wait', { idle: true, timeout: 10 }).catch(() => {}); await this.inspector.call('snap', { path: file }); }
+  processes() { return processesOf(this.root); }
+  /** The server's own process, and the edge's. */
+  server() { return this.processes().find(({ command }) => command.startsWith('node ')); }
+  edge() { return this.processes().find(({ command }) => command.startsWith(`${EDGE} serve`)); }
+  nothingLeft() { return until(`no process of the app: ${JSON.stringify(this.processes())}`, () => this.processes().length === 0); }
+  /** Ends whatever is left: this app's own processes only. */
+  async end() {
+    this.inspector?.close();
+    if (this.process.exitCode === null && this.process.signalCode === null) this.process.kill('SIGKILL');
+    await this.ended;
+    await this.nothingLeft().catch(() => { for (const { pid } of this.processes()) try { process.kill(pid, 'SIGKILL'); } catch { /* it has ended */ } });
+    if (!this.keep) fs.rmSync(this.root, { recursive: true, force: true });
+  }
+}
