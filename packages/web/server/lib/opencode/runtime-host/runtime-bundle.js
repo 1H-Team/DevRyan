@@ -456,7 +456,7 @@ export function createRuntimeBundleStore(options) {
         // Only a clone's quiesced source tolerates notices the copy leaves behind.
         const setAside=cloneSource&&phase==='resume'&&!allowOwnedContinuations?undeliverableInboxIDs(db):[];
         let verifiedContinuations;
-        if(selected?.descriptor.bundleID===bundleID&&!selected.selection.reconciliationRequired&&selected.selection.transition==='activate'){
+        if(selected?.descriptor.bundleID===bundleID&&!selected.selection.reconciliationRequired){
           if(options.allowRecoveredInputStartup===true)verifiedContinuations=await verifyBundleRecoveredInputs(db,value.launch.webDataDirectory);
           else {
             const cancelled=(await verifyBundleRecoveredInputs(db,value.launch.webDataDirectory)).filter(proof=>proof.cancellation);

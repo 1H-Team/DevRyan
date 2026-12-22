@@ -1619,6 +1619,7 @@ async function constructWebHost(options = {}) {
       conversation: createNativeRevertConversation({ openCodeClient, clientDeps: openCodeClientDeps,
         recoverPromptBoundary: input => nativeRuntime.recoverAcceptedPromptBoundary({ ...input, userMessageID: input.messageID }),
         isReady: () => isOpenCodeReady, admissionOwner: {
+          assertRevertOpen: sessionID => nativeRuntime.nativeOwner.assertRevertOpen(sessionID),
           withRevertOperation: (input, action) => nativeRuntime.nativeOwner.withRevertOperation(input, action),
           releaseTransactionHolds: input => nativeRuntime.nativeOwner.releaseTransactionHolds(input),
           recoverTransactionHolds: input => nativeRuntime.nativeOwner.recoverTransactionHolds(input),

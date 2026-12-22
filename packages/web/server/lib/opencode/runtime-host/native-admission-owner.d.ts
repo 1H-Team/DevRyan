@@ -187,6 +187,8 @@ export interface NativeAdmissionOwner {
   readonly withPermit: <A>(input: NativeExecutionAuthorization, action: () => Promise<A>) => Promise<A>;
   readonly withManagedResultRead: <A>(input: NativeExecutionAuthorization, action: () => Promise<A>) => Promise<A>;
   /** Private coordinator capability. This issuer is deliberately absent from handleRpc. */
+  /** Throws while a retained input fences the session, so that an undo or redo stops before its durable transaction. */
+  readonly assertRevertOpen: (sessionID: string) => void;
   readonly withRevertOperation: <A>(input: NativeRevertOperation, action: () => Promise<A>) => Promise<A>;
   readonly releaseTransactionHolds: (input: NativeTransactionHolds) => Promise<void>;
   readonly recoverTransactionHolds: (input: { readonly directory: string }) => Promise<void>;

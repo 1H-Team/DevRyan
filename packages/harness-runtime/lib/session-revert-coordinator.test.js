@@ -188,3 +188,21 @@ test('startup recovery and a subdirectory retry share the same transaction owner
   expect(f.calls).toHaveLength(1);
   expect(f.sessions.get('a').revert.messageID).toBe('pa');
 }, 60_000);
+
+test('a session its conversation owner refuses keeps its state: no durable fence is left by undo or redo', async () => {
+  const f = await fixture(); await f.write('before');
+  const lease = await f.begin('a'); await fs.writeFile(path.join(lease.viewDirectory, 'x'), 'after');
+  await f.runtime.finish({ directory: f.directory, token: lease.token });
+  const fenced = new Set(['a']), refusal = { code: 'native_recovered_input_fenced' };
+  f.conversation.assertOpen = async ({ sessionID }) => { if (fenced.has(sessionID)) throw Object.assign(new Error('waiting'), refusal); };
+  const input = { directory: f.directory, sessionID: 'a', messageID: 'pa' };
+  const settled = async (text) => { expect(await f.read()).toBe(text); expect(await f.runtime.pendingTransactions({ directory: f.directory })).toEqual([]); };
+  await expect(f.create().revert(input)).rejects.toMatchObject(refusal); await settled('after');
+  expect(f.cancellations).toEqual([]);
+  fenced.clear(); await f.create().revert(input); await settled('before');
+  fenced.add('a'); await expect(f.create().redo(input)).rejects.toMatchObject(refusal); await settled('before');
+  // Refused only once the writers have stopped, as for a subagent of the session: the transaction is cancelled.
+  let asked = 0; f.conversation.assertOpen = async () => { if (++asked === 2) throw Object.assign(new Error('waiting'), refusal); };
+  await expect(f.create().redo(input)).rejects.toMatchObject(refusal); await settled('before');
+  fenced.clear(); delete f.conversation.assertOpen; await f.create().redo(input); await settled('after');
+}, 60_000);

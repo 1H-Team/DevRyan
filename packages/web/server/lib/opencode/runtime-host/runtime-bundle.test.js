@@ -1258,6 +1258,19 @@ test('rollback with a ringing doorbell refuses while its work is queued, and lat
  native(db=>db.prepare('DELETE FROM session_inbox').run());
  expect((await f.store.rollback({targetBundleID:'baseline',expectedRevision:2})).selection).toMatchObject({revision:3,transition:'rollback',selectedBundleID:'baseline',reconciliationRequired:false});
  expect(state()).toEqual({inbox:[],ringing:[sessionID]});expect(sha256(await fs.readFile(baseline))).toBe(before);
+ // The retained bundle is the running one from here on: a prompt queued there, also on a reverted session, never stops its start.
+ const kept=resolveSqliteDriver().open(baseline);
+ const boot=()=>createRuntimeBundleStore({controlRoot:f.controlRoot,allowRecoveredInputStartup:true,runMigration:async()=>{throw Error('fixture no migration');},
+  withQuiescedSource:async()=>{throw Error('fixture no checkpoint');},verifyArtifacts:async()=>{}}).verify({bundleID:'baseline',phase:'resume'});
+ try{
+  const id=kept.prepare('SELECT id FROM session_v2 ORDER BY id LIMIT 1').get().id;
+  kept.prepare("INSERT INTO session_inbox(id,session_id,type,payload,delivery,enqueued_seq,time_created) VALUES('msg_later',?,'user','{\"text\":\"queued after the rollback\"}','queue',901,1)").run(id);
+  const {id:messageID}=kept.prepare('SELECT id FROM session_message WHERE session_id=? ORDER BY seq LIMIT 1').get(id);
+  for(const revert of [null,JSON.stringify({messageID,files:[]})]){
+   kept.prepare('UPDATE session_v2 SET revert=? WHERE id=?').run(revert,id);await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+  }
+  expect(kept.prepare('SELECT id FROM session_inbox').all()).toEqual([{id:'msg_later'}]);
+ }finally{kept.close();}
 });
 test('explicit rollback keeps the prior-Bun rollback purpose through final selector verification',async()=>{
  const {isAcceptedBundleBunVersion}=await import('./native-artifacts.js');

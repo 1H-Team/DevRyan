@@ -201,7 +201,7 @@ const sendScopedRevertError = (res, error, fallbackMessage) => {
   if (error instanceof ScopedRevertConflictError || ['mutation_runtime_unsupported', 'mutation_platform_unsupported',
     'mutation_history_unavailable', 'mutation_cancellation_failed', 'mutation_termination_unconfirmed',
     'mutation_recovery_required', 'mutation_recovery_failed', 'mutation_history_captured', 'mutation_recovery_pending',
-    'session_directory_mismatch', 'session_reverting', 'revert_cancelled', OPENCODE_CAPABILITY_ABSENT].includes(error?.code)) {
+    'session_directory_mismatch', 'session_reverting', 'revert_cancelled', 'native_recovered_input_fenced', OPENCODE_CAPABILITY_ABSENT].includes(error?.code)) {
     const payload = { error: error.message, code: error.code };
     if (Array.isArray(error.files)) payload.files = error.files;
     if (typeof error.file === 'string') payload.file = error.file;

@@ -89,6 +89,7 @@ export function createSessionRevertCoordinator({ runtime, conversation, executio
           const boundaries = [];
           for (const target of tx.targets) {
             const session = await verified(directory, target.id);
+            await conversation.assertOpen?.({ directory, sessionID: target.id });
             // Native snapshots cannot be converted into exact owned history.
             if (session.revert && session.revert.fileRestore !== false) throw failure('mutation_history_unavailable');
             boundaries.push({ id: target.id, revert: session.revert
@@ -178,6 +179,9 @@ export function createSessionRevertCoordinator({ runtime, conversation, executio
         return legacyRun(directory, input, false);
       }
     }
+    // A refusal by the conversation's owner must come before the durable fence:
+    // once the conversation phase began, an undo of the undo is refused as well.
+    await conversation.assertOpen?.({ directory, sessionID: input.sessionID });
     const tx = await (redo ? runtime.prepareRedo : runtime.prepareRevert)({ ...input, directory });
     const result = await resume(directory, tx.id);
     const session = await verified(directory, input.sessionID);

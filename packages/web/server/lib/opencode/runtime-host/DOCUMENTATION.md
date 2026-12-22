@@ -712,7 +712,9 @@ One session's state never stops the start. A prompt still queued when its sessio
 was reverted is retained under the same fence with the reason `reverted_session`:
 it is listed and can be discarded, but neither the person nor an automatic grant
 can resume it while the revert stands. Redo and new prompts stay fenced until it
-is discarded. While it is queued no copy is made, so an upgrade is refused with
+is discarded; undo and redo ask `assertRevertOpen` first, so a refused one leaves
+no prepared ledger transaction, which would hold the session and stop the next
+start. The same start rules hold for a bundle that a rollback made current. While it is queued no copy is made, so an upgrade is refused with
 `migration_pending_input_unsupported`, the retained runtime starts, and the open
 app shows the startup notice. A session that is only reverted defers the upgrade
 too (`migration_revert_pending`), until the redo or the next prompt.

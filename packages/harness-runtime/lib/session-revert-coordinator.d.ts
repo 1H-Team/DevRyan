@@ -36,6 +36,8 @@ export function createSessionRevertCoordinator(options: {
     get(input: MutationSessionReference): Promise<MutationSession>;
     revert(input: MutationSessionReference & { messageID: string; partID?: string; files: false; transactionID: string }): Promise<MutationSession>;
     unrevert(input: MutationSessionReference & { transactionID: string }): Promise<MutationSession>;
+    /** Refuses a session whose conversation cannot change now; called before anything durable or irreversible happens. */
+    assertOpen?(input: MutationSessionReference): Promise<void>;
     /** Called only after the durable transaction has committed or cancelled. */
     releaseHolds?(input: MutationTerminationRequest): Promise<void>;
     recoverHolds?(input: { directory: string }): Promise<void>;

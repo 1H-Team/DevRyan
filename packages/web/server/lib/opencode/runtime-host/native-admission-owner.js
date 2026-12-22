@@ -1644,6 +1644,13 @@ export function createNativeAdmissionOwner(options) {
         await continueDeferredExecution(sessionID);
       }
     }),
+    assertRevertOpen: sessionID => {
+      try { options.assertRecoveredInputOperation?.({ operation: 'session.revert.stage', sessionID }); }
+      catch (cause) {
+        if (cause?.code !== 'native_recovered_input_fenced') throw cause;
+        throw Object.assign(new Error('A prompt from before the last restart is still waiting in this session. Run or discard it first.', { cause }), { code: cause.code, status: 409 });
+      }
+    },
     withRevertOperation: (input, action) => inController(async () => {
       const request = { operation: input.operation, sessionID: input.sessionID, ...(input.operation === 'session.revert.stage' ? { input } : {}) };
       await validateRevert(input, request);

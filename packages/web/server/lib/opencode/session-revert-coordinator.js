@@ -71,6 +71,7 @@ export function createNativeRevertConversation({ openCodeClient, clientDeps, pri
     recoverPromptBoundary,
     capabilities: async () => await isReady() ? { conversationOnlyRevert: 1 } : base.capabilities(),
     revert: input => mutate(input, 'session.revert.stage'), unrevert: input => mutate(input, 'session.revert.clear'),
+    assertOpen: async input => admissionOwner.assertRevertOpen?.(input.sessionID),
     releaseHolds: input => admissionOwner.releaseTransactionHolds(input),
     recoverHolds: input => admissionOwner.recoverTransactionHolds(input),
   };
@@ -79,7 +80,7 @@ export function createNativeRevertConversation({ openCodeClient, clientDeps, pri
 /** Native conversation port; validate the current runtime on every call. */
 export function createScopedRevertConversation({ openCodeClient, nativeConversation }) {
   const conversation = nativeConversation ?? createV2Conversation({ openCodeClient });
-  return Object.fromEntries(['capabilities', 'get', 'children', 'message', 'revert', 'unrevert', 'releaseHolds', 'recoverHolds', 'recoverPromptBoundary']
+  return Object.fromEntries(['capabilities', 'get', 'children', 'message', 'revert', 'unrevert', 'assertOpen', 'releaseHolds', 'recoverHolds', 'recoverPromptBoundary']
     .map((name) => [name, async (input) => {
       resolveOpenCodeGeneration(openCodeClient);
       return conversation[name]?.(input);
