@@ -1705,8 +1705,9 @@ A notice that waits alone is left to OpenCode. A Compact is taken before every w
 notice, and OpenCode would then give the notices a step in a session the person
 stopped, which the durable record refuses. Without a prompt behind them the notices
 therefore go ahead of a waiting Compact, so the summary covers them, when the host
-answers `noStepOwed`: no `shell.complete` intent is stored for any of them and
-`continueShell` will store none. A notice that is owed its step keeps it; without an
+answers `noStepOwed`: `continueShell` would start none of them, now or at a later
+start. An intent stored before the Stop does not count; it starts nothing in a stopped
+session, and the next prompt's step settles it with the notice. A notice that is owed its step keeps it; without an
 answer the Compact does not start and nothing moves. After a crash in between, the notice is
 in the history, starts nothing by itself, and the prompt waits as it was accepted.
 Each step names all the shell notices it answers (`consumedShellNotices`), so their

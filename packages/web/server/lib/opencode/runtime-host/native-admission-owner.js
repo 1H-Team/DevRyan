@@ -1275,11 +1275,10 @@ export function createNativeAdmissionOwner(options) {
       return null;
     },
     // The controller asks under the session's inbox lock and has read the open root session there, so nothing is read back
-    // from it. The same test as continueShell: a notice whose wake is still on its way there is owed its step.
+    // from it. The same test as continueShell, now and at every later start: a wake stored
+    // before the person stopped starts nothing, and the next prompt's step settles it with the notice.
     noStepOwed:async({sessionID,directory,jobIDs})=>{
       if(!validID(sessionID)||typeof directory!=='string'||!Array.isArray(jobIDs)||!jobIDs.length||jobIDs.length>10_000||!jobIDs.every(validID))throw fail('native_notice_scope_invalid',403);
-      const stored=await runtime.nativeContinuations({directory,sessionID});assertController();
-      if(jobIDs.some(jobID=>stored.includes(`shell.complete:${jobID}`)))return false;
       for(const jobID of jobIDs){
         const lease=await owedShellJob({directory,id:sessionID},jobID);assertController();
         if(lease&&!stoppedShell(lease)&&await shellWakeClass({directory,id:sessionID},lease)!=='stale')return false;

@@ -730,6 +730,44 @@ test('a background command that ended by itself never restarts a stopped, failed
   owner.dispose();
 }, 20_000);
 
+test('a wake stored before a Stop does not keep a Compact from taking the notice along, and no later start tells it again', async () => {
+  const f = await fixture(), started = [], base = { directory: f.directory, sessionID: 'ses_root' }, scope = { ...base, userMessageID: 'msg_u', messageID: 'msg_a', callID: 'call_1', kind: 'process' };
+  const lease = await f.runtime.begin(scope);
+  await f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'process' });
+  await f.runtime.bindNativeShellJob({ ...scope, token: lease.token, jobID: 'shell_1', command: 'echo fixture' });
+  await f.runtime.bindNativeShellNotification({ ...base, jobID: 'shell_1', notificationID: 'msg_notice' });
+  await f.runtime.finish({ directory: f.directory, token: lease.token });
+  await f.runtime.acknowledgeNativeShellCompletion({ ...base, jobID: 'shell_1', notificationID: 'msg_notice' });
+  let record = { state: 'observing' }, owner;
+  const boot = async () => {
+    owner?.dispose();
+    const runtime = f.reopen();
+    owner = createNativeAdmissionOwner({ runtime, directory: f.directory, ownerID: 'stored-wake-fixture', getSession: async id => ({ id, directory: f.directory }),
+      authorizeOperation: async () => {}, withSessionLock: async (_id, action) => action(), readQueuedPrimaryRecord: async () => record,
+      getShellJobReceipt: async input => ({ lease: await runtime.nativeShellJob(input), receipt: { terminated: true, confined: true, exitCode: 0 } }),
+      onContinuation: async input => { started.push(input.messageID); return { kind: 'registered', messageID: input.messageID }; } });
+    await owner.recoverShellContinuations({ directory: f.directory });
+  };
+  const ask = () => owner.handleRpc('native.admission.noStepOwed', { ...base, jobIDs: ['shell_1'] });
+  const stored = () => f.reopen().nativeContinuations(base);
+  // The command ended during the answer: its wake is stored and on its way, so its step is owed.
+  await f.runtime.deferNativeContinuation({ ...base, operation: 'shell.complete:shell_1' });
+  await boot();
+  expect(started).toEqual(['msg_notice']); expect(await ask()).toBe(false);
+  // The person stops before that step. The Compact takes the notice; the wake stays stored, and no start uses it.
+  record = { state: 'cancelled', reason: 'stop' };
+  expect(await ask()).toBe(true);
+  for (let start = 0; start < 2; start++) await boot();
+  expect(started).toEqual(['msg_notice']); expect(await stored()).toEqual(['shell.complete:shell_1']);
+  // The next prompt's step names the notice before it, which settles the wake for every later start.
+  record = { state: 'observing' };
+  await owner.acknowledgeStartedContinuation({ sessionID: 'ses_root', userMessageID: 'msg_next', assistantMessageID: 'msg_next_reply', consumedUserMessageIDs: ['msg_notice', 'msg_next'] });
+  expect(await stored()).toEqual([]);
+  record = { state: 'completed' }; await boot();
+  expect(started).toEqual(['msg_notice']);
+  owner.dispose();
+}, 20_000);
+
 test('a managed child wakes only for a run of its current attempt, and an unclassified one waits for orchestration', async () => {
   const f = await fixture(), notices = [];
   let current = { taskId: 'dvr_task_a', leaseToken: 'lease_a' };
