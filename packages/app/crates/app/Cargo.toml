@@ -15,6 +15,9 @@ devryan-edge.workspace = true
 rune.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+devryan-app-backend = { workspace = true, features = ["fixtures"] }
+
 [features]
 # The test driver's way in (`--inspect-socket`, tests/window.rs): off in the product's build.
 driver = ["rune/tooling"]

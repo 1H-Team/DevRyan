@@ -101,13 +101,17 @@ impl Channel {
         }
         writeln!(stream, "{}", json!({ "proof": shell::proof(key, "shell", theirs, &mine) })).map_err(failed)?;
         stream.set_read_timeout(None).map_err(failed)?;
-        let channel = Self {
-            socket: stream.try_clone().map_err(failed)?,
+        let channel = Self::over(stream).map_err(failed)?;
+        Ok((Arc::new(channel), reader))
+    }
+
+    pub(crate) fn over(stream: UnixStream) -> io::Result<Self> {
+        Ok(Self {
+            socket: stream.try_clone()?,
             writer: Mutex::new(stream),
             waiting: Mutex::new(Some(HashMap::new())),
             next: AtomicU64::new(1),
-        };
-        Ok((Arc::new(channel), reader))
+        })
     }
 
     /// Reads until the channel ends; every open call then fails with [`CLOSED`].

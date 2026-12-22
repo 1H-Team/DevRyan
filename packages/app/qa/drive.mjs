@@ -91,7 +91,7 @@ export class App {
     const { program, args, env } = Array.isArray(server) ? { program: 'node', args: [FIXTURE, root, ...server], env: {} } : server ?? {};
     app.started = Date.now();
     app.process = spawn(APP, ['--inspect-socket', socket, ...(program ? ['--edge', EDGE, '--server-directory', root, '--', program, ...args] : [])], {
-      env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), LANG: 'en_US.UTF-8', HOME: root, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), LANG: 'en_US.UTF-8', HOME: root, RUNE_OPEN_INACTIVE: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     app.ended = new Promise((resolve) => { app.process.once('close', (code, signal) => resolve({ code, signal })); });
     app.process.stderr.on('data', (text) => { app.log += text; });

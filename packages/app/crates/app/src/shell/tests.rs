@@ -1,35 +1,41 @@
-//! The whole window without a window: Rune's headless runtime draws it, and the
-//! backend's facts are sent by the test. What a user sees, can reach by keyboard
-//! and hears read out is asked of the same tree the system gets.
+//! The whole app without a window or a process: Rune's headless runtime draws
+//! it, and the backend's facts are sent by the test. What a user sees, can reach
+//! by keyboard and hears read out is asked of the same tree the system gets.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
-use devryan_app_lifecycle::{Fact, Failure, Held, LOSS_LIMIT, Loss, Progress};
-use rune::{CloseResponse, Env, Key, KeyEvent, Mods, QuitReason, QuitResponse, Runtime};
+use devryan_app_backend::{Connection, Report};
+use devryan_app_lifecycle::{Effect, Fact, Failure, Held, LOSS_LIMIT, Loss, Progress, Run};
+use rune::{Env, Key, KeyEvent, Mods, QuitReason, QuitResponse, Runtime};
 use serde_json::Value;
 
 use super::*;
+use crate::owner::News;
 use crate::page::on;
+use crate::server::Server;
 
-/// A page that needs no server.
+/// A page that only says what it was told: `pressed 2, connected`.
 #[derive(Default)]
 struct Blank {
     pressed: usize,
-    disconnected: Rc<RefCell<usize>>,
+    server: Option<Server>,
 }
 
 impl Page for Blank {
-    fn connect(&mut self, _connection: devryan_app_backend::Connection, _wake: Wake) {}
+    fn connect(&mut self, server: Server) {
+        assert!(self.server.replace(server).is_none(), "the old server was not taken back");
+    }
     fn disconnect(&mut self) {
-        *self.disconnected.borrow_mut() += 1;
+        self.server = None;
     }
     fn poll(&mut self) -> bool {
         false
     }
     fn view(&self, theme: &Theme, _cx: &mut Cx<Shell>) -> El {
-        let words = format!("pressed {}", self.pressed);
+        let words = format!("pressed {}{}", self.pressed, if self.server.is_some() { ", connected" } else { "" });
         col().child(controls::button(
             theme,
             "press",
@@ -40,11 +46,11 @@ impl Page for Blank {
     }
 }
 
+/// The app with its first window.
 struct Window {
     runtime: Runtime<Shell>,
     backend: Sender<News>,
     effects: Rc<RefCell<Vec<Effect>>>,
-    disconnected: Rc<RefCell<usize>>,
     run: Run,
 }
 
@@ -52,19 +58,16 @@ impl Window {
     fn open() -> Self {
         let (backend, news) = channel();
         let effects = Rc::new(RefCell::new(vec![]));
-        let page = Blank::default();
-        let disconnected = page.disconnected.clone();
         let carried = effects.clone();
-        let shell = move || {
+        let shell = move |app| {
             let carry = Box::new(move |effect| carried.borrow_mut().push(effect));
-            Shell::new(news, carry, Box::new(page), Bell::default())
+            Shell::new(Owner::new(news, carry, Arc::new(|| {})), app, || Box::new(Blank::default()), true)
         };
         let runtime = crate::window::app(shell).headless_runtime((900.0, 700.0), Env::new(false, 1.0));
         let mut window = Self {
             runtime,
             backend,
             effects,
-            disconnected,
             run: Run(1),
         };
         window.frame();
@@ -80,11 +83,19 @@ impl Window {
         self.runtime.frame(1.0 / 60.0);
     }
     fn tell(&mut self, fact: Fact) {
-        self.backend.send(News::Backend(self.run, Report::Fact(fact))).unwrap();
+        self.report(Report::Fact(fact));
+    }
+    fn report(&mut self, report: Report) {
+        self.backend.send(News::Backend(self.run, report)).unwrap();
         self.frame();
         if let Some(Effect::Start(run)) = self.effects.borrow().last() {
             self.run = *run;
         }
+    }
+    /// The backend is there and the owner signed in.
+    fn ready(&mut self) {
+        self.report(Report::Connected(Connection::unconnected().unwrap()));
+        self.tell(Fact::Ready);
     }
     fn press(&mut self, key: &str) {
         self.runtime.click(key);
@@ -97,25 +108,52 @@ impl Window {
     fn effects(&self) -> Vec<Effect> {
         std::mem::take(&mut *self.effects.borrow_mut())
     }
-    /// What is read out: every node's role and name, in order.
     fn heard(&self) -> Vec<(String, String)> {
-        let mut heard = vec![];
-        nodes(&self.runtime.accessibility_json(), &mut |node| {
-            let text = |key: &str| node[key].as_str().unwrap_or_default().to_owned();
-            heard.push((text("role"), text("name")));
-        });
-        heard
+        heard(&self.runtime)
     }
     fn hears(&self, words: &str) -> bool {
         self.heard().iter().any(|(_, name)| name.contains(words))
     }
     fn buttons(&self) -> Vec<String> {
-        self.heard()
-            .into_iter()
-            .filter(|(role, _)| role.ends_with("button"))
-            .map(|(_, name)| name)
-            .collect()
+        buttons(&self.runtime)
     }
+    fn new_window(&mut self) {
+        self.runtime.update(|shell, tx| shell.new_window(tx));
+        self.frame();
+    }
+    /// Does `act` in another window, after a frame of it and before one.
+    fn other<R>(&mut self, key: &str, act: impl FnOnce(&mut Runtime<Shell>) -> R) -> R {
+        let act = |window: &mut Runtime<Shell>| {
+            window.frame(1.0 / 60.0);
+            let result = act(window);
+            window.frame(1.0 / 60.0);
+            result
+        };
+        let result = self.runtime.with_window(key, act).unwrap_or_else(|| panic!("{key} is not open"));
+        self.frame();
+        result
+    }
+    fn others(&self) -> Vec<&str> {
+        self.runtime.shared_window_keys()
+    }
+}
+
+/// What is read out: every node's role and name, in order.
+fn heard(window: &Runtime<Shell>) -> Vec<(String, String)> {
+    let mut heard = vec![];
+    nodes(&window.accessibility_json(), &mut |node| {
+        let text = |key: &str| node[key].as_str().unwrap_or_default().to_owned();
+        heard.push((text("role"), text("name")));
+    });
+    heard
+}
+
+fn buttons(window: &Runtime<Shell>) -> Vec<String> {
+    heard(window)
+        .into_iter()
+        .filter(|(role, _)| role.ends_with("button"))
+        .map(|(_, name)| name)
+        .collect()
 }
 
 fn nodes(value: &Value, see: &mut impl FnMut(&Value)) {
@@ -215,18 +253,127 @@ fn a_held_start_asks_twice_and_says_what_was_refused() {
 #[test]
 fn a_lost_backend_is_told_while_it_starts_again_and_after() {
     for (loss, words) in [(Loss::Server, "stopped unexpectedly"), (Loss::Edge, "connection to the local service was lost")] {
-        let mut window = Window::with([Fact::Ready]);
+        let mut window = Window::open();
+        window.ready();
         window.press("press");
-        assert_eq!(window.buttons(), ["pressed 1"]);
+        assert_eq!(window.buttons(), ["pressed 1, connected"]);
         window.tell(Fact::Lost(loss));
-        assert_eq!(*window.disconnected.borrow(), 1);
         assert!(window.hears(words) && window.hears("Starting DevRyan…"), "{:?}", window.heard());
-        window.tell(Fact::Ready);
+        window.ready();
         assert!(window.hears(words) && window.hears("started it again"));
-        assert_eq!(window.buttons(), ["Dismiss", "pressed 1"], "the page kept what it had");
+        assert_eq!(window.buttons(), ["Dismiss", "pressed 1, connected"], "the page kept what it had");
         window.press("dismiss");
-        assert_eq!(window.buttons(), ["pressed 1"]);
+        assert_eq!(window.buttons(), ["pressed 1, connected"]);
     }
+}
+
+#[test]
+fn a_connection_of_a_run_that_is_over_reaches_no_page() {
+    let mut window = Window::open();
+    window.tell(Fact::Lost(Loss::Edge));
+    window.run = Run(1);
+    window.report(Report::Connected(Connection::unconnected().unwrap()));
+    window.run = Run(2);
+    window.tell(Fact::Ready);
+    assert_eq!(window.buttons(), ["Dismiss", "pressed 0"]);
+}
+
+/// One backend however many windows: each has a page of its own on the same server.
+#[test]
+fn a_second_window_is_another_view_of_the_same_backend() {
+    let mut app = Window::open();
+    app.ready();
+    app.new_window();
+    assert_eq!(app.others(), ["main-2"]);
+    app.other("main-2", |window| window.click("press"));
+    assert_eq!(app.other("main-2", |window| buttons(window)), ["pressed 1, connected"]);
+    assert_eq!(app.buttons(), ["pressed 0, connected"]);
+    assert_eq!(app.effects(), [Effect::Start(Run(1))], "a window starts nothing");
+}
+
+#[test]
+fn a_backend_that_restarts_is_told_in_every_window_and_each_keeps_its_page() {
+    let mut app = Window::open();
+    app.ready();
+    app.new_window();
+    app.other("main-2", |window| window.click("press"));
+    app.effects();
+    app.tell(Fact::Lost(Loss::Server));
+    assert_eq!(app.effects(), [Effect::Start(Run(2))], "one restart for all");
+    for heard in [app.heard(), app.other("main-2", |window| heard(window))] {
+        assert!(heard.iter().any(|(_, name)| name.contains("stopped unexpectedly")), "{heard:?}");
+    }
+    app.ready();
+    assert_eq!(app.buttons(), ["Dismiss", "pressed 0, connected"]);
+    assert_eq!(app.other("main-2", |window| buttons(window)), ["Dismiss", "pressed 1, connected"]);
+    // It is one notice: read in one window it is read.
+    app.other("main-2", |window| window.click("dismiss"));
+    assert_eq!(app.buttons(), ["pressed 0, connected"]);
+}
+
+#[test]
+fn closing_one_of_two_windows_closes_it_and_the_backend_goes_on() {
+    let mut app = Window::open();
+    app.ready();
+    app.new_window();
+    app.effects();
+    assert!(app.runtime.request_close_window("main-2"));
+    app.frame();
+    assert_eq!((app.others(), app.effects()), (vec![], vec![]));
+    assert_eq!(app.runtime.state.views.len(), 1, "its page is gone with it");
+    // The next is a new one, never the closed one's key.
+    app.new_window();
+    assert_eq!(app.others(), ["main-3"]);
+}
+
+/// The first window can only hide, so its view is what tells it closed from hidden.
+#[test]
+fn closing_the_first_of_two_windows_forgets_it() {
+    let mut app = Window::open();
+    app.ready();
+    app.new_window();
+    app.press("press");
+    app.runtime.request_close();
+    app.frame();
+    assert_eq!(app.runtime.state.views.keys().collect::<Vec<_>>(), ["main-2"]);
+    assert_eq!(app.other("main-2", |window| buttons(window)), ["pressed 0, connected"]);
+}
+
+#[test]
+fn the_last_window_hides_and_comes_back_as_it_was_on_the_same_backend() {
+    let mut app = Window::open();
+    app.ready();
+    app.press("press");
+    app.effects();
+    assert_eq!(app.runtime.request_close(), CloseResponse::Defer);
+    app.frame();
+    assert_eq!(app.effects(), [], "the server goes on");
+    assert!(app.runtime.state.views[MAIN].hidden);
+    assert!(app.runtime.state.reopen());
+    app.frame();
+    assert_eq!(app.buttons(), ["pressed 1, connected"]);
+    assert!(!app.runtime.state.reopen(), "a window that shows is Rune's to bring forward");
+}
+
+/// Both ways to the last window: the first was closed before it, and it was opened after.
+#[test]
+fn the_last_window_may_be_another_than_the_first() {
+    let mut app = Window::open();
+    app.ready();
+    app.new_window();
+    app.runtime.request_close();
+    app.frame();
+    app.other("main-2", |window| window.click("press"));
+    app.effects();
+    assert!(!app.runtime.request_close_window("main-2"), "it hides");
+    app.frame();
+    assert_eq!((app.others(), app.effects()), (vec![], vec![]));
+    app.new_window();
+    assert_eq!(app.others(), ["main-2"], "with none on screen the hidden one comes");
+    assert_eq!(app.other("main-2", |window| buttons(window)), ["pressed 1, connected"]);
+    // What happened meanwhile is the owner's, so the window has it.
+    assert_eq!(app.runtime.request_quit(QuitReason::User), QuitResponse::Defer);
+    assert_eq!(app.effects(), [Effect::Stop(Run(1))]);
 }
 
 #[test]
@@ -236,10 +383,10 @@ fn a_backend_that_is_lost_again_and_again_is_left_to_the_user() {
 }
 
 #[test]
-fn quitting_and_closing_wait_for_the_server_and_a_second_quit_does_not() {
+fn quitting_waits_for_the_server_and_a_second_quit_does_not() {
     let mut window = Window::with([Fact::Ready]);
     window.effects();
-    assert_eq!(window.runtime.request_close(), CloseResponse::Defer);
+    assert_eq!(window.runtime.request_quit(QuitReason::User), QuitResponse::Defer);
     window.frame();
     assert_eq!(window.effects(), [Effect::Stop(Run(1))]);
     assert!(window.hears("Closing DevRyan…"));

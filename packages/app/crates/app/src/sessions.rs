@@ -5,7 +5,6 @@
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
-use devryan_app_backend::Connection;
 use devryan_app_lifecycle::Failure;
 use devryan_app_ui::controls::{Kind, button};
 use devryan_app_ui::{Theme, screens, type_};
@@ -13,7 +12,8 @@ use rune::{Cx, El, LiveRegion, col, text};
 use serde_json::Value;
 
 use crate::launch_report::milestone;
-use crate::page::{Page, Wake, on};
+use crate::page::{Page, on};
+use crate::server::Server;
 use crate::shell::Shell;
 
 const PAGE: usize = 100;
@@ -29,24 +29,25 @@ enum Count {
 #[derive(Default)]
 pub struct SessionsPage {
     count: Count,
-    source: Option<(Connection, Wake)>,
-    /// Dropped with the connection: a late answer of an earlier one reaches nobody.
+    server: Option<Server>,
+    /// Dropped with the server: a late answer of an earlier one reaches nobody.
     coming: Option<Receiver<Result<usize, Failure>>>,
 }
 
 impl SessionsPage {
     fn load(&mut self) {
-        let Some((connection, wake)) = self.source.clone() else { return };
+        let Some(server) = self.server.clone() else { return };
         let (tell, coming) = channel();
         self.coming = Some(coming);
         self.count = Count::Waiting;
         thread::spawn(move || {
+            let connection = server.connection();
             let _ = tell.send(
                 connection
                     .start_open_code()
                     .and_then(|()| count(|path| connection.get(path).map(|answer| (answer.status, answer.next_cursor, answer.body)))),
             );
-            wake();
+            server.wake();
         });
     }
 
@@ -91,13 +92,13 @@ fn encoded(text: &str) -> String {
 }
 
 impl Page for SessionsPage {
-    fn connect(&mut self, connection: Connection, wake: Wake) {
-        self.source = Some((connection, wake));
+    fn connect(&mut self, server: Server) {
+        self.server = Some(server);
         self.load();
     }
 
     fn disconnect(&mut self) {
-        self.source = None;
+        self.server = None;
         self.coming = None;
     }
 

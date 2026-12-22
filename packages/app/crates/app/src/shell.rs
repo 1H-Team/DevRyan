@@ -1,147 +1,218 @@
-//! The window's state. It carries events to the lifecycle and the lifecycle's
-//! effects to the backend, and shows either the lifecycle's screen or the page.
-//! It makes no window and starts no process itself (`window.rs` does), so the
-//! tests run it whole.
+//! What all windows share, which is Rune's one state: the owner of the backend
+//! (`owner.rs`) and, for each window, what is that window's alone ([`View`]).
+//! A window shows either the lifecycle's screen, the same in all of them, or
+//! its page. No process is started here (`window.rs` does), so the tests run it whole.
 
 use std::any::Any;
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::collections::BTreeMap;
 
-use devryan_app_backend::Report;
-use devryan_app_lifecycle::{Action, Effect, Event, Lifecycle, Run, State};
+use devryan_app_lifecycle::{Action, State};
 use devryan_app_ui::screens::{self, Copied, Request};
 use devryan_app_ui::{Theme, controls};
-use rune::{Cx, El, Tx, Waker, col};
+use rune::{AppHandle, CloseResponse, Cx, El, SharedWindowSpec, Tx, WindowHandle, col};
 
 use crate::launch_report::milestone;
-use crate::page::{Page, Wake};
+use crate::owner::{Owner, Turn};
+use crate::page::Page;
+use crate::window;
 
-/// What other threads tell the window.
-pub enum News {
-    Backend(Run, Report),
-    /// The process was told to stop (SIGTERM, SIGINT).
-    StopRequested,
+/// The key of the window Rune opens the app with. It hides and never closes, so there is always
+/// a window that hears the system ask the app to quit.
+pub const MAIN: &str = "main";
+
+/// Makes the page of a new window.
+pub type NewPage = fn() -> Box<dyn Page>;
+
+/// How the shell shows and hides a window.
+enum Frame {
+    Main(AppHandle<Shell>),
+    Other(WindowHandle),
 }
 
-/// Rune's waker, which exists only once the window does: other threads ask for a frame through it.
-#[derive(Clone, Default)]
-pub struct Bell(Arc<OnceLock<Waker>>);
-
-impl Bell {
-    /// Asks for a frame. Before the window exists nothing is lost: its first frame polls.
-    pub fn wake(&self) -> Wake {
-        let bell = self.0.clone();
-        Arc::new(move || {
-            if let Some(waker) = bell.get() {
-                waker();
-            }
-        })
+impl Frame {
+    /// `quietly` leaves the focus where it is (the test driver).
+    fn show(&self, quietly: bool) {
+        match (self, quietly) {
+            (Self::Main(window), false) => window.open(),
+            (Self::Main(window), true) => window.show(),
+            (Self::Other(window), false) => window.open(),
+            (Self::Other(window), true) => window.show(),
+        }
     }
-
-    fn hang(&self, waker: Waker) {
-        // What was told before now has rung nothing: ring once for it.
-        self.0.get_or_init(|| waker)();
+    fn hide(&self) {
+        match self {
+            Self::Main(window) => window.hide(),
+            Self::Other(window) => window.hide(),
+        }
     }
 }
 
-/// Carries out every effect but `Quit`, which is the window's.
-pub type Carry = Box<dyn FnMut(Effect)>;
+/// What belongs to one window.
+struct View {
+    frame: Frame,
+    page: Box<dyn Page>,
+    copied: Copied,
+    hidden: bool,
+}
 
 pub struct Shell {
-    lifecycle: Lifecycle,
-    since: Instant,
-    news: Receiver<News>,
-    carry: Carry,
-    page: Box<dyn Page>,
-    bell: Bell,
-    copied: Copied,
+    owner: Owner,
+    app: AppHandle<Self>,
+    views: BTreeMap<String, View>,
+    new_page: NewPage,
+    /// The number in the key of the last window opened after the first (`main-2`).
+    last: u32,
+    /// Windows never take the focus: the test driver's.
+    quiet: bool,
 }
 
 impl Shell {
-    /// A shell that has asked for its first start.
-    pub fn new(news: Receiver<News>, carry: Carry, page: Box<dyn Page>, bell: Bell) -> Self {
+    pub fn new(owner: Owner, app: AppHandle<Self>, new_page: NewPage, quiet: bool) -> Self {
         let mut shell = Self {
-            lifecycle: Lifecycle::default(),
-            since: Instant::now(),
-            news,
-            carry,
-            page,
-            bell,
-            copied: Copied::NotYet,
+            owner,
+            app: app.clone(),
+            views: BTreeMap::new(),
+            new_page,
+            last: 1,
+            quiet,
         };
-        shell.step(Event::Launch);
+        shell.add(MAIN.into(), Frame::Main(app));
         shell
     }
 
-    /// The window exists: from now on other threads can ask for a frame.
-    pub fn attend(&mut self, waker: Waker) {
-        self.bell.hang(waker);
+    fn add(&mut self, key: String, frame: Frame) {
+        let mut page = (self.new_page)();
+        if let Some(server) = self.owner.server() {
+            page.connect(server.clone());
+        }
+        let view = View {
+            frame,
+            page,
+            copied: Copied::NotYet,
+            hidden: false,
+        };
+        self.views.insert(key, view);
     }
 
-    /// Gives the lifecycle an event; true when the app is to end.
-    fn step(&mut self, event: Event) -> bool {
-        let was_running = matches!(self.lifecycle.state(), State::Running { .. });
-        let mut quit = false;
-        for effect in self.lifecycle.step(self.since.elapsed(), event) {
-            match effect {
-                Effect::Quit => quit = true,
-                effect => (self.carry)(effect),
+    /// Tells the windows what the owner's turn changed.
+    fn follow(&mut self, turn: Turn, tx: &mut Tx) {
+        if turn.gone {
+            self.views.values_mut().for_each(|view| view.page.disconnect());
+        }
+        if turn.came {
+            if let Some(server) = self.owner.server() {
+                self.views.values_mut().for_each(|view| view.page.connect(server.clone()));
             }
+            milestone("signed-in");
         }
-        if was_running && !matches!(self.lifecycle.state(), State::Running { .. }) {
-            self.page.disconnect();
+        if turn.quit {
+            tx.quit();
         }
-        quit
     }
 
-    /// Takes what has come since the last frame; true when the view has changed.
+    /// Takes what has come since the last frame; true when a view has changed. Any window may poll for all.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
-        while let Ok(news) = self.news.try_recv() {
+        while let Some(turn) = self.owner.hear() {
             changed = true;
-            let quit = match news {
-                News::StopRequested => self.step(Event::User(Action::Quit)),
-                News::Backend(run, Report::Fact(fact)) => self.step(Event::Backend(run, fact)),
-                News::Backend(run, Report::Connected(connection)) => {
-                    // A run that was given up may still report its connection.
-                    if matches!(self.lifecycle.state(), State::Starting { run: now, .. } if *now == run) {
-                        self.page.connect(connection, self.bell.wake());
-                        milestone("signed-in");
-                    }
-                    false
-                }
-            };
-            if quit {
-                tx.quit();
-            }
+            self.follow(turn, tx);
         }
-        self.page.poll() || changed
+        // Every page takes its own: `any` would stop at the first.
+        self.views.values_mut().fold(changed, |changed, view| view.page.poll() || changed)
+    }
+
+    pub fn act(&mut self, action: Action, tx: &mut Tx) {
+        let turn = self.owner.act(action);
+        self.follow(turn, tx);
     }
 
     /// The user or the system wants the app to end; true when it may end now.
-    pub fn quit(&mut self, at_once: bool) -> bool {
-        // The second one is what a user does who will not wait.
-        self.step(Event::User(Action::Quit)) || (at_once && self.step(Event::User(Action::Quit)))
+    pub fn quit(&mut self, at_once: bool, tx: &mut Tx) -> bool {
+        let mut turn = self.owner.act(Action::Quit);
+        if at_once && !turn.quit {
+            self.follow(turn, tx);
+            // The second one is what a user does who will not wait.
+            turn = self.owner.act(Action::Quit);
+        }
+        let quit = turn.quit;
+        // The caller ends the app itself.
+        self.follow(Turn { quit: false, ..turn }, tx);
+        quit
+    }
+
+    /// New Window. With none on screen it is the hidden one that comes, as from the Dock.
+    pub fn new_window(&mut self, tx: &mut Tx) {
+        if self.reopen() {
+            return;
+        }
+        self.last += 1;
+        let key = format!("{MAIN}-{}", self.last);
+        let spec: SharedWindowSpec<Self> = window::another(&key);
+        let frame = Frame::Other(tx.open_shared_window(spec));
+        self.add(key, frame);
+    }
+
+    /// A window's close button or Close Window. The last one on screen only hides: the server goes on, and
+    /// the Dock brings the window back as it was.
+    pub fn close(&mut self, tx: &Tx) -> CloseResponse {
+        let key = tx.window_key().unwrap_or(MAIN);
+        let last = !self.views.iter().any(|(other, view)| other != key && !view.hidden);
+        if key != MAIN && !last {
+            return CloseResponse::Close;
+        }
+        if let Some(view) = self.views.get_mut(key) {
+            view.frame.hide();
+            view.hidden = true;
+        }
+        if !last {
+            // The user closed it: when it comes back it is a new one.
+            self.forget(key);
+        }
+        CloseResponse::Defer
+    }
+
+    /// The window is gone, whatever closed it.
+    pub fn forget(&mut self, key: &str) {
+        if let Some(mut view) = self.views.remove(key) {
+            view.page.disconnect();
+        }
+    }
+
+    /// The app was asked for again (the Dock, Finder, a second start). True when it brought a window back
+    /// itself; a window that shows is Rune's to bring forward.
+    pub fn reopen(&mut self) -> bool {
+        if self.views.values().any(|view| !view.hidden) {
+            return false;
+        }
+        if self.views.is_empty() {
+            self.add(MAIN.into(), Frame::Main(self.app.clone()));
+        }
+        let quiet = self.quiet;
+        if let Some(view) = self.views.values_mut().next() {
+            view.hidden = false;
+            view.frame.show(quiet);
+        }
+        true
     }
 
     fn ask(&mut self, request: Request, tx: &mut Tx) {
+        let key = tx.window_key().unwrap_or(MAIN).to_owned();
         match request {
             Request::Act(action) => {
-                self.copied = Copied::NotYet;
-                if self.step(Event::User(action)) {
-                    tx.quit();
-                }
+                self.views.values_mut().for_each(|view| view.copied = Copied::NotYet);
+                self.act(action, tx);
             }
-            Request::CopyDiagnostics => tx.copy_then(self.diagnostics(), |shell: &mut Self, result, _| {
-                shell.copied = if result.is_ok() { Copied::Yes } else { Copied::Failed };
+            Request::CopyDiagnostics => tx.copy_then(self.diagnostics(), move |shell: &mut Self, result, _| {
+                if let Some(view) = shell.views.get_mut(&key) {
+                    view.copied = if result.is_ok() { Copied::Yes } else { Copied::Failed };
+                }
             }),
         }
     }
 
     /// What the user can send on: what failed, and of which app. No path, no name, no data.
     fn diagnostics(&self) -> String {
-        let state = match self.lifecycle.state() {
+        let state = match self.owner.state() {
             State::Failed(failure) => format!("start failed: {}", screens::described(failure)),
             state => format!("{state:?}"),
         };
@@ -153,56 +224,29 @@ impl Shell {
         )
     }
 
-    /// The page, if it is a `P`.
-    pub(crate) fn page_mut<P: Page>(&mut self) -> Option<&mut P> {
-        let page: &mut dyn Any = &mut *self.page;
+    /// The page of the window `key`, if it is a `P`.
+    pub(crate) fn page_mut<P: Page>(&mut self, key: Option<&str>) -> Option<&mut P> {
+        let page: &mut dyn Any = &mut *self.views.get_mut(key.unwrap_or(MAIN))?.page;
         page.downcast_mut()
     }
 
     pub fn view(&self, cx: &mut Cx<Self>) -> El {
         let theme = Theme::of(cx.system_dark());
         controls::focus(theme, cx);
-        if let Some(screen) = screens::view(self.lifecycle.state(), self.copied, theme, cx, Self::ask) {
+        let window = col().w_full().h_full().fill(theme.background.into());
+        // A hidden main window the user has closed has no view until it comes back.
+        let Some(view) = self.views.get(cx.window_key().unwrap_or(MAIN)) else {
+            return window;
+        };
+        if let Some(screen) = screens::view(self.owner.state(), view.copied, theme, cx, Self::ask) {
             return screen;
         }
-        let window = col().w_full().h_full().fill(theme.background.into());
-        let window = match self.lifecycle.state() {
+        let window = match self.owner.state() {
             State::Running { restarted: Some(loss), .. } => window.child(screens::restarted(*loss, theme, Self::ask)),
             _ => window,
         };
-        window.child(self.page.view(theme, cx).grow(1.0))
+        window.child(view.page.view(theme, cx).grow(1.0))
     }
-}
-
-/// The lifecycle's effects on real backends.
-pub fn carry(config: Option<devryan_app_backend::Config>, news: Sender<News>, wake: Wake) -> Carry {
-    use devryan_app_backend::Backend;
-    use devryan_app_lifecycle::{Fact, Failure};
-
-    let mut current: Option<(Run, Backend)> = None;
-    Box::new(move |effect| {
-        let of = |run: Run| current.as_ref().filter(|(now, _)| *now == run).map(|(_, backend)| backend);
-        match effect {
-            Effect::Start(run) => {
-                let (news, wake) = (news.clone(), wake.clone());
-                let tell = move |report| {
-                    let _ = news.send(News::Backend(run, report));
-                    wake();
-                };
-                match &config {
-                    Some(config) => current = Some((run, Backend::start(config.clone(), tell))),
-                    None => tell(Report::Fact(Fact::StartFailed(Failure::new(
-                        "backend_not_configured",
-                        "This app was started without its local service.",
-                    )))),
-                }
-            }
-            Effect::Resume(run, revision) => of(run).into_iter().for_each(|backend| backend.resume(revision)),
-            Effect::Stop(run) => of(run).into_iter().for_each(Backend::stop),
-            Effect::Abandon(run) => of(run).into_iter().for_each(Backend::abandon),
-            Effect::Quit => {}
-        }
-    })
 }
 
 #[cfg(test)]

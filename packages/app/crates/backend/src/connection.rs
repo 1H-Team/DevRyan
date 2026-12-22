@@ -48,6 +48,15 @@ impl Connection {
         }
     }
 
+    /// A connection to nothing, for the tests of what is built on it: every request fails.
+    #[cfg(feature = "fixtures")]
+    pub fn unconnected() -> std::io::Result<Self> {
+        let (stream, _) = std::os::unix::net::UnixStream::pair()?;
+        let channel = Channel::over(stream)?;
+        channel.close();
+        Ok(Self::new("127.0.0.1:0", None, Arc::new(channel)))
+    }
+
     pub fn signed_in(&self) -> bool {
         self.session.is_some()
     }
