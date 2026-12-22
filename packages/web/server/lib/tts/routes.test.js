@@ -140,6 +140,9 @@ describe('tts routes', () => {
 
   it('passes text that starts with a dash to say as text', async () => {
     const calls = [];
+    // The route refuses `say` anywhere but on macOS; the program itself is a stand-in here.
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
     vi.doMock('child_process', () => ({
       execFile: (command, args, _options, done) => {
         calls.push([command, args]);
@@ -154,6 +157,7 @@ describe('tts routes', () => {
         .expect(200);
     } finally {
       vi.doUnmock('child_process');
+      Object.defineProperty(process, 'platform', platform);
     }
     expect(calls).toHaveLength(1);
     expect(calls[0][0]).toBe('say');

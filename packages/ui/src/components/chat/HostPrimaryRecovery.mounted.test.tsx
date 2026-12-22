@@ -260,6 +260,7 @@ test('original mounted attachment owner produces separate text nodes; original v
 });
 
 test('input queued before an undo says that it has not run and offers only Discard', async () => {
+  respond = async () => {};
   const current = retained();
   current.recoveredInput!.inputs[0] = { ...current.recoveredInput!.inputs[0], canResume: false, canDiscard: true, reason: 'reverted_session' };
   await withDom(async container => {
@@ -282,6 +283,7 @@ for (const [reason, canDiscard, sentence] of [
   ['damaged_input', false, 'cannot be discarded. Archive this session'],
   ['too_many_sessions', false, 'Discard it in the other sessions first, then restart DevRyan.'],
 ] as const) test(`input that a limit holds back (${reason}) says what to do`, async () => {
+  respond = async () => {};
   const current = retained();
   current.recoveredInput!.inputs[0] = { ...current.recoveredInput!.inputs[0], canResume: false, canDiscard, reason };
   await withDom(async container => {
