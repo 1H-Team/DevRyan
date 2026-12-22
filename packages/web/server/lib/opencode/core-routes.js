@@ -675,6 +675,7 @@ const SHARED_JSON_50MB_PREFIXES = Object.freeze([
   '/api/notifications',
   '/api/session/',
   '/api/session-folders',
+  '/api/page-state/',
   '/api/text',
   '/api/tts',
   '/api/devryan/tunnel',

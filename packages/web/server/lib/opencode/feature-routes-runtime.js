@@ -6,6 +6,7 @@ import { registerProcessesRoutes } from '../processes/routes.js';
 import { registerGitRoutes } from '../git/routes.js';
 import { registerMagicPromptRoutes } from '../magic-prompts/routes.js';
 import { registerSessionFoldersRoutes } from '../session-folders/routes.js';
+import { registerPageStateRoutes } from '../page-state/routes.js';
 import { registerSessionPlanRoutes } from '../plans/routes.js';
 import { registerConfigEntityRoutes } from './config-entity-routes.js';
 import { registerSettingsUtilityRoutes } from './core-routes.js';
@@ -331,6 +332,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       path,
       devryanDataDir,
     });
+    registerPageStateRoutes(app, { path, devryanDataDir });
     registerSessionPlanRoutes(app, {
       dataDirectory: devryanDataDir,
       fsPromises,

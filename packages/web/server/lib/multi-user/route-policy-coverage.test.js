@@ -324,8 +324,10 @@ const CLASSES = [
       'POST /api/opencode/directory',
       // Saved approvals: confined to the caller's assignment.
       '* /api/permission/saved/**',
-      // Per-user folders, bug reports and analytics.
+      // Per-user folders, page state copies, bug reports and analytics.
       '* /api/session-folders',
+      '* /api/page-state',
+      '* /api/page-state/**',
       '* /api/bug-reports/**',
       'POST /api/client-errors',
       'POST /api/analytics/events',
