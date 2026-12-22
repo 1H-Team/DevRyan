@@ -246,12 +246,13 @@ impl Proxy {
     /// From now on connections are forwarded instead of reset, with no front layer.
     pub fn open(&self) {
         self.open.store(true, Ordering::SeqCst);
+        self.gate.mark_open();
     }
 
     /// From now on connections are forwarded through the front layers of `front`.
     pub fn open_as(&self, front: Front) {
         self.front.store(front as u8, Ordering::SeqCst);
-        self.open.store(true, Ordering::SeqCst);
+        self.open();
     }
 
     /// Accepts until `stop` is called. Each connection runs on its own threads.

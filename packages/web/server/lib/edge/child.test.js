@@ -33,12 +33,43 @@ describe('edge child', () => {
     expect(child.edge.key.equals(KEY)).toBe(true);
     expect(edgeRequestSocket(child.edge)).toBe(path.join(EDGE_DIR, 'c.sock'));
     const tuneListener = vi.fn();
-    const tuned = readEdgeChild({ env: { ...env }, read, writeReady, tuneListener });
+    const tuned = readEdgeChild({ env: { ...env }, read, writeReady, tuneListener, awaitOpen: async () => {} });
     const server = {};
     tuned.edge.ready(server);
     expect(tuneListener).toHaveBeenCalledExactlyOnceWith(server);
     expect(writeReady).toHaveBeenCalledOnce();
     expect(readEdgeChild({ env: { ...env }, read: () => JSON.stringify({ key: KEY.toString('base64') }), writeReady }).uiPassword).toBeNull();
+  });
+
+  it('is ready only once the edge says it is open, after the ready line', async () => {
+    const order = [];
+    let open;
+    const child = readEdgeChild({ env: { ...env }, read: () => JSON.stringify({ key: KEY.toString('base64') }), tuneListener: () => {},
+      writeReady: () => order.push('line'), awaitOpen: (edge) => { order.push(edge.dir); return new Promise((resolve, reject) => { open = { resolve, reject }; }); } });
+    const ready = child.edge.ready({}).then(() => order.push('ready'));
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(order).toEqual(['line', EDGE_DIR]);
+    open.resolve();
+    await ready;
+    expect(order).toEqual(['line', EDGE_DIR, 'ready']);
+    // An edge that never opens fails the start; the recovery entry, which does not wait, raises nothing.
+    const failed = child.edge.ready({});
+    open.reject(Object.assign(new Error('edge_open_timeout'), { code: 'edge_open_timeout' }));
+    await expect(failed).rejects.toMatchObject({ code: 'edge_open_timeout' });
+    child.edge.ready({}, 'recovery');
+    open.reject(new Error('unheard'));
+    await new Promise((resolve) => { setImmediate(resolve); });
+  });
+
+  it('takes the shell\'s fact and token, the token from descriptor 3 only', () => {
+    const line = (more) => () => JSON.stringify({ key: KEY.toString('base64'), uiPassword: null, ...more });
+    const own = { ...env, DEVRYAN_EDGE_SHELL: '1' };
+    expect(readEdgeChild({ env: own, read: line({ browserCdpDiscoveryToken: 'token' }), writeReady: () => {} }).shell).toEqual({ browserCdpDiscoveryToken: 'token' });
+    expect(own).toEqual({});
+    expect(readEdgeChild({ env: { ...env, DEVRYAN_EDGE_SHELL: '1' }, read: line({ browserCdpDiscoveryToken: null }), writeReady: () => {} }).shell).toEqual({ browserCdpDiscoveryToken: '' });
+    expect(readEdgeChild({ env: { ...env }, read: line({}), writeReady: () => {} }).shell).toBeNull();
+    expect(() => readEdgeChild({ env: { ...env, DEVRYAN_EDGE_SHELL: '1' }, read: line({ browserCdpDiscoveryToken: 7 }) })).toThrow('edge_secrets_malformed');
+    expect(() => readEdgeChild({ env: { ...env }, read: line({ browserCdpDiscoveryToken: 'token' }) })).toThrow('edge_secrets_malformed');
   });
 
   it('removes the edge variables from the environment it read, so no child inherits them', () => {

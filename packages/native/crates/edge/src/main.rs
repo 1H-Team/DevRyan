@@ -1,6 +1,7 @@
 //! The `devryan-edge` command line. See packages/native/DOCUMENTATION.md.
 //!
 //!   devryan-edge serve --listen HOST:PORT --spawn [--secrets-fd N] [child options] -- PROGRAM ARGS...
+//!   devryan-edge serve --listen HOST:PORT --spawn --shell --upstream-dir DIR --secrets-fd N [child options] -- PROGRAM ARGS...
 //!   devryan-edge serve --listen HOST:PORT --hold --upstream-dir DIR --secrets-fd N [--shell]
 //!   devryan-edge watchdog --pgid N --expect TEXT [--grace-ms N]      (internal)
 //!   devryan-edge tune-upstream --fd N                               (internal)
@@ -10,6 +11,13 @@
 //! environment plus `DEVRYAN_EDGE_*`, hands it `{"key","uiPassword"}` on the
 //! child's descriptor 3 and waits for its ready line on descriptor 4. The
 //! optional secrets descriptor carries `{"uiPassword":…}` from the CLI.
+//!
+//! `--spawn --shell` (an app that does not host its backend): the app listens
+//! on `DIR/s.sock` in a private directory it makes for this start, and the
+//! secrets descriptor carries `{"key","uiPassword"?,"browserCdpDiscoveryToken"?}`
+//! as under `--hold`. The edge proves the key to the app before it starts the
+//! server, hands the server the same three on its descriptor 3 (and the plain
+//! fact `DEVRYAN_EDGE_SHELL=1`), and removes only its own sockets from DIR.
 //!
 //! `--hold` (Electron): the secrets descriptor carries `{"key":"<base64>"}`;
 //! the server runs in the parent's process. The edge binds, prints its ready
@@ -171,15 +179,30 @@ const OWNER_FILE: &str = "owner";
 /// When this process started, as near as it can tell (the first call, at the top of `main`).
 static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
 
+/// The sockets the edge and its server make in the private directory; the shell's own is not among them.
+const EDGE_SOCKETS: [&str; 3] = ["c.sock", "k.sock", gate::SOCKET];
+
 /// Removes the private directory the edge created, by exact names.
 struct PrivateDir(PathBuf);
 
 impl Drop for PrivateDir {
     fn drop(&mut self) {
-        for name in ["c.sock", "k.sock", gate::SOCKET, OWNER_FILE] {
+        for name in EDGE_SOCKETS.into_iter().chain([OWNER_FILE]) {
             let _ = std::fs::remove_file(self.0.join(name));
         }
         let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// Removes this edge's sockets from the shell's directory. Made only once
+/// `e.sock` is bound there, so an edge refused beside a running one touches nothing.
+struct ShellDirSockets(PathBuf);
+
+impl Drop for ShellDirSockets {
+    fn drop(&mut self) {
+        for name in EDGE_SOCKETS {
+            let _ = std::fs::remove_file(self.0.join(name));
+        }
     }
 }
 
@@ -227,21 +250,19 @@ fn serve(args: &Args) -> Result<u8, String> {
     if hold && (args.one("--child-cwd").is_some() || args.one("--child-log").is_some() || args.one("--ready-timeout-ms").is_some()) {
         return Err("--child-cwd, --child-log and --ready-timeout-ms are for --spawn".into());
     }
-    if spawn && args.flag("--shell") {
-        return Err("--shell is for --hold: Electron's channel is in the parent's directory".into());
-    }
-    if spawn && args.one("--upstream-dir").is_some() {
-        return Err("--upstream-dir is for --hold; --spawn creates its own directory".into());
+    let shell = args.flag("--shell");
+    if spawn && !shell && args.one("--upstream-dir").is_some() {
+        return Err("--upstream-dir is for --hold and --shell; --spawn alone creates its own directory".into());
     }
     let grace = args.millis("--stop-grace-ms")?.unwrap_or(Duration::from_millis(20_000));
     // Parsed before anything starts, so a bad value is refused with nothing running.
     let ready_timeout = args.millis("--ready-timeout-ms")?;
     let secrets = read_secrets(args)?;
-    let key = if hold {
+    let key = if hold || shell {
         let text = secrets
             .get("key")
             .and_then(Value::as_str)
-            .ok_or("--hold needs {\"key\":\"<base64>\"} on --secrets-fd")?;
+            .ok_or_else(|| format!("{} needs {{\"key\":\"<base64>\"}} on --secrets-fd", if hold { "--hold" } else { "--shell" }))?;
         crypto::base64_decode(text)
             .filter(|key| key.len() == KEY_BYTES)
             .ok_or("the key on --secrets-fd must be 32 bytes of base64")?
@@ -256,10 +277,11 @@ fn serve(args: &Args) -> Result<u8, String> {
     if hold && !ui_password.is_null() {
         return Err("--hold takes no uiPassword: the server runs in the parent".into());
     }
-    // Handed once at spawn (design 35 §1.5): held for the rows that move into the edge, never printed.
-    let _discovery_token = match secrets.get("browserCdpDiscoveryToken") {
+    // Handed once at spawn (design 35 §1.5) and never printed: on to the server under --spawn; under
+    // --hold the server has it in the parent's process, and it waits for the rows that move into the edge.
+    let discovery_token = match secrets.get("browserCdpDiscoveryToken") {
         None | Some(Value::Null) => None,
-        Some(Value::String(text)) if args.flag("--shell") => Some(text.clone()),
+        Some(Value::String(text)) if shell => Some(text.clone()),
         Some(_) => return Err("browserCdpDiscoveryToken on --secrets-fd must be a string, and only with --shell".into()),
     };
     let program = if spawn {
@@ -267,7 +289,7 @@ fn serve(args: &Args) -> Result<u8, String> {
     } else {
         None
     };
-    let (dir, owned_dir) = if hold {
+    let (dir, owned_dir) = if hold || shell {
         (PathBuf::from(args.required("--upstream-dir")?), None)
     } else {
         let created = create_private_dir()?;
@@ -287,11 +309,12 @@ fn serve(args: &Args) -> Result<u8, String> {
     let proxy = Proxy::new(upstream, key.clone(), bound, Limits::default());
     // The lifecycle's channel to the admission gate, there before the server starts.
     let gate_listener = gate::listen(&dir, proxy.gate(), key.clone())?;
+    let own_sockets = (spawn && shell).then(|| ShellDirSockets(dir.clone()));
     let serving = Arc::clone(&proxy);
     let accept = thread::spawn(move || serving.serve(listener));
-    // Electron's shell channel: every row's owner is still in-process (design 35 §1.5), so the edge
-    // answers Electron's calls with `shell_owner_in_process` and calls nothing itself.
-    let channel = if args.flag("--shell") {
+    // The shell's channel: every row's owner is still in-process (design 35 §1.5), so the edge
+    // answers the shell's calls with `shell_owner_in_process` and calls nothing itself.
+    let channel = if shell {
         match shell::Channel::connect(&dir.join(shell::SOCKET_NAME), &key, Owners::in_process(), shell::HANDSHAKE_TIMEOUT) {
             Ok(channel) => Some(channel),
             Err(error) => {
@@ -305,18 +328,22 @@ fn serve(args: &Args) -> Result<u8, String> {
     };
     let mut child = None;
     if let Some(program) = program {
-        let mut child_secrets = serde_json::to_vec(&json!({ "key": crypto::base64(&key), "uiPassword": ui_password })).map_err(|e| e.to_string())?;
-        child_secrets.push(b'\n');
+        let mut child_secrets = json!({ "key": crypto::base64(&key), "uiPassword": ui_password });
+        let mut env = vec![
+            ("DEVRYAN_EDGE_DIR".into(), dir.display().to_string()),
+            ("DEVRYAN_EDGE_PUBLIC_HOST".into(), public_host(&bound)),
+            ("DEVRYAN_EDGE_PUBLIC_PORT".into(), bound.port().to_string()),
+            ("DEVRYAN_EDGE_LISTEN_HOST".into(), bound.ip().to_string()),
+        ];
+        if shell {
+            child_secrets["browserCdpDiscoveryToken"] = json!(discovery_token);
+            env.push(("DEVRYAN_EDGE_SHELL".into(), "1".into()));
+        }
         let spec = ChildSpec {
             program,
             args: args.rest[1..].to_vec(),
-            env: vec![
-                ("DEVRYAN_EDGE_DIR".into(), dir.display().to_string()),
-                ("DEVRYAN_EDGE_PUBLIC_HOST".into(), public_host(&bound)),
-                ("DEVRYAN_EDGE_PUBLIC_PORT".into(), bound.port().to_string()),
-                ("DEVRYAN_EDGE_LISTEN_HOST".into(), bound.ip().to_string()),
-            ],
-            secrets: child_secrets,
+            env,
+            secrets: format!("{child_secrets}\n").into_bytes(),
             cwd: args.one("--child-cwd").map(PathBuf::from),
             log: args.one("--child-log").map(PathBuf::from),
         };
@@ -421,6 +448,7 @@ fn serve(args: &Args) -> Result<u8, String> {
     }
     let outcome = child.as_mut().map(|c| c.stop(grace));
     drop(gate_listener);
+    drop(own_sockets);
     drop(owned_dir);
     emit(json!({ "event": "stopped", "child": outcome, "connections": proxy.accepted.load(Ordering::SeqCst) }));
     Ok(code)

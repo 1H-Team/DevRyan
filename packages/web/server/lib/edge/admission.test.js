@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -5,6 +6,8 @@ import path from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 
 import { createEdgeAdmission, gateCallMac } from './admission.js';
+import { createEdgeDirectory, removeEdgeDirectory, spawnHeldEdge } from './held.js';
+import { locateEdgeBinary } from './native-edge.js';
 import { startEdgeGate, stopEdgeGates } from '../../test-edge-gate.js';
 
 afterEach(stopEdgeGates);
@@ -129,4 +132,28 @@ test('m5: calls that find the channel lost open one new connection, not one each
     await Promise.all([admission.state(), admission.state(), admission.state()]);
     expect(sockets).toHaveLength(2);
   } finally { await admission.dispose(); }
+});
+
+test('awaitOpen is answered once the edge forwards connections, not before', async () => {
+  const dir = createEdgeDirectory();
+  const key = randomBytes(32);
+  const edge = await spawnHeldEdge({ binary: locateEdgeBinary(), listen: '127.0.0.1:0', dir, key });
+  const admission = createEdgeAdmission({ dir, key });
+  try {
+    let open = false;
+    const waiting = admission.awaitOpen().then(() => { open = true; });
+    // Another connection is answered meanwhile, so the wait holds up nothing else.
+    const other = createEdgeAdmission({ dir, key });
+    expect(await other.state()).toMatchObject({ held: false });
+    await other.dispose();
+    expect(open).toBe(false);
+    await edge.go();
+    await waiting;
+    expect(open).toBe(true);
+    await admission.awaitOpen();
+  } finally {
+    await admission.dispose();
+    await edge.stop();
+    removeEdgeDirectory(dir);
+  }
 });

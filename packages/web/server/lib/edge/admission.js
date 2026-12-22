@@ -115,6 +115,8 @@ export function createEdgeAdmission(edge, { connect = (socketPath) => net.create
       }
       return idle;
     },
+    /** Answered once the edge forwards connections (gate.rs `awaitOpen`), or fails with `edge_open_timeout`. */
+    awaitOpen: async () => { await call('awaitOpen'); },
     state: async () => call('state'),
     dispose: async () => { if (channel) (await channel.catch(() => null))?.close(); channel = null; },
   };

@@ -6,16 +6,19 @@
 // Under `devryan-edge serve --spawn` the server is the edge's child: the edge
 // sets DEVRYAN_EDGE_DIR, DEVRYAN_EDGE_PUBLIC_HOST, DEVRYAN_EDGE_PUBLIC_PORT and
 // DEVRYAN_EDGE_LISTEN_HOST, writes one JSON line with the MAC key and the UI
-// password on descriptor 3, and waits for one ready line on descriptor 4. Under
+// password on descriptor 3, and waits for one ready line on descriptor 4. With
+// `--shell` (an app owns the edge) it also sets DEVRYAN_EDGE_SHELL=1 and adds
+// the app's browser CDP discovery token to the line on descriptor 3. Under
 // Electron the main process holds the key itself and passes `edge` directly.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createEdgeAdmission } from './admission.js';
 import { edgeEligibility, locateEdgeBinary, tuneEdgeUpstream } from './native-edge.js';
 
 export const EDGE_SECRETS_FD = 3;
 export const EDGE_READY_FD = 4;
 /** What the edge sets for its child; readEdgeChild removes them from the environment it read. */
-export const EDGE_CHILD_VARIABLES = Object.freeze(['DEVRYAN_EDGE_DIR', 'DEVRYAN_EDGE_PUBLIC_HOST', 'DEVRYAN_EDGE_PUBLIC_PORT', 'DEVRYAN_EDGE_LISTEN_HOST']);
+export const EDGE_CHILD_VARIABLES = Object.freeze(['DEVRYAN_EDGE_DIR', 'DEVRYAN_EDGE_PUBLIC_HOST', 'DEVRYAN_EDGE_PUBLIC_PORT', 'DEVRYAN_EDGE_LISTEN_HOST', 'DEVRYAN_EDGE_SHELL']);
 const SECRETS_LIMIT = 64 * 1024;
 
 /** tuneEdgeUpstream with this checkout's or app's devryan-edge, checked as a start checks it. */
@@ -23,6 +26,14 @@ const tuneWithThisBuild = (server) => {
   const checked = edgeEligibility(locateEdgeBinary());
   if (!checked.ok) { console.warn(`[edge] the private socket keeps its default buffers (${checked.code})`); return; }
   tuneEdgeUpstream(server, { binary: checked.binary });
+};
+
+/** Resolves once the edge forwards connections; rejects as the held start does (held.js). */
+const awaitEdgeOpen = async (edge) => {
+  const admission = createEdgeAdmission(edge);
+  try { await admission.awaitOpen(); } catch (error) {
+    throw error?.code === 'edge_gate_unavailable' ? fail('edge_exited') : error;
+  } finally { await admission.dispose(); }
 };
 
 const fail = (code) => Object.assign(new Error(code), { code });
@@ -74,16 +85,18 @@ const readDescriptor = (fd) => {
 };
 
 /**
- * For a server process the edge started: the `edge` start option and the UI
- * password, read once from descriptor 3, or null when no edge started it. The
+ * For a server process the edge started: the `edge` start option, the UI
+ * password and, when an app owns the edge, `shell` with its discovery token
+ * (null otherwise), read once from descriptor 3; null when no edge started it. The
  * `DEVRYAN_EDGE_*` variables are removed from `env` once read, so no process
  * this one starts inherits them. The secrets are never echoed: a malformed
  * line fails with a code only.
  */
-export function readEdgeChild({ env = process.env, read = readDescriptor, writeReady = null, tuneListener = tuneWithThisBuild } = {}) {
+export function readEdgeChild({ env = process.env, read = readDescriptor, writeReady = null, tuneListener = tuneWithThisBuild, awaitOpen = awaitEdgeOpen } = {}) {
   const dir = env.DEVRYAN_EDGE_DIR;
   if (typeof dir !== 'string' || dir === '') return null;
   const { DEVRYAN_EDGE_PUBLIC_HOST: publicHost, DEVRYAN_EDGE_PUBLIC_PORT: publicPort, DEVRYAN_EDGE_LISTEN_HOST: listenHost } = env;
+  const hasShell = env.DEVRYAN_EDGE_SHELL === '1';
   // Read once, then gone: a terminal, OpenCode or a tool this server starts must not
   // take the edge-child path with this process's descriptors, nor learn the private socket.
   for (const name of EDGE_CHILD_VARIABLES) delete env[name];
@@ -93,6 +106,8 @@ export function readEdgeChild({ env = process.env, read = readDescriptor, writeR
   }
   if (!secrets || typeof secrets !== 'object' || typeof secrets.key !== 'string') throw fail('edge_secrets_malformed');
   if (secrets.uiPassword !== undefined && secrets.uiPassword !== null && typeof secrets.uiPassword !== 'string') throw fail('edge_secrets_malformed');
+  const token = secrets.browserCdpDiscoveryToken ?? null;
+  if (token !== null && (typeof token !== 'string' || !hasShell)) throw fail('edge_secrets_malformed');
   let report = writeReady;
   const edge = validateEdgeOptions({
     dir,
@@ -102,7 +117,15 @@ export function readEdgeChild({ env = process.env, read = readDescriptor, writeR
     listenHost,
     // The listening server gets the edge's socket buffers (native-edge.js), then the edge hears ready
     // and which entry's front layers to run (`profile`: 'recovery', or none for the main entry).
-    ready: (server, profile) => { if (server) tuneListener(server); report(profile); },
+    // It opens a moment later: only then may anyone be told the server is ready.
+    ready: (server, profile) => {
+      if (server) tuneListener(server);
+      report(profile);
+      const opening = awaitOpen(edge);
+      // The recovery entry does not wait for it.
+      opening.catch(() => {});
+      return opening;
+    },
   });
   if (!report) {
     // Descriptor 4 came through exec, so it is not close-on-exec: moved to one that is before
@@ -111,7 +134,8 @@ export function readEdgeChild({ env = process.env, read = readDescriptor, writeR
     const fd = reopenCloseOnExec(EDGE_READY_FD);
     report = (profile) => reportEdgeReady({ fd, profile });
   }
-  return { edge, uiPassword: typeof secrets.uiPassword === 'string' ? secrets.uiPassword : null };
+  return { edge, uiPassword: typeof secrets.uiPassword === 'string' ? secrets.uiPassword : null,
+    shell: hasShell ? { browserCdpDiscoveryToken: token ?? '' } : null };
 }
 
 /**
