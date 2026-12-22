@@ -25,8 +25,8 @@ const row = (kind, from, today) => Object.freeze({ kind, from, today });
 /**
  * Every row of design 35 §1.5 on the channel: `from` is the end that starts
  * the message. The rows from `server` go no further than the edge, which
- * answers them itself; the edge's own question to the app, `ssh.ask`, is in
- * its table only (shell.rs), because no JavaScript asks or answers it. `getPort` is the edge's ready line and the browser CDP
+ * answers them itself; what the edge alone says to the app, `ssh.ask` and
+ * `sshRemotes.changed`, is in its table only (shell.rs). `getPort` is the edge's ready line and the browser CDP
  * discovery token is handed once on the edge's key pipe; neither is a
  * message. No caller has a deadline today, so none is sent yet.
  */

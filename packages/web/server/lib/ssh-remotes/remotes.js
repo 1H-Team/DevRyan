@@ -63,6 +63,8 @@ const openAddresses = (remote) => [
   ...(remote.localForward.bindHost === EVERY_ADDRESS ? ['tunnel'] : []),
   ...remote.portForwards.filter(({ type, localHost }) => type !== 'remote' && localHost === EVERY_ADDRESS).map(({ id }) => `forward ${id}`),
 ];
+/** What the edge refuses in a saved command, by code; the message names the option. */
+const COMMAND_REFUSALS = ['ssh_option_refused', 'ssh_command_invalid', 'ssh_path_not_full'];
 const nameOf = (remote) => remote.nickname ?? remote.sshParsed?.destination ?? remote.id;
 
 /** Writes `remotes` as the saved ones; says whether passwords went with the old ones. */
@@ -97,7 +99,17 @@ export function createSshRemotes({ ownsHost, readSettings, updateSettings, edge,
     if (!await ownsHost(params?.session)) throw fail('ssh_owner_only', 'Only the owner of this computer can use its SSH remotes');
     return run(params);
   };
-  const shown = (remote) => (openAddresses(remote).length ? { ...remote, warnings: ['open_to_network'] } : remote);
+  /** Why the edge will not connect with this command, saved by an older app; undefined when it will. */
+  const refusalOf = async ({ sshCommand }) => {
+    try { await edge('ssh.check', { command: sshCommand }); } catch (error) {
+      if (!COMMAND_REFUSALS.includes(error?.code)) throw error;
+      return { code: error.code, message: error.message };
+    }
+    return undefined;
+  };
+  const shown = (remotes) => Promise.all(remotes.map(async (remote) => given({
+    ...remote, warnings: openAddresses(remote).length ? ['open_to_network'] : undefined, refused: await refusalOf(remote),
+  })));
 
   const readList = async (remotes, settings) => {
     if (!Array.isArray(remotes) || remotes.length > MAX_REMOTES) throw invalid('The list of SSH remotes cannot be read');
@@ -111,7 +123,7 @@ export function createSshRemotes({ ownsHost, readSettings, updateSettings, edge,
       if (openAddresses(remote).some((address) => !known.includes(address))) {
         throw fail('ssh_bind_address', `${nameOf(remote)}: a new tunnel listens on 127.0.0.1 only`);
       }
-      // An old command stays as it is, also one the edge will refuse: connecting says why.
+      // An old command stays as it is, also one the edge will refuse: the list says why.
       if (old?.sshCommand === remote.sshCommand) next.push(given({ ...remote, sshParsed: old.sshParsed }));
       else next.push({ ...remote, sshParsed: await edge('ssh.check', { command: remote.sshCommand }) });
     }
@@ -127,7 +139,7 @@ export function createSshRemotes({ ownsHost, readSettings, updateSettings, edge,
   return {
     'sshRemotes.list': owned(async () => {
       const [settings, statuses] = [await readSettings(), await edge('ssh.status', null)];
-      return { remotes: readRemotes(settings).map(shown), statuses, passwordsSaved: passwordsSaved(settings) };
+      return { remotes: await shown(readRemotes(settings)), statuses, passwordsSaved: passwordsSaved(settings) };
     }),
 
     'sshRemotes.save': owned(async ({ remotes }) => {
@@ -135,11 +147,11 @@ export function createSshRemotes({ ownsHost, readSettings, updateSettings, edge,
         const before = readRemotes(settings);
         const next = await readList(remotes, settings);
         writeHosts(settings, before, next);
-        return { remotes: next.map(shown), passwordsRemoved: writeRemotes(settings, next),
+        return { remotes: next, passwordsRemoved: writeRemotes(settings, next),
           gone: before.filter(({ id }) => !next.some((remote) => remote.id === id)) };
       });
       for (const { id } of gone) await edge('ssh.close', { id });
-      return saved;
+      return { ...saved, remotes: await shown(saved.remotes) };
     }),
 
     'sshRemotes.import': owned(() => edge('ssh.hosts', null)),

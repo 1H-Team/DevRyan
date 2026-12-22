@@ -69,14 +69,30 @@ describe('the saved SSH remotes', () => {
       if (command.includes('ProxyCommand')) throw Object.assign(new Error('not allowed'), { code: 'ssh_option_refused' });
       return { destination: 'two.example', args: ['-p', '22'] };
     } } });
-    // The old remote stays as it is: connecting to it says what is wrong.
+    // The old remote stays as it is, and is not checked before it is saved.
     await call('save', { remotes: [clean(old), clean(saved('two', { sshCommand: 'ssh -p 22 two.example' }))] });
-    expect(state.calls).toEqual([{ method: 'ssh.check', params: { command: 'ssh -p 22 two.example' } }]);
+    expect(state.calls[0]).toEqual({ method: 'ssh.check', params: { command: 'ssh -p 22 two.example' } });
     expect(state.settings.desktopSshInstances[1].sshParsed).toEqual({ destination: 'two.example', args: ['-p', '22'] });
     const before = structuredClone(state.settings);
     await expect(call('save', { remotes: [clean(old), clean(saved('two', { sshCommand: 'ssh -o ProxyCommand=x two' }))] }))
       .rejects.toMatchObject({ code: 'ssh_option_refused' });
     expect(state.settings).toEqual(before);
+  });
+
+  it('stay in the list with the reason when the edge refuses their old command', async () => {
+    const refused = { code: 'ssh_option_refused', message: 'the SSH option -A is not allowed in a saved remote' };
+    const { state, call } = setup({ desktopSshInstances: [saved('one', { sshCommand: 'ssh -A one.example' }), saved('two')] }, { edge: { 'ssh.check': ({ command }) => {
+      if (command.includes('-A')) throw Object.assign(new Error(refused.message), { code: refused.code });
+      return { destination: 'two.example', args: [] };
+    } } });
+    const { remotes } = await call('list');
+    expect(remotes.map(({ id, sshCommand, refused: why }) => [id, sshCommand, why])).toEqual([['one', 'ssh -A one.example', refused], ['two', 'ssh two.example', undefined]]);
+    // Sent back with it, the remote is kept and the reason is not saved.
+    const again = await call('save', { remotes: [{ ...remotes[0], nickname: 'Renamed' }, remotes[1]] });
+    expect(again.remotes[0]).toMatchObject({ nickname: 'Renamed', refused });
+    expect(state.settings.desktopSshInstances.map(({ refused: why }) => why)).toEqual([undefined, undefined]);
+    const broken = setup({ desktopSshInstances: [saved()] }, { edge: { 'ssh.check': () => { throw Object.assign(new Error('gone'), { code: 'shell_peer_gone' }); } } });
+    await expect(broken.call('list')).rejects.toMatchObject({ code: 'shell_peer_gone' });
   });
 
   it('keep a tunnel that is open to the network, with a warning, and take no new one', async () => {

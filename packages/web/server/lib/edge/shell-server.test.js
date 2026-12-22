@@ -206,12 +206,13 @@ describe('a server whose app does not host it', () => {
 
   it('answers for the SSH remotes with what the application gives it and what the edge answers', async () => {
     const remote = { id: 'one', sshCommand: 'ssh box' };
+    const refused = { code: 'ssh_option_refused', message: 'not allowed' };
     const sshRemotes = { ownsHost: async (session) => session === 'cookie', version: '1.2.3', readSettings: async () => ({ desktopSshInstances: [remote] }) };
-    const { app, seen } = await startFake({ 'ssh.status': ok([{ id: 'one', phase: 'ready' }]) }, { sshRemotes });
+    const { app, seen } = await startFake({ 'ssh.status': ok([{ id: 'one', phase: 'ready' }]), 'ssh.check': () => ({ error: refused }) }, { sshRemotes });
     expect((await call(app, 1, 'sshRemotes.list', { session: 'other' })).error.code).toBe('ssh_owner_only');
     expect(seen).toEqual([]);
     expect(await call(app, 2, 'sshRemotes.list', { session: 'cookie' }))
-      .toMatchObject({ id: 2, result: { remotes: [{ id: 'one' }], statuses: [{ id: 'one', phase: 'ready' }] } });
+      .toMatchObject({ id: 2, result: { remotes: [{ id: 'one', refused }], statuses: [{ id: 'one', phase: 'ready' }] } });
     // The edge's rows are the server's to call, not the app's.
     expect((await call(app, 3, 'ssh.open', {})).error.code).toBe('shell_unknown_method');
   });
