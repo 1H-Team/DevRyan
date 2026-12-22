@@ -18,10 +18,6 @@ const fail = code => Object.assign(new Error(code), { code, status: 503 });
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 // Any finite code is kept: collapsing it hid which check refused.
 const finiteCode = error => /^[a-z][a-z0-9_]{1,100}$/.test(error?.code ?? '') ? error.code : 'bundle_startup_upgrade_failed';
-const exists = async file => {
-  try { await fs.lstat(file); return true; }
-  catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false; throw error; }
-};
 const release = value => /^(\d+)\.(\d+)\.(\d+)(?:-|$)/.exec(value ?? '')?.slice(1).map(Number) ?? null;
 const newer = (left, right) => {
   const a = release(left), b = release(right);
