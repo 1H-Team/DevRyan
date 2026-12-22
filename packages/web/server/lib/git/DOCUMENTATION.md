@@ -282,7 +282,8 @@ parameter names they use, and fails when a value reaches Git as an option.
 path a request names belongs to the project. The path must lie inside the
 project's folder by real path, also when the project is a folder of a larger
 repository, and may not enter `.git`; anything else is HTTP 400 with
-`GIT_INVALID_ARGUMENT`, for the owner too. A deleted file works, also when its
+`GIT_INVALID_ARGUMENT`, for the owner too. The project's folder itself may not be
+or lie below a folder called `.git`, anywhere up its real path. A deleted file works, also when its
 folders are gone. The last part may be a symbolic link: Git handles the link
 itself, and `getFileDiff` shows the path it names, as Git stores it.
 

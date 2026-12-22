@@ -1,5 +1,5 @@
 // The rule for a path that a request names: it lies inside the project's
-// folder, by real path. Every function of the Git service that takes such a
+// folder, by real path, and that folder is not a repository's own data. Every function of the Git service that takes such a
 // path resolves it here and uses only what comes back.
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -38,12 +38,14 @@ export const resolveProjectPath = async (directory, filePath) => {
   const absolute = path.resolve(project, filePath);
   const relative = path.relative(project, absolute);
   let inside = isInside(relative) && !isGitData(relative);
-  if (inside && relative) {
+  if (inside) {
     try {
-      const real = path.relative(await fsp.realpath(project), await realFolder(path.dirname(absolute)));
-      inside = isInside(real) && !isGitData(real);
+      const home = await fsp.realpath(project);
+      const real = relative ? path.relative(home, await realFolder(path.dirname(absolute))) : '';
+      inside = isInside(real) && !isGitData(real) && !isGitData(home);
     } catch {
-      inside = false;
+      // A project folder that is gone is reported by the Git command itself.
+      inside = !relative;
     }
   }
   if (!inside) throw invalidArgument('The path is outside the project');

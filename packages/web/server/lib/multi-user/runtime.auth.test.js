@@ -839,6 +839,7 @@ describe('Git routes behind the access gate', () => {
     await fs.writeFile(path.join(root, 'outside.txt'), 'elsewhere\n');
     await fs.symlink(root, path.join(repositoryPath, 'link'));
     await fs.symlink('.env', path.join(repositoryPath, 'settings'));
+    await fs.symlink('.git', path.join(repositoryPath, 'data-link'));
     await fs.writeFile(path.join(repositoryPath, '.env'), 'elsewhere\n');
 
     const projectId = '63333333-3333-4333-8333-333333333333';
@@ -870,7 +871,7 @@ describe('Git routes behind the access gate', () => {
   };
 
   it.each(['developer', 'senior_developer'])('keeps the paths of a %s inside the project', async (role) => {
-    const { root, send } = await createGitHarness(role);
+    const { root, repositoryPath, send } = await createGitHarness(role);
     expect((await send('get', 'file-diff', { path: 'README.md' })).body).toMatchObject({ modified: 'test\n' });
     for (const file of [
       path.join('..', path.basename(root), 'outside.txt'), path.join(root, 'outside.txt'), 'link/outside.txt', '.git/config',
@@ -881,6 +882,15 @@ describe('Git routes behind the access gate', () => {
         expect(response.text).not.toMatch(/elsewhere|\[remote/);
       }
       expect((await send('post', 'revert', { path: file })).status).toBe(400);
+    }
+    for (const folder of ['.git', '.GIT', '.git/refs', 'data-link']) {
+      const directory = path.join(repositoryPath, folder);
+      for (const file of ['config', '../config', 'heads/main']) {
+        const response = await send('get', 'file-diff', { directory, path: file });
+        // The gate may refuse the folder before the route does.
+        expect([400, 403], `${folder} ${file}`).toContain(response.status);
+        expect(response.text).not.toContain('[remote');
+      }
     }
     for (const file of ['.env/.', 'settings']) {
       expect((await send('get', 'file-diff', { path: file })).text, file).not.toContain('elsewhere');

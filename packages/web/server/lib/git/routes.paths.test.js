@@ -107,6 +107,32 @@ describe('Git paths from requests', () => {
     expect(await outsideState()).toEqual(before);
   }, 60_000);
 
+  it('refuses a project folder that is the data of a repository', async () => {
+    await symlink(path.join(repository, '.git'), inRoot('git-data'));
+    const upper = existsSync(path.join(repository, '.GIT')) ? [path.join(repository, '.GIT')] : [];
+    for (const directory of [path.join(repository, '.git'), ...upper, path.join(repository, '.git/refs'), inRoot('git-data')]) {
+      for (const [method, url, values] of ROUTES) {
+        for (const file of ['config', '../config', 'heads/main', '.']) {
+          const response = await send(method, url, values(file), directory);
+          expect(response.status, `${url} ${directory} ${file}`).toBe(400);
+          expect(JSON.stringify(response.body)).not.toContain('elsewhere');
+        }
+      }
+    }
+    expect(git('config', 'test.value').trim()).toBe('elsewhere');
+  }, 60_000);
+
+  it('works in a linked worktree', async () => {
+    const worktree = inRoot('linked');
+    git('worktree', 'add', '-q', '-b', 'linked', worktree);
+    await writeFile(path.join(worktree, 'app/file.txt'), 'two\n');
+    for (const [directory, file] of [[worktree, 'app/file.txt'], [path.join(worktree, 'app'), 'file.txt']]) {
+      expect((await send('get', 'file-diff', { path: file }, directory).expect(200)).body).toMatchObject({ original: 'one\n', modified: 'two\n' });
+      await send('post', 'stage', { path: file }, directory).expect(200);
+    }
+    expect((await send('get', 'file-diff', { path: '.git' }, worktree)).status).toBe(400);
+  });
+
   it('refuses a selected file that leads out of the project for a commit message', async () => {
     await symlink(inRoot('folder'), path.join(repository, 'folder-link'));
     const response = await send('post', 'commit-message/draft', { selectedFiles: ['folder-link/inner.txt'] }, repository);
