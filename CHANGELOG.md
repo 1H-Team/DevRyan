@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 - Security: keep passwords, tokens and keys out of the process environment of a server started in the background with `devryan serve`, and of the programs that server starts for itself. This does not protect against someone who can run commands under the server's account. Secrets under ordinary names, `--foreground` and service managers are not covered.
 - Security: refuse Git option-like values from requests.
 - Security: refuse requests that another website, or another local web page, makes a browser send to DevRyan. Links that open DevRyan keep working.
+- Security: limit how much memory a ZIP archive, a DOCX file or a project's agent settings file can take up. A very large DOCX is refused with a note to split it, and a project's `devryan-agents` file may be up to 128 KiB.
 - Stop a pull by someone with limited access before it changes any file when a required Git filter, such as Git LFS, cannot read the incoming files.
 
 ## [2.0.15] - 2026-12-22
