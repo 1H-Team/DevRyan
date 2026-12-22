@@ -7,8 +7,13 @@ export const nativeShellCompletionFingerprint=({sessionID,messageID,token,text})
  * word for word before it lets the notice through, so it has to follow the core that runs:
  * `ShellResult.notification` (core-texts.test.js checks it), and `<shell …>` up to 2.2.x,
  * which a retained controller of that time still writes. */
-export const nativeShellNotice=({id,state,command,body,opencodeVersion})=>/^2\.[0-2]\./.test(opencodeVersion??'')
+const oldTag=version=>/^2\.[0-2]\./.test(version??'');
+export const nativeShellNotice=({id,state,command,body,opencodeVersion})=>oldTag(opencodeVersion)
  ?`<shell id="${id}" state="${state}" command="${command}">\n${body}\n</shell>`
  :`<background-result kind="shell" id="${id}" state="${state}" command="${command}">\n${body}\n</background-result>`;
 export const nativeShellJobNotice=(job,opencodeVersion)=>nativeShellNotice({id:job.id,state:job.status,command:job.title,opencodeVersion,
  body:job.status==='completed'?job.output??'Command completed':job.status==='error'?job.error??'Command failed':'Cancelled'});
+/** What a controller may have written for a job. The 2.6.1 controllers of DevRyan 2.0.14 and 2.0.15 use
+ * two texts: core writes the new one, their own recovery of a held notice still the old one. */
+export const nativeShellJobNotices=(job,opencodeVersion)=>opencodeVersion==='2.6.1'
+ ?[nativeShellJobNotice(job,opencodeVersion),nativeShellJobNotice(job,'2.2.6')]:[nativeShellJobNotice(job,opencodeVersion)];

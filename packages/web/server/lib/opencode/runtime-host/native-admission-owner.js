@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import {recoveredInputHash} from './native-recovered-input-hash.js';
 import { planWriteDenied } from './native-plan-denial-owner.js';
-import {nativeShellCompletionFingerprint,nativeShellJobNotice,nativeShellNotice} from './native-shell-completion.js';
+import {nativeShellCompletionFingerprint,nativeShellJobNotice,nativeShellJobNotices,nativeShellNotice} from './native-shell-completion.js';
 import {buildV2PromptContent} from '../v2/admission.js';
 import {nativeManagedJobInput,NATIVE_MANAGED_JOB_COMPLETION} from './native-managed-job-input.js';
 
@@ -1056,7 +1056,7 @@ export function createNativeAdmissionOwner(options) {
       || !['published', 'cancelled'].includes(lease.state) || receipt?.terminated !== true || receipt.confined !== true
       || input.description !== native.title) throw fail('native_completion_receipt_invalid', 403);
     const text = nativeShellJobNotice(native, options.opencodeVersion);
-    if (input.text !== text) throw fail('native_completion_payload_changed', 403);
+    if (!nativeShellJobNotices(native, options.opencodeVersion).includes(input.text)) throw fail('native_completion_payload_changed', 403);
     const outcome = receipt.cancelled ? 'cancelled' : lease.state !== 'published' || receipt.exitCode !== 0 ? 'error' : native.status;
     const conflicts = lease.state === 'published' && lease.result?.outcome === 'partial'
       ? (lease.result.conflicts ?? []).map(item => item.path).filter(path => typeof path === 'string') : [];
@@ -1074,7 +1074,7 @@ export function createNativeAdmissionOwner(options) {
       exit: receipt.exitCode, ...(partial ? { publication: { outcome: 'partial', conflicts } } : {}), devryan: { v: 1, origin: 'native_shell', planMode: false,
         admission: { v: 1, fingerprint: nativeShellCompletionFingerprint({sessionID:session.id,messageID:input.id,token:lease.token,text:projectedText}) } } };
     remember({ permit, request: copy(request), directory: session.directory,
-      messageID: input.id, metadata, shellCompletion: { jobID: native.id, text: projectedText, originalText: text, description: native.title, lease } });
+      messageID: input.id, metadata, shellCompletion: { jobID: native.id, text: projectedText, originalText: input.text, description: native.title, lease } });
     return permit;
   };
   const continueShell = async (entry) => {
