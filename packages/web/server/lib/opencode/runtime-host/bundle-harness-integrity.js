@@ -13,6 +13,8 @@ const entries = async directory => fs.readdir(directory,{withFileTypes:true}).ca
   if (error.code === 'ENOENT') return []; throw error;
 });
 const keyForTransaction = id => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id) ? `transactions/${changeKey(id)}.json` : null;
+// Every phase the revert coordinator resumes; anything else is not its transaction.
+const REVERT_PHASES = new Set(['prepared','stopped','conversation','files','restoring']);
 const sessionFields = new Set(['sessionID','sessionId','rootSessionId','parentSessionId','childSessionId','sourceSessionId']);
 const messageFields = new Set(['messageID','messageId','userMessageID','assistantMessageID','anchorID','objectiveID','sourceUserMessageID','previousStepID','activeUserID','stepID','failedID','recoveryID','continuationID','sourceMessageId','targetMessageID','boundaryMessageID','notificationID','turnID']);
 /** Field names the inspection collects as session and message references. */
@@ -155,9 +157,11 @@ const settledRecord=(key,record)=>{
 /** Reads/reconciles the existing stores; it never creates an execution ledger.
  * `lost` says what a settled record may name that no longer exists: nothing (absent),
  * `'report'` for a bundle that starts from its own state, or, for a fresh copy, the
- * `lost` set its source returned: a copy may miss only what its source missed. */
+ * `lost` set its source returned: a copy may miss only what its source missed.
+ * `unfinished` accepts an undo or redo, or a file publication, that was cut off: only for the
+ * selected bundle at a start, where its own coordinator finishes it or rolls it back. */
 export async function inspectBundleHarness(webDataDirectory,{projectMap=[],relocate=false,checkpointID='checkpoint',sessionIDs,messageIDs,
-  sourceWebDataDirectory=webDataDirectory,preservedRefs,verifiedContinuations=[],nativeUsers=[],verifiedCancellations=[],archivedSessionIDs=[],lost}={}) {
+  sourceWebDataDirectory=webDataDirectory,preservedRefs,verifiedContinuations=[],nativeUsers=[],verifiedCancellations=[],archivedSessionIDs=[],lost,unfinished=false}={}) {
   const collected = {sessions:new Set(),messages:new Set(),messageScopes:new Map(),messageSources:new Map(),sessionSources:new Map(),at:null}, refs = [];
   // Refuse only in-flight or foreign state. A defect in a terminal record or a
   // stray entry is a finding: identifiers only, reported by the caller. Moving
@@ -179,7 +183,12 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
     const root = path.join(storage,entry.name), gitDirectory = path.join(root,'git');
     const before = (await git(root,['--git-dir',gitDirectory,'for-each-ref','--format=%(refname) %(objectname)'])).toString().trim().split('\n').filter(Boolean);
     const db = await openLedgerReader(root,gitDirectory);
-    if (!db.exists || await db.get('materialization.json')) throw bundleFailure('bundle_materialization_pending');
+    if (!db.exists) throw bundleFailure('bundle_materialization_pending');
+    if (await db.get('materialization.json')) {
+      // The ledger finishes it before it does anything else in this project.
+      if (!unfinished || relocate) throw bundleFailure('bundle_materialization_pending');
+      finding('bundle_materialization_pending',entry.name,'materialization.json');
+    }
     const meta = await db.get('meta.json');
     if (!meta || meta.version !== 1 || changeKey(meta.directory) !== entry.name) throw bundleFailure('bundle_harness_layout_invalid');
     const disposed=await removedReferences(db,meta.directory,sessionIDs,(code,key)=>finding(code,entry.name,key));
@@ -306,8 +315,14 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
       // quarters of a startup scan (4.3 s for three ledgers). Relocation
       // rewrites every record, so it still reads all of them.
       for await (const {key,value:record} of store.records(undefined, relocate ? {} : { include: key => !PER_FILE_RECORD.test(key) })) {
-        if (key.startsWith('transactions/') && record.state === 'prepared') throw bundleFailure('migration_revert_pending');
-        if (key.startsWith('sessions/') && record.pending) throw bundleFailure('migration_revert_pending');
+        const pendingID = key.startsWith('transactions/') && record.state === 'prepared' ? record.id : key.startsWith('sessions/') ? record.pending : undefined;
+        if (pendingID) {
+          // Its sessions stay fenced in the ledger until the coordinator has finished it.
+          const txKey = keyForTransaction(pendingID), tx = unfinished && !relocate && txKey ? txKey === key ? record : await store.get(txKey) : null;
+          if (tx?.id !== pendingID || tx.state !== 'prepared' || !REVERT_PHASES.has(tx.phase) || !Array.isArray(tx.members)
+            || txKey !== key && !tx.members.includes(record.id)) throw bundleFailure('migration_revert_pending');
+          if (txKey === key) finding('migration_revert_pending',entry.name,key);
+        }
         if (key.startsWith('leases/') && (!['published','cancelled'].includes(record.state) || record.cleanupPending)) throw bundleFailure('bundle_execution_unsettled');
         let shellException, promptException;
         if (key.startsWith('prompts/') && record.provisional !== undefined) {

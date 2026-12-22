@@ -204,13 +204,20 @@ break a supported one.
 
 ### What refuses startup and what is isolated
 
-Startup refuses only for in-flight or foreign state: unsettled leases, pending
-materialization or revert, `committed` removals, running tasks, lost session,
+Startup refuses only for in-flight or foreign state: unsettled leases, `committed` removals, running tasks, lost session,
 message or Git references, descriptor, manifest, artifact, credential and
 checkpoint failures, and any relocation to a different directory. A defect in a
 record that is already finished, or in a derived tree, is isolated and
 reported instead:
 
+- an undo, redo or file publication that was cut off (a kill or a crash in the
+  middle) never holds back a start of the selected bundle. Its prepared
+  transaction keeps the sessions it names fenced (`session_reverting`), the
+  ledger finishes `materialization.json` before anything else in that project,
+  and `sessionExecutionHost.recover()` finishes or rolls back the transaction
+  right after the start. Startup reports `migration_revert_pending` or
+  `bundle_materialization_pending` as a finding. An upgrade, a copy and a
+  rollback still refuse both, so the retained runtime starts and settles them first;
 - `inspectBundleHarness` returns `findings` (`{ code, ledger, key }`,
   identifiers only, at most 256) for a `completed` native removal that fails a
   shape check, a terminal lease whose receipt, attestation or view path is not
@@ -1494,7 +1501,7 @@ never started: the supervisor creates its receipt exclusively before it forks,
 the confined command cannot write beside its view, and no owner of the bundle is
 alive to launch a late supervisor. An existing but empty or invalid receipt
 means the command may have run and stays held. It refuses while a live process
-owns the bundle (`assertNoLiveOwner`), refuses pending materialization. It cancels and cleans through the existing
+owns the bundle (`assertNoLiveOwner`). It cancels and cleans through the existing
 `recoverExecutionLeases` and logs the `bundle_lease_recovery` startup phase only
 when it has work. It never throws; anything left unsettled still fails the
 strict gate. Its log line lists every distinct failure and names system errors
@@ -1502,8 +1509,10 @@ strict gate. Its log line lists every distinct failure and names system errors
 The same cold recovery cancels initial `prepared` Revert/Redo fences through
 `settleRevert({ commit: false, cancelUnstarted: true })`, after proving no live
 bundle owner and settling execution leases. These transactions have not saved
-conversation boundaries or changed files. Later phases and pending
-materialization still refuse launch; startup never discards their evidence.
+conversation boundaries or changed files. Later phases and a pending
+materialization stay as they are: startup never discards their evidence, the
+selected bundle starts with those sessions fenced, and its revert coordinator
+finishes them.
 `assertSelectedBundleLeasesSettled` reads lease records before expensive cold
 upgrade work; full bundle verification still owns admission. Its refusal carries
 identifier-only `detail` (ledger prefix, lease token, state, kind), which the

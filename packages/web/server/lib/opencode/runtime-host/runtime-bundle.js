@@ -478,7 +478,8 @@ export function createRuntimeBundleStore(options) {
         });
         await inspectHarness(value.launch.webDataDirectory,{projectMap:value.projectMap,preservedRefs,
           sessionIDs:graph.sessionIDs,messageIDs:graph.nativeMessageIDs,verifiedContinuations,nativeUsers,
-          verifiedCancellations:verifiedNativeUserCancellations(db),archivedSessionIDs:archivedSessions(db),lost});
+          verifiedCancellations:verifiedNativeUserCancellations(db),archivedSessionIDs:archivedSessions(db),lost,
+          unfinished:options.allowRecoveredInputStartup===true&&!cloneSource&&selected?.descriptor.bundleID===bundleID&&!selected.selection.reconciliationRequired});
         if (phase==='resume') assertBundlePendingInput(db,verifiedContinuations,setAside);
       }
     } finally { db.raw.close(); }

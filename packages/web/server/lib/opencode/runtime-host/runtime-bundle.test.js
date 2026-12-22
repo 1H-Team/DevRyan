@@ -1515,6 +1515,38 @@ test('a loss nothing explains is reported in the app, and only a copy that lost 
  await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
  expect(u.binding().selection).toMatchObject({previousBundleID:before.descriptor.bundleID});await expect(boot()).resolves.toMatchObject({integrity:'verified'});
 },60_000);
+// A crash in the middle of an undo: the session stays fenced in the ledger, the app starts, and
+// its revert coordinator finishes the undo or rolls it back. Only the upgrade waits for that.
+test.each(['stopped','conversation','files','restoring','materialization'])('an undo cut off in its %s phase never holds back a start, and the upgrade waits until it is settled',async cut=>{
+ const {u,native,boot}=await lostMessagesFixture(`upgrade-cut-undo-${cut}`),before=u.binding(),launch=before.descriptor.launch;
+ const directory=await fs.realpath(u.f.seed.projectMap[0].targetDirectory),storage=path.join(launch.webDataDirectory,'harness','session-mutations');
+ const phase=cut==='materialization'?'files':cut,steps=['prepared','stopped','conversation',...phase==='restoring'?['restoring']:['files']];
+ let hosts=ledgerHosts(),runtime=hosts.create({directory:storage});
+ const undo=await runtime.prepareRevert({directory,sessionID:'ses_undone',messageID:'msg_one'});
+ for(let at=0;steps[at]!==phase;at++)await runtime.updateTransaction({directory,transactionID:undo.id,expectedPhase:steps[at],phase:steps[at+1],...at===0?{boundaries:[{id:'ses_undone',revert:null}]}:{}});
+ await hosts.close();
+ const marker=value=>native(db=>db.prepare('UPDATE session_v2 SET revert=? WHERE id=?').run(value&&JSON.stringify(value),'ses_undone'));
+ if(phase!=='stopped')marker({messageID:'msg_one',files:[]});
+ const root=path.join(storage,changeKey(directory)),open=()=>openChangeStore(root,path.join(root,'git')),txKey=`transactions/${changeKey(undo.id)}.json`;
+ if(cut==='materialization'){const db=await open();db.set('materialization.json',{id:'cut'});await db.commit();}
+ // The start itself, with its cold recovery, leaves the evidence alone and goes through.
+ for(let start=0;start<2;start++){
+  resetStartupFindings();await u.launch(u.pinned);
+  expect(readStartupBundleUpgradeFailure()).toBe(cut==='materialization'?'bundle_materialization_pending':'migration_revert_pending');recordStartupBundleUpgradeFailure(null);
+  expect(u.binding().selection).toEqual(before.selection);await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+  expect(readStartupFindings().map(row=>row.code)).toContain('migration_revert_pending');
+  expect(await (await open()).get(txKey)).toMatchObject({state:'prepared',phase});
+ }
+ hosts=ledgerHosts();runtime=hosts.create({directory:storage});
+ try{
+  // Nothing else runs in that session until it is settled; the coordinator finds it by itself.
+  await expect(runtime.assertAdmission({directory,sessionID:'ses_undone'})).rejects.toMatchObject({code:'session_reverting'});
+  expect((await runtime.pendingTransactions({directory})).map(row=>row.id)).toEqual([undo.id]);
+  await runtime.settleRevert({directory,transactionID:undo.id,commit:false});await runtime.assertAdmission({directory,sessionID:'ses_undone'});
+ }finally{await hosts.close();}
+ marker(null);resetStartupFindings();await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
+ expect(u.binding().selection).toMatchObject({previousBundleID:before.descriptor.bundleID,transition:'activate'});await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+},90_000);
 const artifactFields=({controllerBinary,writerBinary,artifactManifestPath,artifactManifestSha256,...data})=>data;
 const repairPinnedController=async(release,text)=>{
  const manifestPath=path.join(release,'native-bundle.json'),manifest=JSON.parse(await fs.readFile(manifestPath,'utf8'));

@@ -26,8 +26,9 @@ const needsRecovery = lease => unsettled(lease) || ['published', 'cancelled'].in
  * hash of `[{ directory, records: [{ key, value }], root }]`, without retaining
  * them: a ledger holds several records per project file. A lease this `intent`
  * already recovered is digested as its original. Returns leases and IDs of
- * initial Revert/Redo fences that have not reached conversation mutation. */
-export async function readBundleLeaseInventory(launch, { allRecords = false, intent } = {}) {
+ * initial Revert/Redo fences that have not reached conversation mutation.
+ * `unfinished` reads a ledger whose file publication was cut off; its owner finishes it on first use. */
+export async function readBundleLeaseInventory(launch, { allRecords = false, intent, unfinished = false } = {}) {
   const storage = path.join(launch.webDataDirectory, 'harness', 'session-mutations');
   let names;
   try { names = await fs.readdir(storage, { withFileTypes: true }); }
@@ -42,7 +43,7 @@ export async function readBundleLeaseInventory(launch, { allRecords = false, int
     if (!gitStat.isDirectory() || gitStat.isSymbolicLink() || await fs.realpath(gitDirectory) !== gitDirectory)
       throw Object.assign(Error('bundle_path_invalid'), { code: 'bundle_path_invalid' });
     const db = await openLedgerReader(root, gitDirectory);
-    if (!db.exists || await db.get('materialization.json')) throw Object.assign(Error('bundle_materialization_pending'), { code: 'bundle_materialization_pending' });
+    if (!db.exists || !unfinished && await db.get('materialization.json')) throw Object.assign(Error('bundle_materialization_pending'), { code: 'bundle_materialization_pending' });
     const meta = await db.get('meta.json');
     if (meta?.version !== 1 || !path.isAbsolute(meta.directory ?? '') || changeKey(meta.directory) !== entry.name)
       throw Object.assign(Error('bundle_harness_layout_invalid'), { code: 'bundle_harness_layout_invalid' });
@@ -71,9 +72,9 @@ export async function readBundleLeaseInventory(launch, { allRecords = false, int
   return allRecords ? Object.assign(ledgers, { inventorySha256: inventory.update(']').digest('hex') }) : ledgers;
 }
 
-export async function assertSelectedBundleLeasesSettled({ controlRoot }) {
+export async function assertSelectedBundleLeasesSettled({ controlRoot, unfinished = false }) {
   const binding = readRuntimeBundleBinding({ DEVRYAN_RUNTIME_BUNDLE_ROOT: controlRoot }, { allowHeldInspection: true });
-  for (const ledger of await readBundleLeaseInventory(binding.descriptor.launch)) {
+  for (const ledger of await readBundleLeaseInventory(binding.descriptor.launch, { unfinished })) {
     const held = ledger.records.filter(row => row.key.startsWith('leases/') && unsettled(row.value));
     // Identifiers only: enough to find the lease in the ledger, never its contents.
     if (held.length) throw Object.assign(Error('bundle_execution_unsettled'), { code: 'bundle_execution_unsettled',
@@ -93,7 +94,7 @@ export async function recoverAbandonedControlLeases({ launch, createRuntime = ({
   ledgerOwner: createNativeLedgerOwnerFor(directory, undefined, { getEnv: () => ledgerProcessEnv(configuredAsManaged(launch.webDataDirectory)) }) }),
   assertOwnerAbsent = assertNoLiveOwner, ownerLost = executionHostOwnerLost, verifyArtifacts = verifyNativeRuntimeArtifacts }) {
   const storage = path.join(launch.webDataDirectory, 'harness', 'session-mutations');
-  const inventory = await readBundleLeaseInventory(launch);
+  const inventory = await readBundleLeaseInventory(launch, { unfinished: true });
   const processLedgers = inventory.filter(ledger => ledger.records.some(row => row.value.executionKind === 'process' && needsRecovery(row.value)));
   const ledgers = inventory.map(ledger => ({ ...ledger, abandoned: lease => neverSpawnedControlLease(lease)
     && typeof lease.viewDirectory === 'string' && path.resolve(lease.viewDirectory) === lease.viewDirectory
@@ -118,14 +119,14 @@ export async function recoverAbandonedControlLeases({ launch, createRuntime = ({
           onFailure: cause => failures.push(failureCode(cause)) });
       }
       // The bootstrap lock excludes new owners; unresolved writers keep every fence held.
-      const remaining = await readBundleLeaseInventory(launch);
+      const remaining = await readBundleLeaseInventory(launch, { unfinished: true });
       if (!remaining.some(ledger => ledger.records.some(row => unsettled(row.value)))) {
         for (const { directory, unstartedReverts } of revertLedgers) for (const transactionID of unstartedReverts) {
           await runtime.settleRevert({ directory, transactionID, commit: false, cancelUnstarted: true });
         }
       }
     } finally { try { await runtime.drain?.(); } finally { await runtime.close?.(); } }
-    if (!(await readBundleLeaseInventory(launch)).some(ledger => ledger.records.some(row => needsRecovery(row.value)))) return { status: 'recovered' };
+    if (!(await readBundleLeaseInventory(launch, { unfinished: true })).some(ledger => ledger.records.some(row => needsRecovery(row.value)))) return { status: 'recovered' };
     return { status: 'failed', code: [...new Set(failures)].join(',') || 'bundle_lease_recovery_incomplete' };
   });
 }

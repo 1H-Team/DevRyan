@@ -50,7 +50,7 @@ export async function recoverStoppedBundleManagedTasks({ controlRoot, launch, lo
   const assertPhysicalStop = async () => {
     await assertControllerReceipts(launch);
     await captureRollbackRegistries(launch.global.state);
-    await assertSelectedBundleLeasesSettled({ controlRoot });
+    await assertSelectedBundleLeasesSettled({ controlRoot, unfinished: true });
   };
   await assertPhysicalStop();
   const ledger = createAtomicManagedOrchestrationLedger({ dataDirectory: launch.webDataDirectory, logger });

@@ -18,7 +18,9 @@ export const readStartupFindings = () => [...findings.values()];
 // a cancelled background run (a dev server ended by Stop) never delivers its
 // notice, in the ledger or in an archived session's OpenCode inbox.
 // A new prompt after an undo makes OpenCode delete the undone messages for good.
-const QUIET_FINDINGS = new Set(['bundle_shell_notice_undelivered', 'bundle_inbox_notice_undelivered', 'bundle_undone_message_removed']);
+// An undo or a file publication that was cut off is finished or rolled back right after the start.
+const QUIET_FINDINGS = new Set(['bundle_shell_notice_undelivered', 'bundle_inbox_notice_undelivered', 'bundle_undone_message_removed',
+  'migration_revert_pending', 'bundle_materialization_pending']);
 export const resetStartupFindings = () => findings.clear();
 
 // What a person can do about an upgrade that waits for them. Everybody who opens the app reads this, so no session is named.
