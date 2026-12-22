@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.16] - 2026-12-22
+
+- Security: stop handing the server's environment variables to the commands, Git, Git hooks, worktree setup commands and Cursor agents of people with limited access. If one of them relied on such a variable, including an SSH agent or a commit-signing setup, it has to be set for them now. Proxy settings and certificate paths are still passed on.
+- Security: attach a saved GitHub sign-in only to Git commands that talk to github.com, and withhold it when the repository itself changes how the certificate or address of that connection is checked.
+- Security: keep passwords, tokens and keys out of the process environment of a server started in the background with `devryan serve`, and of the programs that server starts for itself. This does not protect against someone who can run commands under the server's account. Secrets under ordinary names, `--foreground` and service managers are not covered.
+- Stop a pull by someone with limited access before it changes any file when a required Git filter, such as Git LFS, cannot read the incoming files.
+
 ## [2.0.15] - 2026-12-22
 
 - Record file changes, undo and restore in a native Rust process instead of JavaScript. On our large-project benchmark its memory peaks at about 219 MB, down from about 1.5 GB.
