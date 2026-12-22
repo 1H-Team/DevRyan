@@ -46,5 +46,6 @@ export function createNativeRecoveredInputOwner(options:{
   authorize:()=>Promise<void>,action:(recheck:()=>Promise<void>)=>Promise<A>):Promise<A>;
  assertOperation(request:{readonly sessionID?:string;readonly operation:string},entry?:Readonly<Record<string,unknown>>):object|undefined;
  beforePublish(input:NativeRecoveredPublication):Promise<readonly {readonly sessionID:string;readonly inboxID:string}[]>;
+ isUnansweredNotice(input:{readonly sessionID:string;readonly messageID:string}):boolean;
  published(sessionID:string):Promise<void>;
 };

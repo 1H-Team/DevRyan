@@ -809,7 +809,9 @@ fresh recovery read. Malformed archive timestamps still refuse inspection.
 Only what a person can decide on holds a session: a prompt, or a compaction or
 move that still waits (it can be discarded). A background command's notice, and
 a compaction that reached the history, hold nothing, show no card and never
-refuse a start or a prompt, however many there are. A waiting notice goes along
+refuse a start or a prompt, however many there are. A notice that is
+already in the history without an answer starts nothing either, on this version or after an upgrade: it is answered with
+the next prompt. A waiting notice goes along
 with the next prompt: `deliverNoticesAhead` (`native-queued-input.ts`) puts it into the
 conversation in front of that prompt. `recoverShellContinuations` wakes no session whose turn the
 person stopped or that failed, is archived or has undone messages. An undo retires
@@ -1712,6 +1714,11 @@ start. An intent stored before the Stop does not count; it starts nothing in a s
 session, and the next prompt's step settles it with the notice. A notice that is owed its step keeps it; without an
 answer the Compact does not start and nothing moves. After a crash in between, the notice is
 in the history, starts nothing by itself, and the prompt waits as it was accepted.
+A start and the release of a hold (`recoverShellContinuations`, `releaseHold`, both through
+`continueShell`) begin a step only for a notice that still waits in the inbox. For one that is in
+the history without a reply after it (`isUnansweredNotice`) they leave the `shell.complete`
+intent alone; it holds nothing back, and `acknowledgeStartedContinuation` settles it with the
+next step that starts. If a reply follows it, they settle the intent and start nothing.
 Each step names all the shell notices it answers (`consumedShellNotices`), so their
 `shell.complete` intents are settled with it. The controller announces this with
 `noticesAhead` on `session.synthetic`. A retained runtime does not announce it, and the

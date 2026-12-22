@@ -260,6 +260,16 @@ for(const metadata of [{devryan:{origin:'unknown'}},{devryan:{origin:'provider-r
   expect(yield* turns(h)).toEqual(['msg_ended','msg_next']);expect(h.steps).toEqual([['msg_next']]);
   expect(h.told).toEqual(['started','succeeded']);expect(h.authorized).toEqual([]);expect(h.asked).toEqual([]);
 }));
+check('a recovery attempt that fails leaves its notices in the conversation for the next prompt, once',h=>Effect.gen(function*(){
+  const ask=(id:string,origin:string)=>h.inbox.admit({id:SessionMessage.ID.make(id),sessionID,wake:true,item:{type:'user',delivery:'queue',
+    payload:Schema.decodeUnknownSync(SessionInbox.UserPayload)({text:'next',metadata:{devryan:{origin}}})}}).pipe(Effect.provideService(OperationPermitRef,permit));
+  yield* notice(h,'msg_ended');yield* ask('msg_recovery','provider-recovery');
+  h.control.fail=true;
+  yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.told).toEqual(['started','failed']);expect(yield* turns(h)).toEqual(['msg_ended','msg_recovery']);
+  yield* ask('msg_next','unknown');yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(yield* turns(h)).toEqual(['msg_ended','msg_recovery','msg_next']);expect(yield* h.pending).toEqual([]);
+}));
 check('a step names every background notice it answers, once, and no other message',h=>Effect.gen(function*(){
   h.control.stepping=true;let reply=0;
   h.control.duringDrain=Effect.suspend(()=>h.bus.publish(SessionEvent.Step.Started,Schema.decodeUnknownSync(SessionEvent.Step.Started.data)({sessionID,

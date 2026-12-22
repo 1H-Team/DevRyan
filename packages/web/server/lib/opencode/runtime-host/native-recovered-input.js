@@ -371,6 +371,9 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
       return {messageID:input.messageID,payloadHash:input.payloadHash,type:input.type,delivery:input.delivery,location:input.location,
         text:item.payload.text??'',files:(item.payload.files??[]).map(file=>({uri:file.source.type==='uri'?file.source.uri:`data:${file.mime};base64,${file.data}`,...file.name?{name:file.name}:{},mime:file.mime})),agents:(item.payload.agents??[]).map(agent=>({name:agent.name})),skills:(item.payload.skills??[]).map(skill=>({id:skill.id,name:skill.name}))};
     },
+    /** In the history, and no reply after it: nothing may start for it by itself, the next prompt answers it. */
+    isUnansweredNotice:({sessionID,messageID})=>read(db=>db.all(`SELECT 1 FROM session_message AS notice WHERE id=?1 AND session_id=?2 AND type='synthetic'
+      AND NOT EXISTS (SELECT 1 FROM session_message WHERE session_id=?2 AND type='assistant' AND seq>notice.seq)`,[messageID,sessionID]).length===1),
     async action(sessionID,action,scope,context){return withSessionLock(sessionID,async()=>{readiness();const {input,inputs,r}=await captured(sessionID,scope);
       const authorize=await captureAuthorization(input);await authorize();
       if(action==='resume-input'){

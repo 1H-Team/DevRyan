@@ -357,13 +357,29 @@ test.each([[0,false],[1,false],[3,false],[2,true]])('%s unanswered notices (stop
  f.setRecord({...f.record(),state:stopped?'cancelled':'completed',reason:stopped?'stop':null,anchorID:'msg_user',stepID:'msg_reply'});
  const recovered=f.owner();await recovered.install('epoch');
  const owner=createNativeAdmissionOwner({runtime,directory:f.root,ownerID:'fixture',getSession:async()=>({id:f.sessionID,directory:f.root}),authorizeOperation:async()=>{},withSessionLock:async(_id,action)=>action(),
-  readQueuedPrimaryRecord:async()=>f.record(),assertRecoveredInputOperation:(request,entry)=>recovered.assertOperation(request,entry),withRecoveredShellGrant:(input,authorize,action)=>recovered.automatic(input,null,authorize,action),
+  readQueuedPrimaryRecord:async()=>f.record(),assertRecoveredInputOperation:(request,entry)=>recovered.assertOperation(request,entry),withRecoveredShellGrant:(input,authorize,action)=>recovered.automatic(input,null,authorize,action),isUnansweredNotice:input=>recovered.isUnansweredNotice(input),
   getShellJobReceipt:async input=>({lease:await runtime.nativeShellJob(input),receipt:{terminated:true,confined:true,exitCode:0}}),onContinuation:async input=>{wakes.push(input.messageID);return {kind:'registered',messageID:input.messageID};}});
  try{
-  await owner.recoverShellContinuations({directory:f.root});
-  expect(wakes).toEqual(stopped?[]:Array.from({length:count},(_,index)=>'msg_notice'+index));
+  const ids=Array.from({length:count},(_,index)=>'msg_notice'+index),owed=()=>runtime.nativeContinuations({directory:f.root,sessionID:f.sessionID});
+  // They are in the history, so no start asks the model about them, however often it happens; they go with the next prompt.
+  for(let start=0;start<2;start++)await owner.recoverShellContinuations({directory:f.root});
+  expect(wakes).toEqual([]);expect(await owed()).toHaveLength(count);
+  // A hold that is released asks nothing either, and is really released.
+  await owner.handleRpc('native.admission.hold',{sessionID:f.sessionID});await owner.handleRpc('native.admission.releaseHold',{sessionID:f.sessionID});
+  expect(wakes).toEqual([]);expect((await runtime.nativeAdmissionState({directory:f.root,sessionID:f.sessionID})).held).toBe(false);
   expect(recovered.has(f.sessionID)).toBe(false);for(const operation of ['admission.prompt','session.prompt'])expect(recovered.assertOperation({sessionID:f.sessionID,operation})).toBeUndefined();
+  // The next prompt's step names them, once each; that settles every one, and the start after it has nothing left.
+  f.message('msg_next','user',20,{text:'next'});f.message('msg_answer','assistant',21,{time:{created:200},agent:'build',model:{providerID:'devryan-smoke',id:'smoke-write',variant:'default'},content:[]});
+  await owner.acknowledgeStartedContinuation({sessionID:f.sessionID,userMessageID:'msg_next',assistantMessageID:'msg_answer',consumedUserMessageIDs:[...ids,'msg_next']});
+  expect(await owed()).toEqual([]);
+  for(const [index,id] of ids.entries())expect((await runtime.nativeShellJob({directory:f.root,sessionID:f.sessionID,jobID:'sh_'+index})).nativeShellJob).toMatchObject({deliveredID:id,continuedID:id,continuedAssistantID:'msg_answer'});
+  await owner.recoverShellContinuations({directory:f.root});expect(wakes).toEqual([]);
  }finally{owner.dispose();}
+});
+test('only a notice that is in the history without an answer after it counts as unanswered',async()=>{
+ const f=await fixture(),owner=f.owner(),ask=(messageID,sessionID=f.sessionID)=>owner.isUnansweredNotice({sessionID,messageID});waiting(f,'msg_waiting','synthetic',notice,2);
+ f.message('msg_first','synthetic',3,notice);f.message('msg_reply','assistant',4,{content:[]});f.message('msg_second','synthetic',5,notice);f.message('msg_user','user',6,{text:'next'});
+ expect(['msg_waiting','msg_first','msg_second','msg_user','msg_gone'].map(id=>ask(id))).toEqual([false,false,true,false,false]);expect(ask('msg_second','ses_other')).toBe(false);
 });
 test('a retained prompt with a waiting notice can be resumed, and takes the notice along',async()=>{
  const f=await fixture();waiting(f,'msg_waiting','synthetic',notice,2);const owner=f.owner();await owner.install('epoch');

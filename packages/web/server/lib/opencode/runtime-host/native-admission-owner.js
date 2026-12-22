@@ -1117,6 +1117,9 @@ export function createNativeAdmissionOwner(options) {
     const state = await runtime.nativeAdmissionState({ directory: entry.directory, sessionID });
     assertController();
     if (state.held || typeof onContinuation !== 'function') return;
+    // A notice that already is in the history starts nothing, at a start or after a hold: the next prompt answers it, and that
+    // step settles the intent. The intent holds nothing back until then. One that was answered is only settled below.
+    if (options.isUnansweredNotice?.({ sessionID, messageID: entry.messageID })) return;
     const wakeKey = `${sessionID}\0${jobID}`;
     if (pendingShellWakes.get(wakeKey) === state.revision) return;
     if (typeof options.getShellJobReceipt !== 'function') throw fail('native_completion_owner_unavailable', 503);

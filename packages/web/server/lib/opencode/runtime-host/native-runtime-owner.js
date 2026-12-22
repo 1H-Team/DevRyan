@@ -273,7 +273,7 @@ export function createNativeRuntimeOwner(options) {
     verifyRecoveredInputPublication:input=>recoveredInputs.beforePublish(input),
     withRecoveredPrimaryGrant:(input,record,action,originalRecheck)=>recoveredInputs.has(input.sessionID)
       ?recoveredInputs.automatic({...input,expectedItem:bundleContinuationItem(record)},record,()=>primaryRuntime.authorizeRecoveredInputOwner(record),action):action(originalRecheck),
-    withRecoveredShellGrant:(input,authorize,action)=>recoveredInputs.automatic(input,null,authorize,action),
+    withRecoveredShellGrant:(input,authorize,action)=>recoveredInputs.automatic(input,null,authorize,action),isUnansweredNotice:input=>recoveredInputs.isUnansweredNotice(input),
     verifyQueuedPrimaryIdle:input=>active().call({action:'queued-primary-idle-owned',...input}),captureQueuedPrimaryAdmission:sessionID=>primaryRuntime.captureNativePromptAdmission(sessionID),readQueuedPrimaryRecord:sessionID=>primaryRuntime.readRecord(sessionID),
     ownerID: descriptor.bundleID, protectedRoots: [path.dirname(descriptor.preparedManifestPath)],
     reviewedConfiguration: structuredClone(bundle.configuration),

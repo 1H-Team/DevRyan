@@ -107,6 +107,8 @@ export interface NativeAdmissionOwnerOptions {
   readonly bindShellJob?: (input: ShellJobRegistration) => Promise<MutationLease>;
   readonly getShellJobReceipt?: (input: { readonly directory: string; readonly sessionID: string; readonly jobID: string }) => Promise<{
     readonly lease: MutationLease; readonly receipt: { readonly terminated: boolean; readonly confined: boolean; readonly exitCode: number; readonly cancelled: boolean } }>;
+  /** The notice is in the history and no reply follows it: it goes with the next prompt, and nothing starts for it. */
+  readonly isUnansweredNotice?: (input: { readonly sessionID: string; readonly messageID: string }) => boolean;
   readonly onContinuation?: (input: { readonly sessionID: string; readonly operation: string; readonly directory?: string;
     readonly jobID?: string; readonly messageID?: string; readonly userMessageID?: string; readonly assistantMessageID?: string;
     readonly callID?: string; readonly permit?: OperationPermit }) => Promise<void | NativeShellReconciliation | NativeDeferredWakeReceipt>;
