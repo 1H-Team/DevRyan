@@ -170,6 +170,9 @@ if (failure === 'environments') {
   await git(repository, [...own, 'commit', '-q', '--allow-empty', '-m', 'base']);
   await state.changes.summarize({ directory: repository, rootSessionID: 'ses_1', sessions: [] });
   await readGitObject(repository, own, 'HEAD^{tree}');
+  const { createExecutionHostOwner } = await import('@devryan/harness-runtime/lib/execution-host-owner.js');
+  const { executionArtifacts } = await import(new URL('lib/opencode/execution-artifacts.js', server));
+  const keeper = await createExecutionHostOwner({ directory: path.join(root, 'owners'), launcher: executionArtifacts().launcher });
   const tunnel = spawnCloudflared(['-e', 'setInterval(() => {}, 1000)'], {}, process.execPath);
   // What another process of this system user sees; macOS hides it for its own programs.
   const visible = (pid) => (process.platform === 'linux' ? fs.readFileSync(`/proc/${pid}/environ`, 'utf8')
@@ -180,6 +183,7 @@ if (failure === 'environments') {
       secrets: Object.keys(secrets).filter((name) => names.includes(name) || text.includes(secrets[name])) };
   });
   tunnel.kill('SIGKILL');
+  await keeper.close();
   await handle.stop();
   process.stdout.write(`RESULT ${JSON.stringify(shown)}\n`);
   process.exit(0);

@@ -11,7 +11,7 @@ export async function createExecutionHostOwner({ directory, launcher, spawnImpl 
   startupTimeoutMs = 5000, terminationTimeoutMs = 1000 }) {
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const id = randomUUID(), file = path.join(directory, `${id}.lock`), controller = new AbortController();
-  const child = spawnImpl(launcher, ['--owner-lock', file], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawnImpl(launcher, ['--owner-lock', file], { stdio: ['pipe', 'pipe', 'ignore'], env: withoutLaunchSecrets(process.env) });
   let closed = false;
   const reaped = new Promise((resolve) => child.once('close', () => { closed = true; resolve(); }));
   const lost = () => controller.abort(changeError('execution_owner_lost', 503));

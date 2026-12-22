@@ -396,7 +396,7 @@ const groupSignalPreload = (launcher) => `if (process.env.DEVRYAN_WORKER_GROUP_S
       if (groups.has(-target)) names.push(groups.get(-target));
       try {
         const leader = groups.has(-target) ? String(-target) : '0';
-        const outcome = childProcess.spawnSync(launcher, ['--signal-group', String(number), leader, ...names], { stdio: 'ignore', timeout: 5000 });
+        const outcome = childProcess.spawnSync(launcher, ['--signal-group', String(number), leader, ...names], { stdio: 'ignore', timeout: 5000, env: {} });
         if (outcome.status === 0) return true;
       } catch { /* The kernel decides. */ }
     }

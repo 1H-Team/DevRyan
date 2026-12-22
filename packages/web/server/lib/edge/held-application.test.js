@@ -74,11 +74,11 @@ describe('the programs the application starts for itself', () => {
   it.skipIf(process.platform === 'win32')("see none of the server's launch secrets, except the one name cloudflared reads", async () => {
     const programs = await run('environments');
     const label = ({ program, args }) => (program === 'devryan-edge' ? `${program} ${args.split(' ')[0]}`
-      : program === 'git' && args.includes('cat-file') ? 'git cat-file' : program === 'sh' && args.startsWith('-c read -r _') ? 'watchdog' : program === 'node' ? 'cloudflared' : program);
+      : program === 'git' && args.includes('cat-file') ? 'git cat-file' : program === 'sh' && args.startsWith('-c read -r _') ? 'watchdog' : program === 'node' ? 'cloudflared' : args.startsWith('--owner-lock') ? 'owner keeper' : program);
     const labels = programs.map(label);
-    for (const expected of ['devryan-edge serve', 'devryan-edge tune-upstream', 'devryan-ledger', 'git cat-file', 'watchdog', 'cloudflared']) expect(labels).toContain(expected);
+    for (const expected of ['devryan-edge serve', 'devryan-edge tune-upstream', 'devryan-ledger', 'git cat-file', 'watchdog', 'owner keeper', 'cloudflared']) expect(labels).toContain(expected);
     // The look from outside worked for the ones that run for as long as the server does.
-    for (const long of ['devryan-edge serve', 'devryan-ledger', 'cloudflared']) expect(programs.find((program) => label(program) === long)).toMatchObject({ running: true, looked: true });
+    for (const long of ['devryan-edge serve', 'devryan-ledger', 'owner keeper', 'cloudflared']) expect(programs.find((program) => label(program) === long)).toMatchObject({ running: true, looked: true });
     // The owner's login shell, asked for the owner's settings, runs the owner's own startup files.
     const own = programs.filter(({ args }) => args !== '-lic env -0');
     expect(own.filter(({ secrets }) => secrets.length > 0).map((program) => [label(program), program.secrets])).toEqual([['cloudflared', ['TUNNEL_TOKEN']]]);
