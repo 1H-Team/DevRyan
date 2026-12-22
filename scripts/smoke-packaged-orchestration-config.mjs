@@ -80,7 +80,7 @@ export const smokePackagedOrchestrationConfig = async ({ configRoot }) => {
   for (const [packageName, version] of Object.entries({
     '@opencode-ai/plugin': pluginSdkPin,
     'adm-zip': '0.6.1',
-    'mammoth': '1.12.1',
+    'mammoth': '1.12.3',
     'unpdf': '1.8.0',
   })) {
     if (profilePackage.dependencies[packageName] !== version) {
