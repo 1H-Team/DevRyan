@@ -3,7 +3,7 @@ import { Bus } from '@opencode/core/bus';
 import { SessionEvent } from '@opencode/schema/session-event';
 import { SessionMessage } from '@opencode/core/session/message';
 import { StepFailedError } from '@opencode/core/session/error';
-import { MAX_TURN_RUNNER_CONTINUATIONS } from '@devryan/harness-runtime/lib/objective-identity.js';
+import { MAX_RUNNER_CONTINUATION_ROW } from '@devryan/harness-runtime/lib/objective-identity.js';
 import type { LayerNode } from '@opencode/util/effect/layer-node';
 import { Effect, Exit, Layer, Schema, type Scope } from 'effect';
 import { OperationPermitRef, PublishingBus } from './native-admission-contract.js';
@@ -38,17 +38,19 @@ export function primaryStepOverride(rpc: ExecutionRpc,
     // a synthetic message, then another step under it. Only the runner's own span proves that message; its text could come from anywhere.
     const continuations=new Map<string,{readonly kind:'empty-response'|'output-limit';readonly userMessageID:string}>();
     // Core's own limit counts one reason at a time, so replies that are empty and cut in turn never reach it.
-    // The primary's durable record has the count of a turn and each step repeats it here; a subagent has only this one.
+    // The primary's durable record has the count of the row and each step repeats it here; a subagent has only this one.
     const continued=new Map<string,number>();
+    // Sessions whose last step ended: a step after it that continues nothing means that reply got somewhere, which ends the row.
+    const ended=new Set<string>();
     const continuationSpan=nativeSpanAmong(['SessionRunner.continueEmptyResponse','SessionRunner.continueOutputLimit']);
     const limitContinuations=(type:string,data:unknown)=>Effect.gen(function*(){
       if(type!==SessionEvent.Synthetic.type||typeof data!=='object'||data===null||!('sessionID' in data)||typeof data.sessionID!=='string'
-        ||(continued.get(data.sessionID)??0)<MAX_TURN_RUNNER_CONTINUATIONS)return;
+        ||(continued.get(data.sessionID)??0)<MAX_RUNNER_CONTINUATION_ROW)return;
       const span=yield* continuationSpan;if(!span)return;
       // Before the message exists, so nothing more is asked of the model. The turn ends as core ends its own limit.
       return yield* Effect.die(new StepFailedError({error:span==='SessionRunner.continueOutputLimit'
-        ?{type:'output-limit',message:`Response still truncated or empty after ${MAX_TURN_RUNNER_CONTINUATIONS} continuations`}
-        :{type:'empty-response',message:`Response remained empty or truncated after ${MAX_TURN_RUNNER_CONTINUATIONS} continuations`}}));
+        ?{type:'output-limit',message:`Response still truncated or empty after ${MAX_RUNNER_CONTINUATION_ROW} continuations`}
+        :{type:'empty-response',message:`Response remained empty or truncated after ${MAX_RUNNER_CONTINUATION_ROW} continuations`}}));
     });
     const noteContinuation=(event:unknown)=>Effect.gen(function*(){
       const span=yield* continuationSpan;if(!span)return;
@@ -65,13 +67,15 @@ export function primaryStepOverride(rpc: ExecutionRpc,
       // Temporarily restoring interruptibility observes a delivered interruption
       // on this fiber; held permits and aborted provider signals are insufficient.
       const continuation=continuations.get(step.data.sessionID);continuations.delete(step.data.sessionID);
+      const rowEnded=ended.delete(step.data.sessionID)&&!continuation;
+      if(rowEnded)continued.delete(step.data.sessionID);
       const interrupted = Effect.uninterruptible(Effect.exit(Effect.interruptible(Effect.void))).pipe(Effect.map(Exit.hasInterrupts));
       if (yield* interrupted) return interruptedCleanup;
       const permit = yield* OperationPermitRef;
       if (!permit) return yield* refuseHost(new HostRefusal('native_primary_permit_required', 403, 'primary.step', step.data.sessionID));
       const attempt=yield* currentNativeAttemptIdentity;
       return yield* Effect.tryPromise({ try: signal => rpc('native.primary-step', { permit, event: step, attempt,
-        ...(continuation?{continuation}:{}) }, { signal }),
+        ...(continuation?{continuation}:{}),...(rowEnded?{rowEnded}:{}) }, { signal }),
         catch: error => error }).pipe(Effect.catch(error => Effect.gen(function* () {
           // Stop can reach the native fiber while the handoff is awaiting its
           // reply. A normal rejected handoff still fails closed.
@@ -103,7 +107,9 @@ export function primaryStepOverride(rpc: ExecutionRpc,
     });
     const notify=(event:unknown,disposition?:PrimaryStepPublication)=>onPublished?onPublished(event,disposition).pipe(Effect.provideService(PublishingBus,decorated)):Effect.void;
     const forgetTurn=(event:unknown)=>Effect.sync(()=>{continued.delete(Schema.decodeUnknownSync(Schema.toType(SessionEvent.Execution.Started))(event).data.sessionID);});
-    const published=(event:unknown,type:string)=> (type===SessionEvent.Execution.Started.type?forgetTurn(event).pipe(Effect.as(undefined)):type===SessionEvent.Step.Started.type?observe(event):type===SessionEvent.Synthetic.type?noteContinuation(event).pipe(Effect.as(undefined)):Effect.succeed(undefined)).pipe(
+    const noteEnded=(event:unknown)=>Effect.sync(()=>{ended.add(Schema.decodeUnknownSync(Schema.toType(SessionEvent.Step.Ended))(event).data.sessionID);});
+    const published=(event:unknown,type:string)=> (type===SessionEvent.Execution.Started.type?forgetTurn(event).pipe(Effect.as(undefined))
+      :type===SessionEvent.Step.Ended.type?noteEnded(event).pipe(Effect.as(undefined)):type===SessionEvent.Step.Started.type?observe(event):type===SessionEvent.Synthetic.type?noteContinuation(event).pipe(Effect.as(undefined)):Effect.succeed(undefined)).pipe(
       Effect.flatMap(disposition=>notify(event,disposition)));
     const prepare=(events:readonly {readonly type:string;readonly data:unknown}[])=>Effect.gen(function*(){
       const queued=prepareQueued?yield* prepareQueued(events):[];

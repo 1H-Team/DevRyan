@@ -697,12 +697,13 @@ synthetic message published inside the runner's own span (`SessionRunner.continu
 session, a newer prompt and a third continuation in a row stay refused.
 
 Core counts each reason by itself, so replies that are empty and cut in turn
-would be continued, and paid for, without end. A turn therefore has at most
-`MAX_TURN_RUNNER_CONTINUATIONS` (4) of both kinds together. The primary's record
-keeps the count (`runnerContinuations`) from the prompt on, across a restart and
-DevRyan's own todo continuations; each step returns it to `primary-step.ts`, which
-ends the turn before core publishes the next message. A session without a record
-(a subagent) is counted per execution in the host. The turn fails with core's own
+would be continued, and paid for, without end. DevRyan therefore allows at most
+`MAX_RUNNER_CONTINUATION_ROW` (4) in a row, both kinds together. A reply that ends
+in any other way (tool calls, a finished text) starts the count again: the next
+step then continues nothing and tells the owner so (`rowEnded`). The primary's
+record keeps the count (`runnerContinuations`) across a restart; each step returns
+it to `primary-step.ts`, which ends the turn before core publishes the next
+message. A session without a record (a subagent) is counted in the host. The turn fails with core's own
 error type for the last reason, `empty-response` or `output-limit`.
 
 ## Queued input on a reverted session

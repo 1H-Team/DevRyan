@@ -15,7 +15,7 @@ export const nativeStepPermitSha256=permit=>{
 /** Completes the native durable event handoff before its tools can execute. */
 export function createNativePrimaryStepOwner({ admissionOwner, openCodeClient, primaryRuntime, instanceID, getInstanceID, allowStopHandoff=false, observeManagedStep }) {
   let handshake;
-  const track=async(step,recheck,expectedUserID,witness,allowStoppedHandoff=false,continuation=undefined)=>{
+  const track=async(step,recheck,expectedUserID,witness,allowStoppedHandoff=false,continuation=undefined,rowEnded=false)=>{
       const session = await openCodeClient.sessions.get(step.sessionID);
       if (!session || session.id !== step.sessionID || typeof session.directory !== 'string') throw fail();
       const directory = session.directory;
@@ -63,7 +63,7 @@ export function createNativePrimaryStepOwner({ admissionOwner, openCodeClient, p
       try {
         await primaryRuntime.plugin({ action: 'step', instanceID, sessionID: session.id,
           userMessageID: assistant.info.parentID, assistantMessageID: assistant.info.id,
-          execution,...witness });
+          execution,...witness,...(rowEnded?{rowEnded:true}:{}) });
       } catch (error) {
         if (!allowStoppedHandoff || error?.code !== 'provider_recovery_fenced') throw error;
         const stopped = await primaryRuntime.readRecord(session.id);
@@ -89,21 +89,22 @@ export function createNativePrimaryStepOwner({ admissionOwner, openCodeClient, p
       }
       await recheck();
       await acknowledge();
-      return { tracked: true, ...(primary.runnerContinuations ? { runnerContinuations: primary.runnerContinuations } : {}) };
+      return { tracked: true, ...(primary.runnerContinuations && !rowEnded ? { runnerContinuations: primary.runnerContinuations } : {}) };
   };
-  const native=async ({ permit, event, attempt, continuation }) => {
+  const native=async ({ permit, event, attempt, continuation, rowEnded }) => {
     const step=event?.data;
     if(event?.type!=='session.step.started'||typeof step?.sessionID!=='string'||typeof step.assistantMessageID!=='string'
       ||typeof step.agent!=='string'||!Number.isSafeInteger(event.durable?.seq)||event.durable.seq<1||event.durable.aggregateID!==step.sessionID)throw fail();
     if(attempt!==undefined&&attempt!==null&&(typeof attempt.traceID!=='string'||!attempt.traceID||typeof attempt.spanID!=='string'||!attempt.spanID))throw fail();
     if(continuation!==undefined&&(!isRunnerContinuationKind(continuation?.kind)||!/^msg_[a-zA-Z0-9]+$/.test(continuation.userMessageID??'')
       ||Object.keys(continuation).length!==2))throw fail();
+    if(rowEnded!==undefined&&(rowEnded!==true||continuation!==undefined))throw fail();
     const witness=attempt?{nativeAttempt:{traceID:attempt.traceID,spanID:attempt.spanID},nativePermitSha256:nativeStepPermitSha256(permit)}:undefined;
     const authorized=await admissionOwner.handleRpc('native.admission.authorize',{
       operation:'primary.step',sessionID:step.sessionID,input:event,existingPermit:permit,
     });
     const recheck=()=>admissionOwner.handleRpc('native.admission.recheck',{permit:authorized,request:{operation:'primary.step',sessionID:step.sessionID}});
-    try{return await track(step,recheck,undefined,witness,allowStopHandoff===true,continuation);}finally{
+    try{return await track(step,recheck,undefined,witness,allowStopHandoff===true,continuation,rowEnded===true);}finally{
       if (authorized.token !== permit?.token) await admissionOwner.handleRpc('native.admission.release', authorized);
     }
   };

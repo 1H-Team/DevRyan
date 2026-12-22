@@ -1157,7 +1157,7 @@ export interface PrimaryRecoveryExecutionRecord {
   recoveryKind?:'native_transport';
   recoveryPrompt?:{messageID:string;model:{providerID:string;modelID:string};agent:string;variant:string;parts:readonly unknown[];tools:Record<string,boolean>;planMode?:true};
   ownedNativeContinuation?: { kind: 'native-shell' | 'native-compaction' | 'native-stream'; sourceUserMessageID: string; userMessageID: string; assistantMessageID: string };
-  /** Core's own continuations of an empty or cut reply since the prompt; absent for none. */
+  /** Core's own continuations of empty or cut replies in a row, up to now; absent for none. */
   runnerContinuations?: number;
   nativeStream?:{consumed:number;pending?:NativeStreamReservation;committed?:NativeStreamReservation};
   nativeStreamReceipts?:NativeStreamContinuationReceipt[];

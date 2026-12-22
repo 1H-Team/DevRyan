@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 ## [2.0.16] - 2026-12-22
 
 - **Install this version from the DMG.** Updating from inside the app can leave a DevRyan that does not open. If that has happened: quit DevRyan, open `~/Library/Application Support/@openchamber/electron/updates` (or `@devryan/electron/updates` if that folder does not exist), move `install-intent.json` to the Trash and open DevRyan again. Your sessions and settings are not affected.
-- Upgrade the bundled native OpenCode host to 2.6.6. When a model answers with nothing, DevRyan now asks it to continue, twice at most, and then says so instead of ending the turn silently. Empty and cut answers together are continued at most four times for one prompt.
+- Upgrade the bundled native OpenCode host to 2.6.6. When a model answers with nothing, DevRyan now asks it to continue, twice at most, and then says so instead of ending the turn silently. Empty and cut answers together are continued at most four times in a row.
 - Continue an answer that was cut at the model's output limit. DevRyan refused the continuation and ended the turn with an error.
 - DevRyan could fail to start after you stopped a session with a prompt still queued, undid a message there and quit. It now starts, keeps the prompt without running it, and lets you discard it.
 - Copy your data again when an earlier start of a new version stopped halfway. DevRyan could switch to the old copy later, and conversations from the time in between were missing.

@@ -1001,7 +1001,7 @@ export function createPrimaryRecoveryController(options) {
               sourceUserMessageID: currentObjectiveUser(next), sourceAssistantMessageID: next.stepID,
               cancellationGeneration: next.cancellationGeneration, kind: input.kind, prompt: structuredClone(nativePrompt) } } : {}),
             ...(collectionWake ? { collectionWake, collectionWakes: [...collectionWakes, collectionWake], reason: null, failureKind: null } : {}),
-            activeUserID: undefined,
+            activeUserID: undefined, runnerContinuations: undefined,
             todoContinuationCount: count + (input.kind === 'collect' ? 0 : 1),
             ...(builder ? { builderTodoGuard: builder.guard } : {}),
             state: 'observing', stepID: null, requestedAt: null, failureObserved: false, failure: null, failedID: null };
@@ -1104,7 +1104,7 @@ export function createPrimaryRecoveryController(options) {
               || previous.turnOwnership?.source !== 'native-sequence' || previous.turnOwnership.userMessageID !== input.userMessageID
               || ['providerID','modelID','agent','variant'].some(key => previous.info[key] !== next[key]))) throw recoveryError('native_fallback_fenced');
         }
-        return { ...next, stepID: input.assistantMessageID,
+        return { ...next, stepID: input.assistantMessageID, ...(input.rowEnded === true ? { runnerContinuations: undefined } : {}),
           ...(choice ? {nativeFallback:{...next.nativeFallback,stepID:input.assistantMessageID,pending:undefined}} : {}),
           ...(next.executionGeneration === 2 && validNativeWitness(input.nativeAttempt,input.nativePermitSha256)
             ? {nativeStepWitness:{attempt:structuredClone(input.nativeAttempt),permitSha256:input.nativePermitSha256}} : {nativeStepWitness:undefined}),

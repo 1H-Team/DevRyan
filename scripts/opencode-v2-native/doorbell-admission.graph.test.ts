@@ -246,7 +246,7 @@ check('a Stop that lands while the start is being refused shows no failure and k
   yield* h.core.poke(sessionID);yield* h.settled;yield* Effect.promise(async()=>stopped);
   expect(stopped).toBeDefined();expect(h.told.filter(name=>name==='failed')).toEqual([]);expect(h.drains).toEqual([]);expect(yield* h.pending).toEqual(['msg_stopped']);
 }));
-check('a session without a primary record, a subagent, has the same limit of four continuations per run',h=>Effect.gen(function*(){
+check('a session without a primary record, a subagent, has the same limit of four continuations in a row',h=>Effect.gen(function*(){
   const again=(span:string)=>h.bus.publish(SessionEvent.Synthetic,{sessionID,text:'again'}).pipe(Effect.withSpan(span),Effect.asVoid,Effect.exit);
   const empty='SessionRunner.continueEmptyResponse',cut='SessionRunner.continueOutputLimit';
   for(const span of [empty,cut,empty,cut])expect((yield* again(span))._tag).toBe('Success');

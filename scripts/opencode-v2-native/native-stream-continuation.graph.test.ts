@@ -19,9 +19,10 @@ const cases:Array<{scenario:string;slim:boolean;compiled:boolean;setter?:string}
 // A reply that stops without text: 2.6.6 repeats the request twice inside the same turn, then fails it.
 // The same for one cut at the output limit, in every version.
 ...['empty-then-text','empty-exhausted','empty-stop','length-then-text','length-exhausted','length-stop',
-// Empty and cut replies in turn: core counts two in a row of each and never stops; DevRyan does, at four.
-'mixed-exhausted'].map(scenario=>({scenario,slim:false,compiled:false}))];
-const continuedRequests:Record<string,number>={'empty-then-text':2,'empty-exhausted':3,'empty-stop':1,'length-then-text':2,'length-exhausted':3,'length-stop':1,'mixed-exhausted':5};
+// Empty and cut replies in turn: core counts two in a row of each and never stops; DevRyan does, at four in a row.
+// A long task whose replies are cut six times, with a tool call after each, goes through.
+'mixed-exhausted','length-working'].map(scenario=>({scenario,slim:false,compiled:false}))];
+const continuedRequests:Record<string,number>={'empty-then-text':2,'empty-exhausted':3,'empty-stop':1,'length-then-text':2,'length-exhausted':3,'length-stop':1,'mixed-exhausted':5,'length-working':13};
 type FixtureConfig={scenario:string;slim:boolean;setter?:string;requests?:number};
 // The generated program reads its scenario from DEVRYAN_STREAM_FIXTURE at runtime, so every
 // scenario shares one bundle (and one compiled executable) instead of building 28 variants.
@@ -97,8 +98,9 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
   }).pipe(Effect.andThen(Effect.promise(()=>/^(empty|length)-stop$/.test(FIXTURE.scenario)&&stopInWait?stopInWait:Promise.resolve())),Effect.andThen(observation.observePublished(event,disposition))),undefined,undefined,undefined,undefined,events=>gates.controls.prepareQueuedPublication(events),event=>gates.controls.assertQueuedPublication(event),sessionID=>gates.controls.interruptStoppedHandoff(sessionID)),`);
   replace("      if(kind==='title'){initialPairReleased=true;releaseInitialPair();}",`      if(kind==='title'){initialPairReleased=true;releaseInitialPair();}
       if(kind==='primary')primaryRequests++;
-      if(kind==='primary'&&FIXTURE.scenario==='denied-tool'&&primaryRequests===1){
-       const item={id:'denied_item',type:'function_call',call_id:'denied_call',name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\\n*** Add File: '+directories[0]+'/must-never-write.txt\\n+Forbidden Plan write\\n*** End Patch'}),status:'completed'};
+      if(kind==='primary'&&(FIXTURE.scenario==='denied-tool'&&primaryRequests===1||FIXTURE.scenario==='length-working'&&primaryRequests%2===0)){
+       const suffix=FIXTURE.scenario==='denied-tool'?'':String(primaryRequests);
+       const item={id:'denied_item'+suffix,type:'function_call',call_id:'denied_call'+suffix,name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\\n*** Add File: '+directories[0]+'/must-never-write'+suffix+'.txt\\n+Forbidden Plan write\\n*** End Patch'}),status:'completed'};
        const result={id:'denied_response',object:'response',created_at:Math.floor(Date.now()/1000),model:'gpt-6.1-sol',status:'completed',output:[item],usage:{input_tokens:10,output_tokens:5,total_tokens:15}};
        const events=[{type:'response.created',response:{...result,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item:{...item,arguments:'',status:'in_progress'}},
         {type:'response.function_call_arguments.delta',output_index:0,item_id:item.id,delta:item.arguments},{type:'response.function_call_arguments.done',output_index:0,item_id:item.id,arguments:item.arguments},
@@ -108,7 +110,7 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
 
       if(kind==='primary'&&FIXTURE.scenario==='plain-retry'&&primaryRequests===1){response.writeHead(503,{'content-type':'application/json'});response.end(JSON.stringify({error:{message:'Fixture unavailable',type:'server_error'}}));return;}`);
   replace("      response.end(events.map(value => `data: ${JSON.stringify(value)}\\n\\n`).join('')); return;",`      if(kind==='primary'&&FIXTURE.scenario==='silence'&&primaryRequests===1){response.write(events.slice(0,3).map(value=>'data: '+JSON.stringify(value)+'\\n\\n').join(''));return;}
-      if(kind==='primary'&&/^(empty|length|mixed)-/.test(FIXTURE.scenario)&&(!FIXTURE.scenario.endsWith('-then-text')||primaryRequests===1)){
+      if(kind==='primary'&&/^(empty|length|mixed)-/.test(FIXTURE.scenario)&&(!FIXTURE.scenario.endsWith('-then-text')||primaryRequests===1)&&(FIXTURE.scenario!=='length-working'||primaryRequests<13)){
        if(FIXTURE.scenario.startsWith('length-')||FIXTURE.scenario.startsWith('mixed-')&&primaryRequests%2===0){response.end([...events.slice(0,-1),{type:'response.incomplete',response:{...result,status:'incomplete',incomplete_details:{reason:'max_output_tokens'}}}].map(value=>'data: '+JSON.stringify(value)+'\\n\\n').join(''));return;}
        response.end([events[0],{type:'response.completed',response:{...result,output:[]}}].map(value=>'data: '+JSON.stringify(value)+'\\n\\n').join(''));return;}
       if(kind==='primary'&&(FIXTURE.scenario.startsWith('late-')||Boolean(FIXTURE.setter)||FIXTURE.scenario==='missing-attempt'||FIXTURE.scenario==='exhausted'||FIXTURE.scenario==='stop-publication'||FIXTURE.scenario.startsWith('stop-retry-wait')||FIXTURE.scenario==='continue'&&primaryRequests===1||FIXTURE.scenario==='denied-tool'&&primaryRequests===2)){
@@ -165,6 +167,7 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
    if(FIXTURE.scenario.endsWith('-then-text')){assert.deepEqual(failed,[]);assert.equal(synthetics.length,1);assert.equal(record.activeUserID,SessionMessage.ID.fromEvent(synthetics[0].id));
     assert.ok(replies.at(-1).parts.some(part=>part.type==='text'&&part.text.trim()),'The answer to the repeated request is in the conversation');}
    if(/^(empty|length)-exhausted$/.test(FIXTURE.scenario)){assert.equal(synthetics.length,2);assert.deepEqual(failed.map(error=>error.type),[FIXTURE.scenario==='empty-exhausted'?'empty-response':'output-limit']);}
+   if(FIXTURE.scenario==='length-working'){assert.deepEqual(failed,[]);assert.equal(synthetics.length,6);assert.equal(record.runnerContinuations,undefined);}
    if(FIXTURE.scenario==='mixed-exhausted'){assert.equal(synthetics.length,4);assert.equal(record.runnerContinuations,4);assert.deepEqual(failed.map(error=>error.type),['empty-response']);}
    if(/^(empty|length)-stop$/.test(FIXTURE.scenario)){assert.equal(await stopInWait,true);assert.deepEqual(failed,[]);assert.equal(record.state,'cancelled');}
   }

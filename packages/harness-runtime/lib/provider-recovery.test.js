@@ -235,16 +235,16 @@ describe('private receipt-backed native primary continuation', () => {
       expect(f.sent).toEqual([]);
     });
 
-    test('continues at most four times in one turn, whichever reason comes next, also after a restart', async () => {
+    test('continues at most four times in a row, whichever reason comes next, also after a restart', async () => {
       const f = await emptied(), other = empty ? 'output-limit' : 'empty-response';
       let controller = f.controller;
-      const next = async (index, expected) => {
+      const next = async (index, expected, count = index) => {
         const [user, assistant] = [`msg_repeat${index}`, `msg_answer${index}`], other_ = index % 2 === 0;
         const input = { ...step(user, assistant), continuation: { kind: other_ ? other : kind, userMessageID: user } };
         // Core has its own text for each reason, so its count of two in a row never fills up.
         f.state.messages.push({ ...repeat(user), parts: [{ type: 'text', synthetic: true, text: other_ ? 'The other text.' : text }] }, answer(user, assistant));
         if (!expected) return expect(controller.adoptOwnedNativeContinuation(input)).rejects.toMatchObject({ code: 'native_continuation_fenced' });
-        expect(await controller.adoptOwnedNativeContinuation(input)).toMatchObject({ activeUserID: user, runnerContinuations: index });
+        expect(await controller.adoptOwnedNativeContinuation(input)).toMatchObject({ activeUserID: user, runnerContinuations: count });
         await controller.plugin({ action: 'step', ...input });
         const reply = f.state.messages.at(-1), cut = (other_ ? other : kind) === 'empty-response'; // The next one follows the other reason.
         settleEmpty(reply); reply.info.finish = cut ? 'length' : 'stop'; reply.parts = [cut ? { type: 'text', text: 'cut off' } : { type: 'reasoning', text: 'thought only' }];
@@ -258,6 +258,11 @@ describe('private receipt-backed native primary continuation', () => {
       expect((await controller.readRecord(identity.sessionID)).runnerContinuations).toBe(3);
       await next(4, true); await next(5, false);
       expect((await controller.readRecord(identity.sessionID)).runnerContinuations).toBe(4);
+      // A step that follows a reply with tool calls ends the row, for good.
+      f.state.messages.splice(-2); const working = answer('msg_repeat4', 'msg_working'); f.state.messages.push(working);
+      await controller.plugin({ action: 'step', ...step('msg_repeat4', 'msg_working'), rowEnded: true });
+      expect((await controller.readRecord(identity.sessionID)).runnerContinuations).toBeUndefined();
+      settleEmpty(working); await next(5, true, 1);
     });
 
     test('a compaction between the empty reply and the repeated step keeps the turn', async () => {
