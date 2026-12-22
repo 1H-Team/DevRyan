@@ -212,6 +212,7 @@ export function registerTtsRoutes(app, { resolveZenModel, sayTTSCapability }) {
           '-r', String(clampedRate),
           '-o', tempFile,
           '--data-format=aac',
+          '--',
           text.trim(),
         ], { env: withoutLaunchSecrets(process.env) });
 

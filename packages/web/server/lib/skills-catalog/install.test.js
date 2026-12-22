@@ -39,4 +39,20 @@ describe('installSkillsFromRepository', () => {
     });
     expect(runGit).not.toHaveBeenCalled();
   });
+
+  it('rejects a selected skill directory that starts with a dash', async () => {
+    const { runGit } = await import('./git.js');
+    const { installSkillsFromRepository } = await import('./install.js');
+
+    const result = await installSkillsFromRepository({
+      source: 'owner/repo',
+      scope: 'user',
+      targetSource: 'opencode',
+      userSkillDir: '/tmp/devryan-user-skills',
+      selections: [{ skillDir: '--stdin' }],
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { kind: 'invalidSource' } });
+    expect(runGit).not.toHaveBeenCalled();
+  });
 });

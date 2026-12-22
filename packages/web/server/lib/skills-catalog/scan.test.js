@@ -68,6 +68,15 @@ describe.skipIf(process.platform === 'win32')('scanSkillsRepository', () => {
     expect(commands.some((line) => /ls-files -- skills$/.test(line))).toBe(true);
   });
 
+  it('refuses a subpath that starts with a dash before it clones', async () => {
+    const gitCommands = createSkillsSource();
+
+    const result = await scanSkillsRepository({ source: 'acme/skills', subpath: '--stdin' });
+
+    expect(result).toMatchObject({ ok: false, error: { kind: 'invalidSource' } });
+    expect(gitCommands().filter((line) => line.startsWith('clone'))).toEqual([]);
+  });
+
   it('scans every skill in the repository when no subpath is given', async () => {
     const gitCommands = createSkillsSource();
 

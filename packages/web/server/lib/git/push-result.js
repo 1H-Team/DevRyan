@@ -62,9 +62,3 @@ export function pushHookFailureDetails(text) {
     .slice(-PUSH_HOOK_DETAILS_LINES)
     .join('\n');
 }
-
-export function pushOptionArgs(options) {
-  if (Array.isArray(options)) return [...options];
-  if (!options || typeof options !== 'object') return [];
-  return Object.entries(options).flatMap(([key, value]) => value == null ? [key] : [`${key}=${value}`]);
-}

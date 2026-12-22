@@ -9,6 +9,7 @@ Managed callers are additionally constrained by the multi-user layer: worktree c
 - `packages/web/server/lib/git/`: Git module directory containing all Git-related functionality.
   - `index.js`: Public API entry point imported by `packages/web/server/index.js`.
   - `routes.js`: Express route registration for `/api/git/*` endpoints.
+  - `arguments.js`: The rule for values that reach a Git command line (see [Values on a Git command line](#values-on-a-git-command-line)).
   - `operation-state.js`: Shared per-worktree Git operation and HEAD state reader, plus remote-operation preconditions.
   - `service.js`: Core Git operations (repository, branch, worktree, commit, merge/rebase, status/diff, log).
   - `@devryan/harness-runtime/lib/git-post-checkout-hook.js`: Shared bounded post-checkout hook execution used by web/Electron.
@@ -252,7 +253,25 @@ mutation lock as Git operations so API-driven edits cannot race a merge.
 4. Use `runGitCommand(cwd, args)` for direct git command execution with better error handling.
 5. Use `runGitCommandOrThrow(cwd, args, fallbackMessage)` for commands that must succeed.
 6. Return consistent error messages; use `parseGitErrorText(error)` to extract meaningful git errors.
-7. Update this file with the new function in the appropriate API section.
+7. Pass every value that comes from outside through `arguments.js` (see below).
+8. Update this file with the new function in the appropriate API section.
+
+### Values on a Git command line
+
+A revision, branch, remote, tag, stash or remote URL from a request, the
+repository's configuration or a stored record goes through
+`assertGitValue(value, label)` before Git starts. It refuses, with HTTP 400 and
+`GIT_INVALID_ARGUMENT`, a value that is not text, holds a control character or
+starts with `-`, also behind `refs/`, `heads/`, `remotes/` or `tags/`. The rule
+applies to every caller. Commands that know `--end-of-options` get it before the
+revision, and a path always stands after `--`.
+
+`pull`, `fetch` and `push` take extra flags in `options.options`. `gitFlags`
+accepts only the listed flags, none with a value. A stored `git worktree add`
+command is checked again before it runs (`assertWorktreeAddArgs`).
+
+`routes.arguments.test.js` reads the registered `/api/git/*` routes and the
+parameter names they use, and fails when a value reaches Git as an option.
 
 ### Git child environment
 

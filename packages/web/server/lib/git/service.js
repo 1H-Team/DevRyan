@@ -1,6 +1,7 @@
 import simpleGit from 'simple-git';
 import { backgroundGitSignal, createGitReadCoordinator } from './read-coordinator.js';
-import { parsePushResult, pushHookFailureDetails, pushHookFailureSummary, pushOptionArgs, pushRejectedMessage, scrubGitOutput } from './push-result.js';
+import { assertGitValue, assertOptionalGitValue, assertWorktreeAddArgs, gitFlags } from './arguments.js';
+import { parsePushResult, pushHookFailureDetails, pushHookFailureSummary, pushRejectedMessage, scrubGitOutput } from './push-result.js';
 import { currentHunkPatch } from './hunk-validation.js';
 import { withGitIndexQueue } from './index-queue.js';
 import { boundedUntracked, fileStatusVersion, parseNumstat } from './status-details.js';
@@ -281,8 +282,8 @@ const assertManagedMutationBranch = async (directory) => {
 };
 
 const validateManagedSourceRef = async (directory, value) => {
-  const candidate = String(value || '').trim();
-  if (!candidate || candidate.startsWith('-') || /[\0-\x20\\]/.test(candidate)) {
+  const candidate = assertGitValue(String(value || '').trim(), 'Git source ref');
+  if (!candidate || /[\s\\]/.test(candidate)) {
     throw new Error('Invalid Git source ref');
   }
   const verified = await runGitCommand(directory, ['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`]);
@@ -304,8 +305,8 @@ const normalizeManagedBranchName = (value) => String(value || '')
   .replace(/^remotes\/[^/]+\//, '');
 
 const normalizeManagedFetchBranch = async (directory, value) => {
-  const branch = normalizeManagedBranchName(value);
-  if (!branch || branch.startsWith('-')) {
+  const branch = assertGitValue(normalizeManagedBranchName(value), 'Branch');
+  if (!branch) {
     throw new Error('Invalid Git branch for fetch');
   }
   const valid = await runGitCommand(directory, ['check-ref-format', `refs/heads/${branch}`]);
@@ -314,6 +315,8 @@ const normalizeManagedFetchBranch = async (directory, value) => {
   }
   return branch;
 };
+
+const managedRemote = (assignment) => assertGitValue(assignment.remoteUrl || 'origin', 'Remote');
 
 const managedAssignmentsShareProject = (left, right) => {
   if (left?.projectId && right?.projectId) return left.projectId === right.projectId;
@@ -900,6 +903,7 @@ const parseRemoteBranchRef = (value) => {
   }
 
   if (trimmed.startsWith('refs/remotes/')) {
+    assertGitValue(trimmed, 'Remote branch');
     const rest = trimmed.substring('refs/remotes/'.length);
     const slashIndex = rest.indexOf('/');
     if (slashIndex <= 0 || slashIndex === rest.length - 1) {
@@ -957,7 +961,7 @@ const normalizeUpstreamTarget = (remote, branch) => {
     return null;
   }
   return {
-    remote: remoteName,
+    remote: assertGitValue(remoteName, 'Upstream remote'),
     branch: branchName,
     full: `${remoteName}/${branchName}`,
   };
@@ -1401,7 +1405,7 @@ export const configureWorktreeBootstrapRuntime = (options = {}) => {
         }
         await runGitCommandOrThrow(
           metadata.primaryWorktree,
-          metadata.worktreeAddArgs,
+          assertWorktreeAddArgs(metadata.worktreeAddArgs),
           'Failed to create git worktree',
         );
       },
@@ -1475,6 +1479,8 @@ const ensureRemoteWithUrl = async (primaryWorktree, remoteName, remoteUrl) => {
   if (!name || !url) {
     return;
   }
+  assertGitValue(name, 'Remote');
+  assertGitValue(url, 'Remote URL');
 
   const getUrl = await runGitCommand(primaryWorktree, ['remote', 'get-url', name]);
   if (getUrl.success) {
@@ -1502,6 +1508,7 @@ const fetchRemoteBranchRef = async (
     return;
   }
 
+  assertGitValue(fetchTarget, 'Remote');
   const refspec = `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`;
   await runGitCommandOrThrow(
     primaryWorktree,
@@ -1519,7 +1526,7 @@ const checkRemoteBranchExists = async (primaryWorktree, remoteName, branchName, 
     return { success: false, found: false };
   }
 
-  const target = url || remote;
+  const target = assertGitValue(url || remote, 'Remote');
   const lsRemote = await runGitCommand(
     primaryWorktree,
     ['ls-remote', '--heads', target, `refs/heads/${branch}`],
@@ -1652,7 +1659,7 @@ export async function getRemoteUrl(directory, remoteName = 'origin') {
   const git = await createGit(directory);
 
   try {
-    const url = await git.remote(['get-url', remoteName]);
+    const url = await git.remote(['get-url', assertGitValue(remoteName, 'Remote')]);
     return url?.trim() || null;
   } catch {
     return null;
@@ -1711,6 +1718,8 @@ export async function setLocalIdentity(directory, profile) {
     // Built before any write, so a refused key path leaves the config unchanged.
     const sshCommand = authType === 'ssh' && profile.sshKey ? buildSshCommand(profile.sshKey) : null;
 
+    assertOptionalGitValue(profile.userName, 'User name');
+    assertOptionalGitValue(profile.userEmail, 'User email');
     await git.addConfig('user.name', profile.userName, false, 'local');
     await git.addConfig('user.email', profile.userEmail, false, 'local');
 
@@ -2022,7 +2031,7 @@ export async function getDiff(directory, { path, paths, staged = false, contextL
     const [singlePath] = selectedPaths;
 
     try {
-      await git.raw(['ls-files', '--error-unmatch', singlePath]);
+      await git.raw(['ls-files', '--error-unmatch', '--', singlePath]);
       return diff;
     } catch {
       const noIndexArgs = ['diff', '--no-color'];
@@ -2054,6 +2063,8 @@ export async function getRangeDiff(directory, { base, head, path, contextLines =
   if (!baseRef || !headRef) {
     throw new Error('base and head are required');
   }
+  assertGitValue(baseRef, 'Base');
+  assertGitValue(headRef, 'Head');
 
   // Prefer remote-tracking base ref so merged commits don't reappear
   // when local base branch is stale (common when user stays on feature branch).
@@ -2072,7 +2083,7 @@ export async function getRangeDiff(directory, { base, head, path, contextLines =
   if (typeof contextLines === 'number' && !Number.isNaN(contextLines)) {
     args.push(`-U${Math.max(0, contextLines)}`);
   }
-  args.push(`${resolvedBase}...${headRef}`);
+  args.push('--end-of-options', `${resolvedBase}...${headRef}`);
   if (path) {
     args.push('--', path);
   }
@@ -2257,7 +2268,7 @@ async function revertFileUnlocked(directory, filePath) {
   }
 
   const isTracked = await git
-    .raw(['ls-files', '--error-unmatch', filePath])
+    .raw(['ls-files', '--error-unmatch', '--', filePath])
     .then(() => true)
     .catch(() => false);
 
@@ -2280,13 +2291,13 @@ async function revertFileUnlocked(directory, filePath) {
   }
 
   try {
-    await withIndexLockRetry(() => git.raw(['restore', '--staged', filePath]));
+    await withIndexLockRetry(() => git.raw(['restore', '--staged', '--', filePath]));
   } catch {
     await withIndexLockRetry(() => git.raw(['reset', 'HEAD', '--', filePath])).catch(() => {});
   }
 
   try {
-    await withIndexLockRetry(() => git.raw(['restore', filePath]));
+    await withIndexLockRetry(() => git.raw(['restore', '--', filePath]));
   } catch {
     try {
       await withIndexLockRetry(() => git.raw(['checkout', '--', filePath]));
@@ -2492,7 +2503,7 @@ async function pullUnlocked(directory, options = {}) {
       throw new Error('Managed workspaces may only pull the checked-out branch');
     }
     try {
-      const remote = assignment.remoteUrl || 'origin';
+      const remote = managedRemote(assignment);
       const network = await createGit(directory, { includeCredentials: true, remote });
       await network.raw(['fetch', remote, `refs/heads/${currentBranch}:refs/remotes/origin/${currentBranch}`]);
       await assertIncomingFilesReadable(directory, `refs/remotes/origin/${currentBranch}`, { rebase: options.rebase === true });
@@ -2520,9 +2531,10 @@ async function pullUnlocked(directory, options = {}) {
       throw error;
     }
   }
-  const pullOptions = options.rebase === true
-    ? { ...(options.options && typeof options.options === 'object' && !Array.isArray(options.options) ? options.options : {}), '--rebase': null }
-    : options.options || {};
+  assertOptionalGitValue(options.remote, 'Remote');
+  assertOptionalGitValue(options.branch, 'Branch');
+  const pullOptions = gitFlags('pull', options.options);
+  if (options.rebase === true) pullOptions.push('--rebase');
 
   try {
     const result = await git.pull(
@@ -2570,7 +2582,7 @@ export async function countStashFiles(directory, refs = []) {
       const ref = uniqueRefs[cursor++];
       if (!ref) continue;
       try {
-        const names = await git.raw(['stash', 'show', '--name-only', ref]);
+        const names = await git.raw(['stash', 'show', '--name-only', assertGitValue(ref, 'Stash')]);
         counts[ref] = String(names || '').split('\n').map((line) => line.trim()).filter(Boolean).length;
       } catch {
         counts[ref] = 0;
@@ -2610,22 +2622,27 @@ async function stashPushUnlocked(directory, options = {}) {
   }
 }
 
+const stashRef = (options) => assertGitValue(
+  typeof options.ref === 'string' && options.ref.trim() ? options.ref.trim() : 'stash@{0}',
+  'Stash',
+);
+
 async function stashApplyUnlocked(directory, options = {}) {
   const git = await createGit(directory);
-  const ref = typeof options.ref === 'string' && options.ref.trim() ? options.ref.trim() : 'stash@{0}';
+  const ref = stashRef(options);
   await withIndexLockRetry(() => git.raw(['stash', 'apply', ref]));
   return { success: true, ref };
 }
 
 export async function stashDrop(directory, options = {}) {
   const git = await createGit(directory);
-  const ref = typeof options.ref === 'string' && options.ref.trim() ? options.ref.trim() : 'stash@{0}';
+  const ref = stashRef(options);
   await withIndexLockRetry(() => git.raw(['stash', 'drop', ref]));
   return { success: true, ref };
 }
 
 async function stashPopUnlocked(directory, options = {}) {
-  const ref = typeof options.ref === 'string' && options.ref.trim() ? options.ref.trim() : 'stash@{0}';
+  const ref = stashRef(options);
   await stashApply(directory, { ref });
   await stashDrop(directory, { ref });
   return { success: true, ref };
@@ -2688,7 +2705,7 @@ export async function push(directory, options = {}) {
     if (options.branch && cleanBranchName(options.branch) !== currentBranch) {
       throw new Error('Managed workspaces may only push the checked-out branch');
     }
-    const remote = assignment.remoteUrl || 'origin';
+    const remote = managedRemote(assignment);
     const network = await createGit(directory, { includeCredentials: true, remote });
     const result = await runPush(network, [
       remote,
@@ -2723,8 +2740,9 @@ export async function push(directory, options = {}) {
     || remotes.find((entry) => entry.name === 'origin')?.name
     || (remotes.length === 1 ? remotes[0].name : '');
   if (!remote) throw gitStateError('GIT_PUSH_REMOTE_REQUIRED', 'Choose a push remote for this repository.');
-  if (remote.startsWith('-') || /[\r\n\0]/.test(remote)) throw new Error('Invalid push remote');
-  const flags = pushOptionArgs(options.options);
+  assertGitValue(remote, 'Remote');
+  assertOptionalGitValue(options.branch, 'Branch');
+  const flags = gitFlags('push', options.options);
   try {
     return await runPush(git, [...flags, remote, ...(options.branch ? [options.branch] : [])], directory);
   } catch (error) {
@@ -2746,7 +2764,7 @@ export async function deleteRemoteBranch(directory, options = {}) {
   const targetBranch = branch.startsWith('refs/heads/')
     ? branch.substring('refs/heads/'.length)
     : branch;
-  const remoteName = remote || 'origin';
+  const remoteName = assertGitValue(remote || 'origin', 'Remote');
 
   try {
     await runPush(git, [remoteName, `:${targetBranch}`], directory);
@@ -2771,7 +2789,7 @@ export async function fetch(directory, options = {}) {
       currentBranch,
       requestedBranch: options.branch,
     });
-    const remote = assignment.remoteUrl || 'origin';
+    const remote = managedRemote(assignment);
     const network = await createGit(directory, { includeCredentials: true, remote });
     await network.raw([
       'fetch',
@@ -2781,11 +2799,15 @@ export async function fetch(directory, options = {}) {
     return { success: true };
   }
 
+  assertOptionalGitValue(options.remote, 'Remote');
+  assertOptionalGitValue(options.branch, 'Branch');
+  const fetchOptions = gitFlags('fetch', options.options);
+
   try {
     await git.fetch(
       options.remote || 'origin',
       options.branch,
-      options.options || {}
+      fetchOptions
     );
 
     return { success: true };
@@ -2831,7 +2853,7 @@ async function commitUnlocked(directory, message, options = {}) {
       });
 
       if (filesNeedingAdd.length > 0) {
-        await withIndexLockRetry(() => git.add(filesNeedingAdd));
+        await withIndexLockRetry(() => git.raw(['add', '--', ...filesNeedingAdd]));
       }
     }
 
@@ -2842,11 +2864,11 @@ async function commitUnlocked(directory, message, options = {}) {
 
     let result;
     try {
-      if (options.amend) {
-        result = await withIndexLockRetry(() => git.commit(message, commitArgs, ['--amend']));
-      } else {
-        result = await withIndexLockRetry(() => git.commit(message, commitArgs));
-      }
+      // simple-git writes the options last, so the files go with them, after `--`.
+      result = await withIndexLockRetry(() => git.commit(message, undefined, [
+        ...(options.amend ? ['--amend'] : []),
+        ...(commitArgs ? ['--', ...commitArgs] : []),
+      ]));
     } catch (error) {
       const gitErrorText = parseGitErrorText(error);
       const isPathspecError = gitErrorText.includes('pathspec') && gitErrorText.includes('did not match any files');
@@ -2950,7 +2972,7 @@ async function filterActiveRemoteBranches(directory, git, parsedRemoteBranches) 
         const network = principal
           ? await createGit(directory, { includeCredentials: true, remote: remote.name })
           : git;
-        const lsRemoteResult = await network.raw(['ls-remote', '--heads', remote.name]);
+        const lsRemoteResult = await network.raw(['ls-remote', '--heads', assertGitValue(remote.name, 'Remote')]);
         const actualRemoteBranches = new Set();
         const lines = lsRemoteResult.trim().split('\n');
         for (const line of lines) {
@@ -2981,6 +3003,8 @@ async function filterActiveRemoteBranches(directory, git, parsedRemoteBranches) 
 
 async function createBranchUnlocked(directory, branchName, options = {}) {
   assertBranchCreationAllowed();
+  assertGitValue(branchName, 'Branch');
+  assertOptionalGitValue(options.startPoint, 'Start point');
   const git = await createGit(directory);
 
   try {
@@ -2993,6 +3017,7 @@ async function createBranchUnlocked(directory, branchName, options = {}) {
 }
 
 async function checkoutBranchUnlocked(directory, branchName) {
+  assertGitValue(branchName, 'Branch');
   const git = await createGit(directory);
 
   try {
@@ -3067,11 +3092,18 @@ export async function getPrimaryWorktreeRoot(directory) {
   return path.dirname(path.resolve(sandbox, commonDir));
 }
 
+const assertWorktreeInput = (input) => {
+  for (const name of ['branchName', 'startRef', 'existingBranch', 'ensureRemoteName', 'ensureRemoteUrl', 'upstreamRemote', 'upstreamBranch']) {
+    assertGitValue(String(input?.[name] || ''), name);
+  }
+};
+
 export async function validateWorktreeCreate(directory, input = {}) {
   const mode = input?.mode === 'existing' ? 'existing' : 'new';
   const errors = [];
 
   try {
+    assertWorktreeInput(input);
     const context = await resolveWorktreeProjectContext(directory);
     const preferredBranchName = cleanBranchName(String(input?.branchName || '').trim());
     const startRef = normalizeStartRef(input?.startRef);
@@ -3245,6 +3277,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
 
 export async function previewWorktreeCreate(directory, input = {}) {
   const mode = input?.mode === 'existing' ? 'existing' : 'new';
+  assertWorktreeInput(input);
   const context = await resolveWorktreeProjectContext(directory);
   await fsp.mkdir(context.worktreeRoot, { recursive: true });
 
@@ -3381,6 +3414,7 @@ const buildWorktreeCreationMetadata = async ({
 export async function createWorktree(directory, input = {}) {
   const mode = input?.mode === 'existing' ? 'existing' : 'new';
   if (mode === 'new') assertBranchCreationAllowed();
+  assertWorktreeInput(input);
   const context = await resolveWorktreeProjectContext(directory);
   const bootstrapRuntime = await requireWorktreeBootstrapRuntime();
   await fsp.mkdir(context.worktreeRoot, { recursive: true });
@@ -3570,7 +3604,7 @@ const removeWorktreeNow = async (directory, input, targetDirectory, bootstrapRun
     if (branchName) {
       await runGitCommandOrThrow(
         context.primaryWorktree,
-        ['branch', '-D', branchName],
+        ['branch', '-D', '--', branchName],
         `Failed to delete local branch ${branchName}`
       );
     }
@@ -3603,10 +3637,11 @@ export async function deleteBranch(directory, branch, options = {}) {
   const git = await createGit(directory);
 
   try {
+    assertGitValue(branch, 'Branch');
     const branchName = branch.startsWith('refs/heads/')
       ? branch.substring('refs/heads/'.length)
       : branch;
-    const args = ['branch', options.force ? '-D' : '-d', branchName];
+    const args = ['branch', options.force ? '-D' : '-d', '--', branchName];
     await git.raw(args);
     return { success: true };
   } catch (error) {
@@ -3650,6 +3685,7 @@ export async function resolveBaseRefForLog(from, checkRef) {
 }
 
 export async function getLog(directory, options = {}) {
+  for (const name of ['from', 'to']) assertOptionalGitValue(options[name], name);
   const git = await createGit(directory);
 
   try {
@@ -3675,7 +3711,10 @@ export async function getLog(directory, options = {}) {
 
       if (headHash) {
         try {
-          upstream = (await git.raw(['rev-parse', '--abbrev-ref', '@{upstream}'])).trim() || null;
+          upstream = assertOptionalGitValue(
+            (await git.raw(['rev-parse', '--abbrev-ref', '@{upstream}'])).trim() || null,
+            'Upstream',
+          );
         } catch {
           upstream = null;
         }
@@ -3684,7 +3723,7 @@ export async function getLog(directory, options = {}) {
           try {
             upstreamHash = (await git.raw(['rev-parse', upstream])).trim() || null;
             mergeBaseHash = (await git.raw(['merge-base', 'HEAD', upstream])).trim() || null;
-            const revList = await git.raw(['rev-list', `--max-count=${maxCount}`, upstream]);
+            const revList = await git.raw(['rev-list', `--max-count=${maxCount}`, '--end-of-options', upstream]);
             remoteHashes = new Set(
               revList
                 .split('\n')
@@ -3733,6 +3772,7 @@ export async function getLog(directory, options = {}) {
       '--date=iso',
       '--pretty=format:%x1e%H%x1f%an%x1f%ae%x1f%ad%x1f%s',
       '--shortstat',
+      '--end-of-options',
       ...revisionArgs
     ];
 
@@ -3796,10 +3836,7 @@ export async function getLog(directory, options = {}) {
         return baseLog.total;
       }
 
-      const countArgs = ['rev-list', '--count', ...revisionArgs];
-      if (countArgs.length === 2) {
-        countArgs.push('HEAD');
-      }
+      const countArgs = ['rev-list', '--count', '--end-of-options', ...(revisionArgs.length ? revisionArgs : ['HEAD'])];
 
       const rawCount = await git.raw(countArgs);
       const parsedCount = parseInt(rawCount.trim(), 10);
@@ -3969,6 +4006,7 @@ export async function canonicalizeWorktreeState(directory) {
 }
 
 export async function getCommitFiles(directory, commitHash) {
+  assertGitValue(commitHash, 'Commit');
   const git = await createGit(directory);
 
   try {
@@ -3977,6 +4015,7 @@ export async function getCommitFiles(directory, commitHash) {
       'show',
       '--numstat',
       '--format=',
+      '--end-of-options',
       commitHash
     ]);
 
@@ -4020,6 +4059,7 @@ export async function getCommitFiles(directory, commitHash) {
       'show',
       '--name-status',
       '--format=',
+      '--end-of-options',
       commitHash
     ]).catch(() => '');
 
@@ -4052,6 +4092,9 @@ export async function getCommitFiles(directory, commitHash) {
 }
 
 export async function renameBranch(directory, oldName, newName) {
+  for (const name of [oldName, newName]) {
+    assertGitValue(name, 'Branch');
+  }
   const git = await createGit(directory);
 
   try {
@@ -4067,8 +4110,9 @@ export async function renameBranch(directory, oldName, newName) {
       .then((value) => String(value || '').trim())
       .catch(() => '');
 
+    assertOptionalGitValue(previousRemote, 'Upstream remote');
     // Use git branch -m command to rename the branch
-    await git.raw(['branch', '-m', oldName, newName]);
+    await git.raw(['branch', '-m', '--', oldName, newName]);
 
     if (previousRemote && previousMerge && normalizedNewName) {
       const previousMergeBranch = cleanBranchName(previousMerge);
@@ -4129,6 +4173,7 @@ export async function removeRemote(directory, options = {}) {
   if (remoteName === 'origin') {
     throw new Error('Cannot remove origin remote');
   }
+  assertGitValue(remoteName, 'Remote');
 
   const git = await createGit(directory);
 
@@ -4149,6 +4194,7 @@ async function rebaseUnlocked(directory, options = {}) {
     if (!onto) {
       throw new Error('onto parameter is required for rebase');
     }
+    assertGitValue(onto, 'Rebase target');
     const assignment = await assertManagedMutationBranch(directory, git);
     if (assignment) onto = await validateManagedSourceRef(directory, onto);
 
@@ -4191,6 +4237,7 @@ async function mergeUnlocked(directory, options = {}) {
     if (!branch) {
       throw new Error('branch parameter is required for merge');
     }
+    assertGitValue(branch, 'Merge source');
     const assignment = await assertManagedMutationBranch(directory, git);
     if (assignment) branch = await validateManagedSourceRef(directory, branch);
 

@@ -228,6 +228,13 @@ export async function installSkillsFromRepository({
     };
   }
 
+  if (requestedDirs.some((skillDir) => skillDir.startsWith('-'))) {
+    return {
+      ok: false,
+      error: { kind: 'invalidSource', message: 'Selected skill directory may not start with "-"' },
+    };
+  }
+
   // Validate names early and compute conflicts without mutating.
   const skillPlans = requestedDirs.map((skillDirPosix) => {
     const skillName = path.posix.basename(skillDirPosix);

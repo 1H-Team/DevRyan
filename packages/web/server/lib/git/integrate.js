@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
+import { assertGitValue } from './arguments.js';
 import { runGitCommand as runGitCommandUnqueued, runGitCommandOrThrow as runGitCommandOrThrowUnqueued } from './service.js';
 import { withGitIndexQueue } from './index-queue.js';
 const runGitCommandOrThrow = (directory, args, message, options) => withGitIndexQueue(directory, () => runGitCommandOrThrowUnqueued(directory, args, message, options));
@@ -81,6 +82,7 @@ const assertBranchName = async (repoRoot, branch, label) => {
   if (!normalized || normalized === 'HEAD') {
     throw Object.assign(new Error(`${label} branch is required`), { statusCode: 400 });
   }
+  assertGitValue(normalized, `${label} branch`);
   const result = await runGitCommand(repoRoot, ['check-ref-format', '--branch', normalized]);
   if (!result.success) {
     throw Object.assign(new Error(`Invalid ${label.toLowerCase()} branch name`), { statusCode: 400 });
@@ -208,7 +210,7 @@ export async function computeIntegratePlan(repoRoot, input) {
     .filter(Boolean));
   const ordered = await runGitCommandOrThrow(
     repoRoot,
-    ['rev-list', '--reverse', `${targetBranch}..${sourceBranch}`],
+    ['rev-list', '--reverse', '--end-of-options', `${targetBranch}..${sourceBranch}`],
     'Failed to list commits for integration',
   );
   return {
@@ -234,7 +236,7 @@ export async function integrateCommits(repoRoot, input) {
     const upstreamRef = String(upstream.stdout || '').trim();
     if (upstream.success && upstreamRef) {
       await runGitCommandOrThrow(tempWorktreePath, ['fetch'], 'Failed to fetch target branch', { includeCredentials: true, remote: '' });
-      await runGitCommandOrThrow(tempWorktreePath, ['merge', '--ff-only', upstreamRef], 'Target branch could not be fast-forwarded');
+      await runGitCommandOrThrow(tempWorktreePath, ['merge', '--ff-only', assertGitValue(upstreamRef, 'Upstream')], 'Target branch could not be fast-forwarded');
     }
     const status = await runGitCommandOrThrow(tempWorktreePath, ['status', '--porcelain'], 'Failed to inspect target branch');
     if (String(status.stdout || '').trim()) throw new Error('Target branch has local changes; abort integration and retry');

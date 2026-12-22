@@ -81,7 +81,7 @@ describe('POST /api/git/pr-description', () => {
     await post(app).expect(200);
 
     expect(getRangeDiff).toHaveBeenCalledWith('/repo', { base: 'main', head: 'feature/pr', contextLines: 2 });
-    expect(runGitCommand).toHaveBeenCalledWith('/repo', ['diff', '--stat=120', '--no-color', 'main...feature/pr']);
+    expect(runGitCommand).toHaveBeenCalledWith('/repo', ['diff', '--stat=120', '--no-color', '--end-of-options', 'main...feature/pr']);
     const { prompt } = generatePullRequestDescription.mock.calls[0][0];
     expect(prompt.startsWith('Return the Generate PR JSON\n\nDiff stat:\nsrc/small.ts | 3 +')).toBe(true);
     expect(prompt).toMatch(/Diff \(truncated to \d+ of \d+ chars\) — binary files skipped: logo\.png:/);

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from '../../test-supertest.js';
@@ -135,5 +136,27 @@ describe('tts routes', () => {
 
     expect(response.status).toBe(400);
     expect(response.body).toEqual({ error: 'Rate must be a number' });
+  });
+
+  it('passes text that starts with a dash to say as text', async () => {
+    const calls = [];
+    vi.doMock('child_process', () => ({
+      execFile: (command, args, _options, done) => {
+        calls.push([command, args]);
+        fs.writeFileSync(args[args.indexOf('-o') + 1], 'audio');
+        done(null, { stdout: '', stderr: '' });
+      },
+    }));
+    try {
+      await request(createApp({ available: true, voices: [{ name: 'Samantha', locale: 'en_US' }] }))
+        .post('/api/tts/say/speak')
+        .send({ text: '-5 degrees', voice: 'Samantha' })
+        .expect(200);
+    } finally {
+      vi.doUnmock('child_process');
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toBe('say');
+    expect(calls[0][1].slice(-2)).toEqual(['--', '-5 degrees']);
   });
 });

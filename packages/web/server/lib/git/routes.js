@@ -4,6 +4,7 @@ import { collectCommitMessageContext, validateCommitMessageSelectedFiles } from 
 import { generatePullRequestDescriptionDirect } from './pr-description.js';
 import { BRANCH_NAME_MAX_OUTPUT_TOKENS, BRANCH_NAME_PROMPT_MAX_LENGTH, BRANCH_NAME_TIMEOUT_MS, buildBranchNamePrompt, normalizeBranchSlug } from './branch-name.js';
 import { createGitZenTextTransport } from './zen-text.js';
+import { assertGitValue } from './arguments.js';
 import { sshCommandKeyPath } from './ssh-command.js';
 import { requireManagedAssignedBranch } from '../multi-user/branch-authorization.js';
 import { getRequestPrincipal } from '../multi-user/request-context.js';
@@ -39,6 +40,9 @@ const sendGitError = (res, error, fallback) => res.status(error?.statusCode || 5
   ...(Array.isArray(error?.conflictFiles) ? { conflictFiles: error.conflictFiles } : {}),
   ...(Array.isArray(error?.rejected) ? { rejected: error.rejected } : {}),
 });
+
+// A refused value is the request's fault; other failures keep 500.
+const gitFailureStatus = (error) => (error?.code === 'GIT_INVALID_ARGUMENT' ? error.statusCode : 500);
 
 const COMMIT_CONTEXT_DEADLINE_MS = 1_500;
 // Commit and PR drafts always use the pinned Zen model; the journal records
@@ -456,7 +460,7 @@ export function registerGitRoutes(app, {
       res.json({ success: true, profile });
     } catch (error) {
       console.error('Failed to set git identity:', error);
-      res.status(500).json({ error: error.message || 'Failed to set git identity' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to set git identity' });
     }
   });
 
@@ -508,7 +512,7 @@ export function registerGitRoutes(app, {
       res.json({ diff });
     } catch (error) {
       console.error('Failed to get git diff:', error);
-      res.status(500).json({ error: error.message || 'Failed to get git diff' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to get git diff' });
     }
   });
 
@@ -540,7 +544,7 @@ export function registerGitRoutes(app, {
       });
     } catch (error) {
       console.error('Failed to get git file diff:', error);
-      res.status(500).json({ error: error.message || 'Failed to get git file diff' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to get git file diff' });
     }
   });
 
@@ -561,7 +565,7 @@ export function registerGitRoutes(app, {
       res.json({ success: true });
     } catch (error) {
       console.error('Failed to revert git file:', error);
-      res.status(500).json({ error: error.message || 'Failed to revert git file' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to revert git file' });
     }
   });
 
@@ -582,7 +586,7 @@ export function registerGitRoutes(app, {
       res.json({ success: true });
     } catch (error) {
       console.error('Failed to stage git file:', error);
-      res.status(500).json({ error: error.message || 'Failed to stage git file' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to stage git file' });
     }
   });
 
@@ -603,7 +607,7 @@ export function registerGitRoutes(app, {
       res.json({ success: true });
     } catch (error) {
       console.error('Failed to unstage git file:', error);
-      res.status(500).json({ error: error.message || 'Failed to unstage git file' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to unstage git file' });
     }
   });
 
@@ -630,7 +634,7 @@ export function registerGitRoutes(app, {
       res.json({ success: true });
     } catch (error) {
       console.error('Failed to apply git hunk:', error);
-      res.status(500).json({ error: error.message || 'Failed to apply git hunk' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to apply git hunk' });
     }
   });
 
@@ -679,7 +683,7 @@ export function registerGitRoutes(app, {
       res.json({ stashes: await listStashes(directory) });
     } catch (error) {
       console.error('Failed to list stashes:', error);
-      res.status(500).json({ error: error.message || 'Failed to list stashes' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to list stashes' });
     }
   });
 
@@ -691,7 +695,7 @@ export function registerGitRoutes(app, {
       res.json({ counts: await countStashFiles(directory, req.body?.refs) });
     } catch (error) {
       console.error('Failed to count stash files:', error);
-      res.status(500).json({ error: error.message || 'Failed to count stash files' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to count stash files' });
     }
   });
 
@@ -715,7 +719,7 @@ export function registerGitRoutes(app, {
       res.json(await stashApply(directory, req.body));
     } catch (error) {
       console.error('Failed to apply stash:', error);
-      res.status(500).json({ error: error.message || 'Failed to apply stash' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to apply stash' });
     }
   });
 
@@ -727,7 +731,7 @@ export function registerGitRoutes(app, {
       res.json(await stashPop(directory, req.body));
     } catch (error) {
       console.error('Failed to pop stash:', error);
-      res.status(500).json({ error: error.message || 'Failed to pop stash' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to pop stash' });
     }
   });
 
@@ -739,7 +743,7 @@ export function registerGitRoutes(app, {
       res.json(await stashDrop(directory, req.body));
     } catch (error) {
       console.error('Failed to drop stash:', error);
-      res.status(500).json({ error: error.message || 'Failed to drop stash' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to drop stash' });
     }
   });
 
@@ -755,7 +759,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to fetch:', error);
-      res.status(500).json({ error: error.message || 'Failed to fetch from remote' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to fetch from remote' });
     }
   });
 
@@ -771,7 +775,7 @@ export function registerGitRoutes(app, {
       res.json(remotes);
     } catch (error) {
       console.error('Failed to get remotes:', error);
-      res.status(500).json({ error: error.message || 'Failed to get remotes' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to get remotes' });
     }
   });
 
@@ -792,7 +796,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to remove remote:', error);
-      res.status(500).json({ error: error.message || 'Failed to remove remote' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to remove remote' });
     }
   });
 
@@ -824,7 +828,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to abort rebase:', error);
-      res.status(500).json({ error: error.message || 'Failed to abort rebase' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to abort rebase' });
     }
   });
 
@@ -856,7 +860,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to abort merge:', error);
-      res.status(500).json({ error: error.message || 'Failed to abort merge' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to abort merge' });
     }
   });
 
@@ -888,7 +892,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to continue merge:', error);
-      res.status(500).json({ error: error.message || 'Failed to continue merge' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to continue merge' });
     }
   });
 
@@ -969,7 +973,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to get conflict details:', error);
-      res.status(500).json({ error: error.message || 'Failed to get conflict details' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to get conflict details' });
     }
   });
 
@@ -1154,7 +1158,7 @@ export function registerGitRoutes(app, {
         ? (async () => libraries.getRangeDiff(directory, { base, head, contextLines: 2 }))().catch(() => '')
         : Promise.resolve('');
       const statPromise = typeof libraries.runGitCommand === 'function'
-        ? (async () => libraries.runGitCommand(directory, ['diff', '--stat=120', '--no-color', `${base}...${head}`]))()
+        ? (async () => libraries.runGitCommand(directory, ['diff', '--stat=120', '--no-color', '--end-of-options', `${base}...${head}`]))()
           .then((result) => (result?.success ? result.stdout : ''))
           .catch(() => '')
         : Promise.resolve('');
@@ -1201,6 +1205,12 @@ export function registerGitRoutes(app, {
       const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
       if (!directory) return res.status(400).json({ error: 'directory parameter is required' });
       if (!base || !head) return res.status(400).json({ error: 'base and head are required' });
+      try {
+        assertGitValue(base, 'Base');
+        assertGitValue(head, 'Head');
+      } catch (error) {
+        return sendGitError(res, error, 'Invalid Git reference');
+      }
       if (!prompt || prompt.length > 100_000) return res.status(400).json({ error: 'Generate PR prompt is required' });
 
       // The client prompt only carries commit subjects and file paths; the
@@ -1347,7 +1357,7 @@ export function registerGitRoutes(app, {
       res.json(branches);
     } catch (error) {
       console.error('Failed to get branches:', error);
-      res.status(500).json({ error: error.message || 'Failed to get branches' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to get branches' });
     }
   });
 
@@ -1392,7 +1402,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to delete branch:', error);
-      res.status(500).json({ error: error.message || 'Failed to delete branch' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to delete branch' });
     }
   });
 
@@ -1417,7 +1427,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to rename branch:', error);
-      res.status(500).json({ error: error.message || 'Failed to rename branch' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to rename branch' });
     }
   });
   app.delete('/api/git/remote-branches', async (req, res) => {
@@ -1437,7 +1447,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to delete remote branch:', error);
-      res.status(500).json({ error: error.message || 'Failed to delete remote branch' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to delete remote branch' });
     }
   });
 
@@ -1458,7 +1468,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to checkout branch:', error);
-      res.status(500).json({ error: error.message || 'Failed to checkout branch' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to checkout branch' });
     }
   });
 
@@ -1514,7 +1524,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to validate worktree creation:', error);
-      res.status(500).json({ error: error.message || 'Failed to validate worktree creation' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to validate worktree creation' });
     }
   });
 
@@ -1567,7 +1577,7 @@ export function registerGitRoutes(app, {
       res.json(preview);
     } catch (error) {
       console.error('Failed to preview worktree:', error);
-      res.status(500).json({ error: error.message || 'Failed to preview worktree' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to preview worktree' });
     }
   });
 
@@ -1689,7 +1699,7 @@ export function registerGitRoutes(app, {
       res.json({ linked });
     } catch (error) {
       console.error('Failed to determine worktree type:', error);
-      res.status(500).json({ error: error.message || 'Failed to determine worktree type' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to determine worktree type' });
     }
   });
 
@@ -1710,7 +1720,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to validate worktree directory:', error);
-      res.status(500).json({ error: error.message || 'Failed to validate worktree directory' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to validate worktree directory' });
     }
   });
 
@@ -1728,7 +1738,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to canonicalize worktree state:', error);
-      res.status(500).json({ error: error.message || 'Failed to canonicalize worktree state' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to canonicalize worktree state' });
     }
   });
 
@@ -1750,7 +1760,7 @@ export function registerGitRoutes(app, {
       res.json(log);
     } catch (error) {
       console.error('Failed to get log:', error);
-      res.status(500).json({ error: error.message || 'Failed to get commit log' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to get commit log' });
     }
   });
 
@@ -1769,7 +1779,7 @@ export function registerGitRoutes(app, {
       res.json(result);
     } catch (error) {
       console.error('Failed to get commit files:', error);
-      res.status(500).json({ error: error.message || 'Failed to get commit files' });
+      res.status(gitFailureStatus(error)).json({ error: error.message || 'Failed to get commit files' });
     }
   });
 
