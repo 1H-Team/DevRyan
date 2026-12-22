@@ -23,6 +23,7 @@ DevRyan's own windows, on [Rune](https://github.com/anomalyco/rune). It starts `
 - The menu (`menu.rs`) holds today's titles and shortcuts. An item is the shell's own or a `Command` (`command.rs`) for the page of the front window; an item is greyed while that page does not take it (`Page::takes`, asked at every poll, so it must be cheap). A slice that brings a feature says so in its page's `takes` and `command`; the menu itself needs no change.
 - The server's settings are the selected runtime bundle's `web-data/settings.json`, and the data root's only while there is no bundle (`settings.rs`).
 - Whatever is opened outside the app goes through `open.rs`: only `http` and `https` addresses, only absolute paths.
+- A quit asks the server first what it would interrupt (`Effect::CheckQuit`, answered within two seconds whatever the server does) and puts today's question over the page if there is something, or if the server could not say. Cancel is what Return and Escape do. A signal, the guardian's stop and the end of the session do not ask (`Action::Stop`).
 
 ## The stream and the engine
 

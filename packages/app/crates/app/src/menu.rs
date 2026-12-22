@@ -12,6 +12,10 @@ use crate::command::Command;
 use crate::open::{self, Link};
 use crate::shell::Shell;
 
+/// The test driver's way to do what Quit in the menu does.
+#[cfg(feature = "driver")]
+const REQUEST_QUIT: &str = "Request Quit";
+
 enum Act {
     Shell(fn(&mut Shell, &mut Tx)),
     Page(Command),
@@ -103,6 +107,9 @@ pub fn items(takes: impl Fn(&Command) -> bool) -> Vec<MenuItem<Shell>> {
             items.push(place(item, menu));
         }
     }
+    // The inspector's own quit asks nobody, and the system's Quit item is not among an app's.
+    #[cfg(feature = "driver")]
+    items.push(MenuItem::new(REQUEST_QUIT, |_: &mut Shell, tx| tx.request_quit()));
     items
 }
 

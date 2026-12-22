@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::thread;
 use std::time::Instant;
 
-use devryan_app_lifecycle::{Action, State};
+use devryan_app_lifecycle::{Action, Quitting, State};
 use devryan_app_ui::screens::{self, Copied, Request};
 use devryan_app_ui::{Theme, controls};
 use rune::{AppHandle, CloseResponse, ColorScheme, Cx, El, SharedWindowSpec, Tx, WindowHandle, WindowPlacement, col};
@@ -67,6 +67,8 @@ pub struct Shell {
     views: BTreeMap<String, View>,
     new_page: NewPage,
     places: Places,
+    /// The user's choice. The system draws its part of each window by it, the views theirs.
+    scheme: ColorScheme,
     /// The number in the key of the last window opened after the first (`main-2`).
     last: u32,
     /// The window that has the keyboard, or had it last.
@@ -85,6 +87,7 @@ impl Shell {
             views: BTreeMap::new(),
             new_page,
             places,
+            scheme: ColorScheme::System,
             last: 1,
             front: MAIN.into(),
             takes: vec![],
@@ -130,6 +133,10 @@ impl Shell {
         while let Some(turn) = self.owner.hear() {
             changed = true;
             self.follow(turn, tx);
+            // A question is asked where it can be seen.
+            if self.owner.asks() {
+                self.reopen();
+            }
         }
         self.places.save(Instant::now(), false);
         // Every page takes its own: `any` would stop at the first.
@@ -145,11 +152,11 @@ impl Shell {
 
     /// The user or the system wants the app to end; true when it may end now.
     pub fn quit(&mut self, at_once: bool, tx: &mut Tx) -> bool {
-        let mut turn = self.owner.act(Action::Quit);
+        let mut turn = self.owner.act(if at_once { Action::Stop } else { Action::Quit });
         if at_once && !turn.quit {
             self.follow(turn, tx);
-            // The second one is what a user does who will not wait.
-            turn = self.owner.act(Action::Quit);
+            // The second one lets go of the backend, which ends by itself.
+            turn = self.owner.act(Action::Stop);
         }
         let quit = turn.quit;
         // The caller ends the app itself.
@@ -254,9 +261,15 @@ impl Shell {
         }
     }
 
-    /// Light, dark or the system's, in every window now and kept in the settings.
-    pub fn appearance(&mut self, scheme: ColorScheme) {
+    /// Light, dark or the system's, in every window.
+    pub fn show_as(&mut self, scheme: ColorScheme) {
+        self.scheme = scheme;
         self.app.set_color_scheme(scheme);
+    }
+
+    /// The user's choice of it, which the settings keep.
+    pub fn appearance(&mut self, scheme: ColorScheme) {
+        self.show_as(scheme);
         if let Some(server) = self.owner.server().cloned() {
             thread::spawn(move || {
                 let kept = server.connection().put("/api/config/settings", &settings::appearance_change(scheme));
@@ -315,8 +328,16 @@ impl Shell {
         page.downcast_mut()
     }
 
+    fn theme(&self, system_dark: bool) -> &'static Theme {
+        Theme::of(match self.scheme {
+            ColorScheme::Light => false,
+            ColorScheme::Dark => true,
+            ColorScheme::System => system_dark,
+        })
+    }
+
     pub fn view(&self, cx: &mut Cx<Self>) -> El {
-        let theme = Theme::of(cx.system_dark());
+        let theme = self.theme(cx.system_dark());
         controls::focus(theme, cx);
         let window = col().w_full().h_full().fill(theme.background.into());
         // A hidden main window the user has closed has no view until it comes back.
@@ -326,11 +347,18 @@ impl Shell {
         if let Some(screen) = screens::view(self.owner.state(), view.copied, theme, cx, Self::ask) {
             return screen;
         }
-        let window = match self.owner.state() {
-            State::Running { restarted: Some(loss), .. } => window.child(screens::restarted(*loss, theme, Self::ask)),
-            _ => window,
+        let State::Running { restarted, quitting, .. } = self.owner.state() else {
+            return window;
         };
-        window.child(view.page.view(theme, cx).grow(1.0))
+        let window = match restarted {
+            Some(loss) => window.child(screens::restarted(*loss, theme, Self::ask)),
+            None => window,
+        };
+        let window = window.child(view.page.view(theme, cx).grow(1.0));
+        match quitting {
+            Some(Quitting::Confirming(risk)) => window.child(screens::confirm_quit(*risk, theme, Self::ask)),
+            _ => window,
+        }
     }
 }
 

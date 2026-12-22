@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use devryan_app_backend::{Connection, Report};
-use devryan_app_lifecycle::{Effect, Fact, Failure, Held, LOSS_LIMIT, Loss, Progress, Run};
+use devryan_app_lifecycle::{Effect, Fact, Failure, Held, LOSS_LIMIT, Loss, Progress, QuitRisk, Run};
 use rune::{Env, Key, KeyEvent, Mods, QuitReason, QuitResponse, Runtime};
 use serde_json::Value;
 
@@ -212,6 +212,10 @@ fn every_trouble_has_its_screen_and_a_way_on() {
         assert!(heard.contains(&("heading".into(), title.into())), "{title}: {heard:?}");
         assert!(heard.iter().any(|(role, _)| role == "alert"), "{title}: {heard:?}");
         assert_eq!(window.buttons(), buttons, "{title}");
+        nodes(&window.runtime.accessibility_json(), &mut |node| {
+            let wide = node["role"] == "label" && node["bounds"][2].as_f64().unwrap() > 461.0;
+            assert!(!wide, "{title}: a text that does not wrap: {}", node["name"]);
+        });
         // Each is reached by Tab, and after the last comes the first again.
         let mut reached = vec![];
         for _ in 0..buttons.len() {
@@ -380,7 +384,7 @@ fn the_last_window_may_be_another_than_the_first() {
     assert_eq!(app.other("main-2", |window| buttons(window)), ["pressed 1, connected"]);
     // What happened meanwhile is the owner's, so the window has it.
     assert_eq!(app.runtime.request_quit(QuitReason::User), QuitResponse::Defer);
-    assert_eq!(app.effects(), [Effect::Stop(Run(1))]);
+    assert_eq!(app.effects(), [Effect::CheckQuit(Run(1))]);
 }
 
 #[test]
@@ -414,15 +418,81 @@ fn a_menu_command_goes_to_the_front_window_and_only_if_its_page_takes_it() {
 }
 
 #[test]
+fn the_chosen_appearance_wins_over_the_systems() {
+    let mut app = Window::open();
+    let mut dark = |scheme| {
+        app.runtime.state.show_as(scheme);
+        [false, true].map(|system| app.runtime.state.theme(system).dark)
+    };
+    assert_eq!(dark(ColorScheme::Light), [false, false]);
+    assert_eq!(dark(ColorScheme::Dark), [true, true]);
+    assert_eq!(dark(ColorScheme::System), [false, true]);
+}
+
+#[test]
 fn quitting_waits_for_the_server_and_a_second_quit_does_not() {
     let mut window = Window::with([Fact::Ready]);
     window.effects();
     assert_eq!(window.runtime.request_quit(QuitReason::User), QuitResponse::Defer);
     window.frame();
+    assert_eq!(window.effects(), [Effect::CheckQuit(Run(1))]);
+    window.tell(Fact::QuitRisk(QuitRisk::default()));
     assert_eq!(window.effects(), [Effect::Stop(Run(1))]);
     assert!(window.hears("Closing DevRyan…"));
     assert_eq!(window.runtime.request_quit(QuitReason::User), QuitResponse::Quit);
     assert_eq!(window.effects(), [Effect::Abandon(Run(1))]);
+}
+
+const BUSY: QuitRisk = QuitRisk {
+    tunnel: true,
+    running: Some(1),
+    pending: Some(2),
+    unverified: true,
+};
+
+/// The app with its window hidden, asked to quit while it has work.
+#[test]
+fn a_quit_that_would_interrupt_work_is_asked_about_where_it_can_be_seen() {
+    let mut app = Window::with([Fact::Ready]);
+    app.press("press");
+    app.runtime.request_close();
+    app.runtime.request_quit(QuitReason::User);
+    app.frame();
+    assert!(app.runtime.state.views[MAIN].hidden, "nothing to ask yet");
+    app.tell(Fact::QuitRisk(BUSY));
+    assert!(!app.runtime.state.views[MAIN].hidden);
+    let words = "DevRyan detected an active tunnel, 1 running scheduled task, 2 pending scheduled tasks, \
+        background activity that could not be verified. Quitting now will stop owned background processes and may interrupt pending work.";
+    assert!(app.hears(words) && app.hears("Quit DevRyan?"), "{:?}", app.heard());
+    assert!(app.heard().iter().any(|(role, _)| role == "alert-dialog"), "{:?}", app.heard());
+    app.effects();
+
+    // Tab stays in the question; Return and Escape keep the app.
+    assert_eq!(focused(&app), "Cancel");
+    app.key(Key::Tab);
+    assert_eq!(focused(&app), "Quit Now");
+    app.key(Key::Tab);
+    assert_eq!(focused(&app), "Cancel");
+    for key in [Key::Enter, Key::Escape] {
+        app.key(key);
+        assert!(!app.hears("Quit DevRyan?") && app.effects().is_empty());
+        app.runtime.request_quit(QuitReason::User);
+        app.tell(Fact::QuitRisk(BUSY));
+        app.effects();
+    }
+    app.press("quit-now");
+    assert_eq!(app.effects(), [Effect::Stop(Run(1))]);
+    assert!(app.hears("Closing DevRyan…"));
+}
+
+#[test]
+fn a_previous_app_that_stays_is_named_and_the_user_need_not_wait() {
+    let mut window = Window::with([Fact::Progress(Progress::PreviousStays)]);
+    assert!(window.hears("The previous DevRyan is still closing."));
+    assert_eq!(window.buttons(), ["Quit DevRyan"]);
+    window.effects();
+    window.press("quit");
+    assert_eq!(window.effects(), [Effect::Stop(Run(1))]);
 }
 
 #[test]

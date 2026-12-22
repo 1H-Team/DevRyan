@@ -68,6 +68,8 @@ pub enum Progress {
     Launching,
     /// The server named the phase it is in (`startup-timing.js`; `previous_server` while it waits for the last one).
     Phase(String),
+    /// The last server is still closing, and has been for longer than a user waits without a word.
+    PreviousStays,
     /// The server is up; the app asks for the owner's session.
     SigningIn,
 }
@@ -88,6 +90,32 @@ pub enum Consent {
     Confirming,
     Resuming,
     Refused(Failure),
+}
+
+/// What a quit would interrupt (`quitRisk.status`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QuitRisk {
+    pub tunnel: bool,
+    /// Scheduled tasks that run, and that wait. The server may know that there are some but not how many.
+    pub running: Option<u64>,
+    pub pending: Option<u64>,
+    /// The server could not say, or not all of it.
+    pub unverified: bool,
+}
+
+impl QuitRisk {
+    pub fn is_none(self) -> bool {
+        self == Self::default()
+    }
+}
+
+/// How far a quit is that the app was asked for while its pages work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quitting {
+    /// The server is asked what it would interrupt.
+    Checking,
+    /// It would interrupt this: the user decides.
+    Confirming(QuitRisk),
 }
 
 /// What follows when the backend has stopped.
@@ -113,6 +141,7 @@ pub enum State {
     Running {
         run: Run,
         restarted: Option<Loss>,
+        quitting: Option<Quitting>,
     },
     Failed(Failure),
     Stopping {
@@ -131,6 +160,8 @@ pub enum Fact {
     /// The retained runtime is selected; it takes a new start.
     Resumed,
     ResumeRefused(Failure),
+    /// The answer to [`Effect::CheckQuit`], which always comes and soon.
+    QuitRisk(QuitRisk),
     /// The server asks its app to start it again (`restartHost`).
     RestartAsked,
     StartFailed(Failure),
@@ -146,7 +177,12 @@ pub enum Action {
     CancelResume,
     ConfirmResume,
     DismissRestarted,
+    /// The user wants the app to end; work that would be interrupted is asked about first.
     Quit,
+    CancelQuit,
+    ConfirmQuit,
+    /// The app is told to end (a signal, the end of the session): nobody is there to ask.
+    Stop,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +197,8 @@ pub enum Effect {
     /// Start the backend as this run.
     Start(Run),
     Resume(Run, u64),
+    /// Ask the server what a quit would interrupt.
+    CheckQuit(Run),
     /// Ask the server to stop, and stop it if it refuses.
     Stop(Run),
     /// Let go of the run without waiting: the edge stops the server when its app is gone.
@@ -232,21 +270,43 @@ impl Lifecycle {
     fn user(&mut self, action: Action) -> Vec<Effect> {
         match (&mut self.state, action) {
             (State::Quit, _) => vec![],
-            (State::Failed(_), Action::Quit) => {
+            (State::Running { run, quitting, .. }, Action::Quit) => {
+                if quitting.is_some() {
+                    return vec![];
+                }
+                *quitting = Some(Quitting::Checking);
+                vec![Effect::CheckQuit(*run)]
+            }
+            (State::Running { quitting, .. }, Action::CancelQuit) => {
+                *quitting = None;
+                vec![]
+            }
+            (
+                State::Running {
+                    run,
+                    quitting: Some(Quitting::Confirming(_)),
+                    ..
+                },
+                Action::ConfirmQuit,
+            ) => {
+                let run = *run;
+                self.stop(run, Next::Quit)
+            }
+            (State::Failed(_), Action::Quit | Action::Stop) => {
                 self.state = State::Quit;
                 vec![Effect::Quit]
             }
-            (State::Stopping { run, next: Next::Quit }, Action::Quit) => {
+            (State::Stopping { run, next: Next::Quit }, Action::Quit | Action::Stop) => {
                 // Asked twice: go now. The edge ends the server by itself.
                 let run = *run;
                 self.state = State::Quit;
                 vec![Effect::Abandon(run), Effect::Quit]
             }
-            (State::Stopping { next, .. }, Action::Quit) => {
+            (State::Stopping { next, .. }, Action::Quit | Action::Stop) => {
                 *next = Next::Quit;
                 vec![]
             }
-            (State::Starting { run, .. } | State::Held { run, .. } | State::Running { run, .. }, Action::Quit) => {
+            (State::Starting { run, .. } | State::Held { run, .. } | State::Running { run, .. }, Action::Quit | Action::Stop) => {
                 let run = *run;
                 self.stop(run, Next::Quit)
             }
@@ -292,7 +352,24 @@ impl Lifecycle {
                 }
             };
         }
+        if let State::Running {
+            quitting: Some(Quitting::Checking),
+            ..
+        } = &self.state
+        {
+            // The user wants out. Without a server there is nothing left to interrupt.
+            match fact {
+                Fact::QuitRisk(risk) if !risk.is_none() => {}
+                Fact::QuitRisk(_) | Fact::RestartAsked => return self.stop(run, Next::Quit),
+                Fact::Lost(_) | Fact::Ended => {
+                    self.state = State::Quit;
+                    return vec![Effect::Quit];
+                }
+                _ => return vec![],
+            }
+        }
         match (fact, &mut self.state) {
+            (Fact::QuitRisk(risk), State::Running { quitting: Some(quitting), .. }) => *quitting = Quitting::Confirming(risk),
             (Fact::Progress(now), State::Starting { progress, .. }) => *progress = now,
             (Fact::Held(held), State::Starting { .. }) => {
                 self.state = State::Held {
@@ -301,7 +378,13 @@ impl Lifecycle {
                     consent: Consent::Open,
                 }
             }
-            (Fact::Ready, State::Starting { after, .. }) => self.state = State::Running { run, restarted: *after },
+            (Fact::Ready, State::Starting { after, .. }) => {
+                self.state = State::Running {
+                    run,
+                    restarted: *after,
+                    quitting: None,
+                }
+            }
             (Fact::Resumed, State::Held { .. }) | (Fact::RestartAsked, _) => return self.stop(run, Next::Start),
             (Fact::ResumeRefused(failure), State::Held { consent, .. }) => *consent = Consent::Refused(failure),
             (Fact::StartFailed(failure), _) => self.state = State::Failed(failure),

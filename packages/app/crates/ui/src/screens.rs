@@ -4,7 +4,7 @@
 //! `packages/web/server/lib/opencode/runtime-host/runtime-bundle-recovery.js`)
 //! wherever it has words for it.
 
-use devryan_app_lifecycle::{Action, Consent, Failure, Held, Loss, Next, Progress, State, Trouble};
+use devryan_app_lifecycle::{Action, Consent, Failure, Held, Loss, Next, Progress, QuitRisk, State, Trouble};
 use rune::{Align, Cx, El, LiveRegion, Tx, col, row, text};
 
 use crate::controls::{Kind, button};
@@ -53,6 +53,7 @@ fn status(progress: &Progress) -> &'static str {
     match progress {
         Progress::Launching => "Starting DevRyan…",
         Progress::Phase(name) => phase(name),
+        Progress::PreviousStays => "The previous DevRyan is still closing. It has your data open, so this one waits for it.",
         Progress::SigningIn => "Loading DevRyan…",
     }
 }
@@ -80,7 +81,14 @@ pub fn view<S: 'static>(state: &State, copied: Copied, theme: &Theme, cx: &Cx<S>
     let content = match state {
         State::Starting { progress, after, .. } => {
             let words = status(progress);
-            waiting(theme, &after.map_or(words.to_owned(), |loss| format!("{} {words}", lost(loss))))
+            let words = waiting(theme, &after.map_or(words.to_owned(), |loss| format!("{} {words}", lost(loss))));
+            match progress {
+                Progress::PreviousStays => {
+                    let quit = act(theme, "quit", "Quit DevRyan", Kind::Outline, ask, Request::Act(Action::Quit));
+                    col().items_center().gap(16.0).child(words).child(quit)
+                }
+                _ => words,
+            }
         }
         State::Held { held, consent, .. } => recovery(theme, held, consent, copied, ask),
         State::Failed(failure) => trouble(theme, failure, copied, ask),
@@ -107,7 +115,7 @@ fn waiting(theme: &Theme, words: &str) -> El {
 }
 
 fn paragraph(words: &str, colour: rune::Color) -> El {
-    text(words).font(type_::BODY).color(colour).align(Align::Center).max_w(TEXT_WIDTH)
+    text(words).font(type_::BODY).color(colour).align(Align::Center).wrap().max_w(TEXT_WIDTH)
 }
 
 /// A title, what is known, and the ways on, read out as they appear.
@@ -203,6 +211,54 @@ fn recovery<S: 'static>(theme: &Theme, held: &Held, consent: &Consent, copied: C
     }
 }
 
+/// What a quit would interrupt, in the words of `quitConfirmationMessage` (packages/electron/quit-risk.mjs).
+pub fn at_risk(risk: QuitRisk) -> String {
+    let tasks = |count: Option<u64>, how: &str| {
+        count.map(|count| match count {
+            0 => format!("{how} scheduled tasks"),
+            1 => format!("1 {how} scheduled task"),
+            _ => format!("{count} {how} scheduled tasks"),
+        })
+    };
+    let reasons = [
+        risk.tunnel.then(|| "an active tunnel".into()),
+        tasks(risk.running, "running"),
+        tasks(risk.pending, "pending"),
+        risk.unverified.then(|| "background activity that could not be verified".into()),
+    ];
+    let reasons: Vec<String> = reasons.into_iter().flatten().collect();
+    let reasons = reasons.join(", ");
+    format!("DevRyan detected {reasons}. Quitting now will stop owned background processes and may interrupt pending work.")
+}
+
+/// Over the page while the user decides whether the app may end. Escape and Return both keep it.
+pub fn confirm_quit<S: 'static>(risk: QuitRisk, theme: &Theme, ask: Ask<S>) -> El {
+    let act = |key, words, kind, action| act(theme, key, words, kind, ask, Request::Act(action));
+    let detail = paragraph(&at_risk(risk), theme.muted.into()).key("message");
+    let buttons = vec![
+        act("quit-now", "Quit Now", Kind::Outline, Action::ConfirmQuit),
+        act("cancel", "Cancel", Kind::Default, Action::CancelQuit).autofocus(),
+    ];
+    let card = alert(theme, "Quit DevRyan?", vec![detail], buttons)
+        .key("confirm-quit")
+        .role("alertdialog")
+        .label("Quit DevRyan?")
+        .w(520.0)
+        .px(24.0)
+        .py(24.0)
+        .radius(12.0)
+        .border(1.0, theme.border.into())
+        .fill(theme.background.into())
+        .modal_tx(false, move |state: &mut S, tx| ask(state, Request::Act(Action::CancelQuit), tx));
+    col()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(rune::Color::srgba_u8(0, 0, 0, 0x80))
+        .child(card)
+}
+
 /// Over the page after an automatic restart, until the user has read it.
 pub fn restarted<S: 'static>(loss: Loss, theme: &Theme, ask: Ask<S>) -> El {
     let words = format!("{} DevRyan started it again.", lost(loss));
@@ -212,6 +268,7 @@ pub fn restarted<S: 'static>(loss: Loss, theme: &Theme, ask: Ask<S>) -> El {
         .live_region(LiveRegion::Polite)
         .font(type_::BODY)
         .color(theme.foreground.into())
+        .wrap()
         .shrink();
     let dismiss = act(theme, "dismiss", "Dismiss", Kind::Outline, ask, Request::Act(Action::DismissRestarted));
     let bar = row()

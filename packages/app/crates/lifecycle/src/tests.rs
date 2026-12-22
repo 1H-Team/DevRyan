@@ -44,7 +44,14 @@ fn a_start_shows_its_progress_and_opens() {
         );
     }
     app.step(Duration::ZERO, run(1, Fact::Ready));
-    assert_eq!(*app.state(), State::Running { run: Run(1), restarted: None });
+    assert_eq!(
+        *app.state(),
+        State::Running {
+            run: Run(1),
+            restarted: None,
+            quitting: None
+        }
+    );
 }
 
 #[test]
@@ -74,11 +81,19 @@ fn a_lost_backend_starts_again_at_once_and_says_so_until_the_user_has_seen_it() 
             *app.state(),
             State::Running {
                 run: Run(2),
-                restarted: Some(loss)
+                restarted: Some(loss),
+                quitting: None
             }
         );
         app.step(Duration::ZERO, user(Action::DismissRestarted));
-        assert_eq!(*app.state(), State::Running { run: Run(2), restarted: None });
+        assert_eq!(
+            *app.state(),
+            State::Running {
+                run: Run(2),
+                restarted: None,
+                quitting: None
+            }
+        );
     }
 }
 
@@ -154,10 +169,10 @@ fn a_held_start_that_cannot_resume_or_is_refused_still_has_a_way_on() {
 
 #[test]
 fn a_quit_stops_the_backend_first_from_every_state_that_has_one() {
-    for facts in [vec![], vec![Fact::Ready], vec![held(true)]] {
+    for (action, facts) in [(Action::Quit, vec![]), (Action::Quit, vec![held(true)]), (Action::Stop, vec![Fact::Ready])] {
         let events = [Event::Launch].into_iter().chain(facts.into_iter().map(|fact| run(1, fact)));
         let (mut app, _) = after(events);
-        assert_eq!(app.step(Duration::ZERO, user(Action::Quit)), [Effect::Stop(Run(1))]);
+        assert_eq!(app.step(Duration::ZERO, user(action)), [Effect::Stop(Run(1))]);
         assert_eq!(app.step(Duration::ZERO, run(1, Fact::Ready)), [], "too late");
         for end in [Fact::Ended, Fact::Lost(Loss::Server), Fact::StartFailed(failure())] {
             let mut app = Lifecycle {
@@ -188,4 +203,60 @@ fn a_restart_the_server_asks_for_is_no_loss_and_a_quit_during_it_wins() {
     let (mut app, _) = after(restart);
     assert_eq!(app.step(Duration::ZERO, user(Action::Quit)), []);
     assert_eq!(app.step(Duration::ZERO, run(1, Fact::Ended)), [Effect::Quit]);
+}
+
+/// A running app whose user wants out, and the effect of that.
+fn quitting() -> (Lifecycle, Vec<Effect>) {
+    after([Event::Launch, run(1, Fact::Ready), user(Action::Quit)])
+}
+
+const RISK: QuitRisk = QuitRisk {
+    tunnel: true,
+    running: None,
+    pending: None,
+    unverified: false,
+};
+
+#[test]
+fn a_running_app_quits_at_once_if_nothing_would_be_interrupted() {
+    let (mut app, effects) = quitting();
+    assert_eq!(effects, [Effect::CheckQuit(Run(1))]);
+    assert_eq!(app.step(Duration::ZERO, user(Action::Quit)), [], "asked once");
+    assert_eq!(app.step(Duration::ZERO, user(Action::ConfirmQuit)), [], "there is nothing to confirm yet");
+    assert_eq!(app.step(Duration::ZERO, run(1, Fact::QuitRisk(QuitRisk::default()))), [Effect::Stop(Run(1))]);
+}
+
+#[test]
+fn work_that_would_be_interrupted_is_asked_about() {
+    let asked = || {
+        let mut app = quitting().0;
+        assert_eq!(app.step(Duration::ZERO, run(1, Fact::QuitRisk(RISK))), []);
+        assert!(matches!(app.state(), State::Running { quitting: Some(Quitting::Confirming(risk)), .. } if *risk == RISK));
+        assert_eq!(app.step(Duration::ZERO, user(Action::Quit)), [], "the question is there");
+        app
+    };
+    assert_eq!(asked().step(Duration::ZERO, user(Action::ConfirmQuit)), [Effect::Stop(Run(1))]);
+    // Whoever is told to end does not ask.
+    assert_eq!(asked().step(Duration::ZERO, user(Action::Stop)), [Effect::Stop(Run(1))]);
+    // A restart meanwhile takes the question with it.
+    assert_eq!(asked().step(Duration::ZERO, run(1, Fact::Lost(Loss::Edge))), [Effect::Start(Run(2))]);
+
+    let mut app = asked();
+    assert_eq!(app.step(Duration::ZERO, user(Action::CancelQuit)), []);
+    assert!(matches!(app.state(), State::Running { quitting: None, .. }));
+    assert_eq!(app.step(Duration::ZERO, user(Action::Quit)), [Effect::CheckQuit(Run(1))]);
+}
+
+#[test]
+fn an_answer_nobody_waits_for_asks_nothing() {
+    let (mut app, _) = quitting();
+    app.step(Duration::ZERO, user(Action::CancelQuit));
+    app.step(Duration::ZERO, run(1, Fact::QuitRisk(RISK)));
+    assert!(matches!(app.state(), State::Running { quitting: None, .. }));
+}
+
+#[test]
+fn a_backend_that_goes_while_it_is_asked_leaves_nothing_to_interrupt() {
+    assert_eq!(quitting().0.step(Duration::ZERO, run(1, Fact::Lost(Loss::Server))), [Effect::Quit]);
+    assert_eq!(quitting().0.step(Duration::ZERO, run(1, Fact::RestartAsked)), [Effect::Stop(Run(1))]);
 }

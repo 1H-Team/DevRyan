@@ -1,12 +1,12 @@
 // The server the app's tests start behind the real edge:
-//   node server.fixture.mjs <root> [ok | slow | held | held-refused | fail <code> | silent]
+//   node server.fixture.mjs <root> [ok | slow | busy | held | held-refused | fail <code> | silent | previous]
 // <root> is also HOME. `ok` is the real entry and the real application on a
 // synthetic runtime bundle (packages/web/server/lib/edge/app-shell-application.fixture.mjs).
-// `slow` is `ok`, and takes four seconds to close.
+// `slow` is `ok`, and takes four seconds to close. `busy` is `ok`, and says that a scheduled task runs.
 // `held` is the real entry and the real recovery application on a bundle whose start is
 // held; its resume is granted without a checkpoint and the next start is `ok`.
 // `held-refused` refuses the resume. `fail` ends as a start that cannot go on; `silent`
-// never becomes ready.
+// never becomes ready; `previous` waits for ever for the server before it.
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
@@ -20,7 +20,12 @@ const resumed = path.join(root, 'resumed');
 
 if (process.env.HOME !== root) throw new Error('HOME is not the test root');
 
-if (mode === 'silent') {
+if (mode === 'silent' || mode === 'previous') {
+  if (mode === 'previous') {
+    const { openStartReport, reportStartPhase } = await import(file('lib/edge/start-report.js'));
+    openStartReport();
+    reportStartPhase('previous_server');
+  }
   setInterval(() => {}, 60_000);
 } else if (mode === 'fail') {
   const { openStartReport, reportStartFailure, reportStartPhase } = await import(file('lib/edge/start-report.js'));
@@ -28,8 +33,19 @@ if (mode === 'silent') {
   reportStartPhase('bundle_artifact_verification');
   reportStartFailure(Object.assign(new Error('The runtime bundle does not verify'), { code }));
   process.exit(1);
-} else if (mode === 'ok' || mode === 'slow' || fs.existsSync(resumed)) {
+} else if (['ok', 'slow', 'busy'].includes(mode) || fs.existsSync(resumed)) {
   process.argv = [process.argv[0], '', root, ...(mode === 'slow' ? ['--slow-close'] : [])];
+  if (mode === 'busy') {
+    const asked = '(await started).getQuitRiskStatus()';
+    const says = JSON.stringify({ tunnel: { active: false }, scheduledTasks: { verified: true, runningScheduledTasksCount: 1 }, scheduledTasksVerified: true });
+    registerHooks({ load: (url, context, next) => {
+      const loaded = next(url, context);
+      if (url !== file('lib/edge/shell-server.js')) return loaded;
+      const source = String(loaded.source);
+      if (!source.includes(asked)) throw new Error('shell-server.js asks for the quit risk in another way');
+      return { ...loaded, source: source.replace(asked, `(${says})`) };
+    } });
+  }
   await import(file('lib/edge/app-shell-application.fixture.mjs'));
 } else {
   globalThis.__held = {

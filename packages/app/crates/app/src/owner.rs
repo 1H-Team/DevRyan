@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use devryan_app_backend::Report;
-use devryan_app_lifecycle::{Action, Effect, Event, Lifecycle, Run, State};
+use devryan_app_lifecycle::{Action, Effect, Event, Lifecycle, Quitting, Run, State};
 
 use crate::page::Wake;
 use crate::server::Server;
@@ -65,6 +65,17 @@ impl Owner {
         self.server.as_ref().map(|(_, server)| server)
     }
 
+    /// Whether the user is asked if the app may end.
+    pub fn asks(&self) -> bool {
+        matches!(
+            self.state(),
+            State::Running {
+                quitting: Some(Quitting::Confirming(_)),
+                ..
+            }
+        )
+    }
+
     pub fn act(&mut self, action: Action) -> Turn {
         self.step(Event::User(action))
     }
@@ -72,7 +83,7 @@ impl Owner {
     /// Takes the next thing the backend told; `None` when there is nothing more.
     pub fn hear(&mut self) -> Option<Turn> {
         Some(match self.news.try_recv().ok()? {
-            News::StopRequested => self.act(Action::Quit),
+            News::StopRequested => self.act(Action::Stop),
             News::Backend(run, Report::Fact(fact)) => self.step(Event::Backend(run, fact)),
             // A run that was given up may still report its connection.
             News::Backend(run, Report::Connected(connection)) => {
@@ -127,6 +138,7 @@ pub fn carry(config: Option<devryan_app_backend::Config>, news: Sender<News>, wa
                 }
             }
             Effect::Resume(run, revision) => of(run).into_iter().for_each(|backend| backend.resume(revision)),
+            Effect::CheckQuit(run) => of(run).into_iter().for_each(Backend::check_quit),
             Effect::Stop(run) => of(run).into_iter().for_each(Backend::stop),
             Effect::Abandon(run) => of(run).into_iter().for_each(Backend::abandon),
             Effect::Quit => {}

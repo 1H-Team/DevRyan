@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use devryan_app_lifecycle::{Fact, Failure, Held, Loss, Progress};
+use devryan_app_lifecycle::{Fact, Failure, Held, Loss, Progress, QuitRisk};
 use devryan_edge::sys;
 use serde_json::{Value, json};
 
@@ -26,6 +26,11 @@ const STOP_ANSWER: Duration = Duration::from_secs(25);
 /// The edge's longest stop (10 s for its connections, then three times its 20 s grace) and the answer
 /// above. An edge that takes longer is killed; its watchdog ends the server.
 const STOP_LIMIT: Duration = Duration::from_secs(100);
+
+/// How long a user who quits waits for `quitRisk.status`.
+const RISK_ANSWER: Duration = Duration::from_secs(2);
+/// How long the wait for the last server passes for a normal start.
+const PREVIOUS_STAYS: Duration = Duration::from_secs(5);
 
 /// What to start. Paths and arguments only: secrets go by descriptor.
 #[derive(Clone, Debug)]
@@ -58,6 +63,9 @@ enum Message {
     /// The run cannot go on, though its edge could.
     Broken(Failure),
     Resume(u64),
+    /// The phase with this number has lasted for [`PREVIOUS_STAYS`].
+    Waited(u32),
+    CheckQuit,
     Stop,
     Abandon,
 }
@@ -90,6 +98,10 @@ impl Backend {
 
     pub fn resume(&self, revision: u64) {
         let _ = self.messages.send(Message::Resume(revision));
+    }
+    /// Asks the server what a quit would interrupt; [`Fact::QuitRisk`] answers, whatever the server does.
+    pub fn check_quit(&self) {
+        let _ = self.messages.send(Message::CheckQuit);
     }
     /// Asks the server to stop. The run ends with [`Fact::Ended`].
     pub fn stop(&self) {
@@ -127,6 +139,8 @@ struct Running {
     gone: Arc<AtomicBool>,
     listen: Option<String>,
     opening: bool,
+    /// How many phases the start has gone through.
+    phases: u32,
     stopping: Option<Instant>,
     failure: Option<Failure>,
     loss: Option<Loss>,
@@ -175,6 +189,7 @@ impl Running {
             gone,
             listen: None,
             opening: false,
+            phases: 0,
             stopping: None,
             failure: None,
             loss: None,
@@ -209,6 +224,11 @@ impl Running {
                     self.end_edge();
                 }
                 Message::Resume(revision) => self.resume(revision),
+                Message::Waited(phase) if phase == self.phases && self.listen.is_none() => {
+                    (self.tell)(Report::Fact(Fact::Progress(Progress::PreviousStays)));
+                }
+                Message::Waited(_) => {}
+                Message::CheckQuit => self.check_quit(),
                 Message::Stop => self.stop(),
                 Message::Abandon => {
                     self.end_edge();
@@ -243,7 +263,18 @@ impl Running {
     fn edge_said(&mut self, event: &Value) {
         let text = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
         match event["event"].as_str() {
-            Some("server-phase") => (self.tell)(Report::Fact(Fact::Progress(Progress::Phase(text("phase"))))),
+            Some("server-phase") => {
+                self.phases += 1;
+                let phase = text("phase");
+                if phase == "previous_server" {
+                    let (number, messages) = (self.phases, self.messages.clone());
+                    thread::spawn(move || {
+                        thread::sleep(PREVIOUS_STAYS);
+                        let _ = messages.send(Message::Waited(number));
+                    });
+                }
+                (self.tell)(Report::Fact(Fact::Progress(Progress::Phase(phase))));
+            }
             Some("start-failed") => self.failure = Some(Failure::new(text("code"), text("message"))),
             Some("ready") => {
                 self.listen = Some(text("listen"));
@@ -284,6 +315,14 @@ impl Running {
                 Err(failure) if failure.code == CLOSED => return,
                 Err(failure) => Fact::ResumeRefused(failure),
             }));
+        });
+    }
+
+    fn check_quit(&self) {
+        let (channel, tell) = (self.channel.clone(), self.tell.clone());
+        thread::spawn(move || {
+            let status = channel.and_then(|channel| channel.call("quitRisk.status", Value::Null, Some(RISK_ANSWER)).ok());
+            tell(Report::Fact(Fact::QuitRisk(quit_risk(&status.unwrap_or_default()))));
         });
     }
 
@@ -337,6 +376,22 @@ fn held(status: &Value) -> Option<Held> {
     })
 }
 
+/// `buildQuitRiskSnapshot` (packages/electron/quit-risk.mjs): what cannot be read counts as a risk.
+fn quit_risk(status: &Value) -> QuitRisk {
+    let (tasks, tunnel) = (&status["scheduledTasks"], &status["tunnel"]);
+    let verified = tasks.is_object() && status["scheduledTasksVerified"] != false && tasks["verified"] != false;
+    let some = |has: &str, count: &str| {
+        let count = tasks[count].as_u64().unwrap_or(0);
+        (verified && (count > 0 || tasks[has] == true)).then_some(count)
+    };
+    QuitRisk {
+        tunnel: tunnel["active"] == true,
+        running: some("hasRunningScheduledTasks", "runningScheduledTasksCount"),
+        pending: some("hasPendingScheduledTasks", "pendingScheduledTasksCount"),
+        unverified: !verified || !tunnel.is_object(),
+    }
+}
+
 /// Resumes what the user saw: a status that changed since is refused, as Electron's confirmation does.
 fn resume(channel: &Channel, revision: u64) -> Result<(), Failure> {
     let status = channel.call("runtimeBundle.inspect", Value::Null, None)?;
@@ -360,4 +415,36 @@ fn resume(channel: &Channel, revision: u64) -> Result<(), Failure> {
         return Ok(());
     }
     Err(Failure::new("bundle_recovery_failed", "The retained runtime was not resumed"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quit_is_free_only_if_the_server_says_so() {
+        let idle = json!({ "scheduledTasks": { "verified": true }, "tunnel": { "active": false }, "scheduledTasksVerified": true });
+        assert!(quit_risk(&idle).is_none());
+        for unknown in [
+            Value::Null,
+            json!({ "tunnel": { "active": false } }),
+            json!({ "scheduledTasks": {} }),
+            json!({ "scheduledTasks": { "verified": false, "runningScheduledTasksCount": 2 }, "tunnel": {} }),
+            json!({ "scheduledTasks": {}, "tunnel": {}, "scheduledTasksVerified": false }),
+        ] {
+            let risk = quit_risk(&unknown);
+            assert!(risk.unverified && risk.running.is_none(), "{unknown}");
+        }
+        let busy = json!({
+            "scheduledTasks": { "runningScheduledTasksCount": 2, "hasPendingScheduledTasks": true },
+            "tunnel": { "active": true },
+        });
+        let expected = QuitRisk {
+            tunnel: true,
+            running: Some(2),
+            pending: Some(0),
+            unverified: false,
+        };
+        assert_eq!(quit_risk(&busy), expected);
+    }
 }

@@ -124,13 +124,17 @@ export class App {
   /** The keys of the open windows. */
   async keys() { return (await this.inspector.call('windows')).windows.map(({ key }) => key); }
   async size() { return (await this.inspector.call('tree')).tree.accessibility.bounds.slice(2); }
+  /** What Quit in the menu does. */
+  async quit() { await this.menu('Request Quit'); }
   async menu(id, window) { await this.inspector.call('input', { menu: id, ...(window ? { window } : {}) }); }
   /** What the window shows now. One that is covered, or on a display that sleeps, draws nothing until it is
       seen again: a picture makes it. */
   async nodes(window = 'main') {
     const { windows } = await this.inspector.call('windows');
     if (windows.find(({ key }) => key === window)?.occluded) {
-      await this.inspector.call('snap', { path: path.join(this.root, 'frame.png'), window }).catch(() => {});
+      const frame = path.join(this.root, 'frame.png');
+      fs.rmSync(frame, { force: true });
+      await this.inspector.call('snap', { path: frame, window });
     }
     return nodesOf(await this.inspector.call('tree', { window }));
   }
@@ -144,7 +148,18 @@ export class App {
   }
   async press(key, window) { await this.inspector.call('input', { type: 'click', key, ...(window ? { window } : {}) }); }
   async key(name) { await this.inspector.call('input', { type: 'key', name }); }
-  async picture(path, window) { await this.inspector.call('wait', { idle: true, timeout: 10, window }).catch(() => {}); await this.inspector.call('snap', { path, window }); }
+  /** The window as `<file>-light.png` and `<file>-dark.png`, chosen as a user does. */
+  async picture(file, window) {
+    for (const [title, name] of [['Light Theme', 'light'], ['Dark Theme', 'dark']]) {
+      await this.menu(title);
+      // The colours fade over.
+      await new Promise((done) => setTimeout(done, 500));
+      await this.inspector.call('wait', { idle: true, timeout: 5, window }).catch(() => {});
+      fs.rmSync(`${file}-${name}.png`, { force: true });
+      await this.inspector.call('snap', { path: `${file}-${name}.png`, window });
+    }
+    await this.menu('System Theme');
+  }
   processes() { return processesOf(this.root); }
   /** The server's own process, and the edge's. */
   server() { return this.processes().find(({ command }) => command.startsWith('node ')); }

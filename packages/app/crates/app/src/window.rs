@@ -111,14 +111,15 @@ pub fn run(options: Options) -> ExitCode {
             Arc::new(move || app.wake())
         };
         let owner = Owner::new(news, carry(backend, tell, wake.clone()), wake);
-        Shell::new(owner, app, || Box::new(SessionsPage::default()), places, quiet)
+        let mut shell = Shell::new(owner, app, || Box::new(SessionsPage::default()), places, quiet);
+        shell.show_as(settings::appearance(&kept));
+        shell
     });
     let app = match first {
         Some(place) => app.window_placement(place),
         None => app,
     };
     let windows = app.handle();
-    windows.set_color_scheme(settings::appearance(&kept));
     thread::spawn(move || {
         while !sys::stop_requested() {
             thread::sleep(STOP_CHECK);

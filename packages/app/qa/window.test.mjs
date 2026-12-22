@@ -17,7 +17,7 @@ const picture = async (app, name, window) => {
   assert.notEqual(frontPid(), app.process.pid, 'the window took the focus');
   if (!pictures) return;
   fs.mkdirSync(pictures, { recursive: true });
-  await app.picture(path.join(path.resolve(pictures), `${name}.png`), window);
+  await app.picture(path.join(path.resolve(pictures), name), window);
 };
 const quit = async (app) => {
   app.process.kill('SIGTERM');
@@ -187,9 +187,43 @@ test('the appearance chosen in the menu is every window\'s and is kept', async (
       await app.menu(title);
       await until(`${variant} in the settings`, () => settings().themeVariant === variant && settings().useSystemTheme === false);
     }
-    await picture(app, 'light-running');
     await quit(app);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a quit asks first when it would interrupt work', async () => {
+  const app = await launch(['busy']);
+  await app.sees('Retry');
+  await app.quit();
+  await app.sees('DevRyan detected 1 running scheduled task. Quitting now will stop owned background processes and may interrupt pending work.');
+  await picture(app, 'quit-question');
+  await app.press('cancel');
+  await until('the question to go', async () => !(await app.words()).includes('Quit Now'));
+  await app.quit();
+  await app.sees('Quit Now');
+  await app.press('quit-now');
+  assert.deepEqual(await app.ended, { code: 0, signal: null }, app.log);
+  await app.nothingLeft();
+});
+
+test('a quit that interrupts nothing asks nothing', async () => {
+  const app = await launch(['ok']);
+  await app.sees('Retry');
+  await app.quit();
+  assert.deepEqual(await app.ended, { code: 0, signal: null }, app.log);
+  await app.nothingLeft();
+});
+
+test('a wait for the previous DevRyan says so after a while, and need not be waited for', async () => {
+  const app = await launch(['previous']);
+  await app.sees('Waiting for the previous DevRyan to finish closing…');
+  const since = Date.now();
+  await app.sees('Quit DevRyan');
+  assert.ok(Date.now() - since > 3000, 'a normal wait is not remarked on');
+  await picture(app, 'previous-stays');
+  await app.press('quit');
+  assert.deepEqual(await app.ended, { code: 0, signal: null }, app.log);
+  await app.nothingLeft();
 });
