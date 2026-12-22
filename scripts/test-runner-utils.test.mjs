@@ -371,13 +371,15 @@ describe('maintenance validation selection', () => {
     const ledgerNative = { label: 'ledger-native', executable: 'node', args: ['scripts/build-ledger-native.mjs', '--verify'] };
     for (const file of ['packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs', 'packages/harness-runtime/native/ledger/ledger-io/src/unnamed.rs',
       'packages/harness-runtime/native/ledger/Cargo.lock', 'scripts/build-ledger-native.mjs', 'scripts/ledger-native/atomic-spec.mjs',
-      'packages/harness-runtime/native/ledger-core/src/diff.rs', 'packages/harness-runtime/lib/atomic-file.js']) {
+      'packages/harness-runtime/native/ledger-core/src/diff.rs', 'packages/harness-runtime/lib/atomic-file.js',
+      // The previous-release check recovers a half-done Undo through the product's own coordinator.
+      'packages/harness-runtime/lib/session-revert-coordinator.js']) {
       const selected = plan([file]);
       assert.deepEqual(selected.commands.filter(c => c.label === 'ledger-native').map(({ label, executable, args }) => ({ label, executable, args })), [ledgerNative], file);
     }
     // A new workspace file that no source names still reaches the Rust-free contract test.
     assert.ok(plan(['packages/harness-runtime/native/ledger/ledger-io/src/unnamed.rs']).commands.find(c => c.label === 'test:scripts')?.tests.includes('scripts/build-ledger-native.test.mjs'));
-    for (const file of ['packages/harness-runtime/lib/session-revert-coordinator.js', 'scripts/validate.mjs', 'docs/TESTING.md']) {
+    for (const file of ['packages/harness-runtime/lib/session-execution.js', 'scripts/validate.mjs', 'docs/TESTING.md']) {
       assert.ok(!plan([file]).commands.some(c => c.label === 'ledger-native'), file);
     }
   });

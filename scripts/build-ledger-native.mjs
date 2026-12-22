@@ -47,7 +47,7 @@ import { NATIVE_LEDGER_PROTOCOL } from '../packages/harness-runtime/lib/native-l
 import { keepArtifactsRequested, scratchParent } from './qa/run-root.mjs';
 import { readIsolationMarker } from './test-isolation-check.mjs';
 import { checkLicences } from './ledger-native/licences.mjs';
-import { ledgerReference } from './ledger-native/ledger-reference.mjs';
+import { RELEASE_REFERENCE_COMMIT, assertLedgerReference, ledgerReference } from './ledger-native/ledger-reference.mjs';
 import { electronNodeRuntime } from './ledger-native/reference-runtime.mjs';
 import {
   LEDGER_BUILD_ARGS, LEDGER_HOOKS_BUILD_ARGS, LEDGER_HOOKS_VARIABLE, LEDGER_PROBE_VARIABLE, LEDGER_RELEASE_BUILD_ARGS, LEDGER_VARIABLE, LINUX_LINT_COMMANDS,
@@ -70,6 +70,7 @@ export const DIFFERENTIAL_TESTS = Object.freeze([
   'scripts/ledger-native/proto-differential.mjs',
   'scripts/ledger-native/ledger-jobs-differential.mjs',
   'scripts/ledger-native/ledger-segment-differential.mjs',
+  'scripts/ledger-native/ledger-release-differential.mjs',
   'scripts/ledger-native/host-transport-differential.mjs',
 ]);
 /** The tests only the extended run adds, and the variable that gives the differential tests their full rounds. */
@@ -395,6 +396,8 @@ export function main(argv = process.argv.slice(2), root = repositoryRoot) {
       // One checkout of the frozen JavaScript ledger for every differential (they reuse it through the environment).
       const javascriptLedger = ledgerReference();
       console.log(`JavaScript ledger reference: ${javascriptLedger.commit} (${javascriptLedger.root})`);
+      // The previous release, which ledger-release-differential.mjs checks out itself: fetched here on a shallow CI clone.
+      console.log(`Previous release: ${assertLedgerReference({ commit: RELEASE_REFERENCE_COMMIT })}`);
       const tests = extended ? [...DIFFERENTIAL_TESTS, ...EXTENDED_TESTS] : DIFFERENTIAL_TESTS;
       const env = { ...process.env, [PROBE_VARIABLE]: probe, [ODB_PROBE_VARIABLE]: context.odbProbe,
         [LEDGER_VARIABLE]: ledger.plain, [LEDGER_HOOKS_VARIABLE]: ledger.hooks, [LEDGER_PROBE_VARIABLE]: ledger.probe };
