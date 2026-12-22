@@ -134,13 +134,21 @@ export const createStartupPipelineRuntime = (dependencies) => {
     });
 
     const bindHost = serverStartupRuntime.resolveBindHost(host);
-    const startupResult = await serverStartupRuntime.startListeningAndMaybeTunnel({
-      port,
-      bindHost,
-      startupTunnelRequest,
-      onTunnelReady,
-      edge,
-    });
+    let startupResult;
+    try {
+      startupResult = await serverStartupRuntime.startListeningAndMaybeTunnel({
+        port,
+        bindHost,
+        startupTunnelRequest,
+        onTunnelReady,
+        edge,
+      });
+    } catch (error) {
+      // The caller never receives these two, so its shutdown cannot end them
+      // (the terminal runtime's idle sweep would keep the process alive).
+      await Promise.allSettled([terminalRuntime.shutdown(), messageStreamRuntime.close()]);
+      throw error;
+    }
     tunnelRuntimeContext.setActivePort(startupResult.activePort);
 
     serverStartupRuntime.attachProcessHandlers({ attachSignals });

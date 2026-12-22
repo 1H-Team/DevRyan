@@ -51,11 +51,8 @@ export const createServerStartupRuntime = (dependencies) => {
         server.off('error', onError);
         try {
           // An edge that is not open yet resets every connection: announce nothing before it is.
-          // One that did not open fails the start, which stops this server (lib/edge/held.js).
-          if (await edge.ready?.(server) === false) {
-            resolve();
-            return;
-          }
+          // One that did not open rejects: the start fails here, and the web host lifecycle releases it.
+          await edge.ready?.(server);
         } catch (error) {
           reject(error);
           return;

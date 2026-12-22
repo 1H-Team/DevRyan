@@ -1914,6 +1914,12 @@ async function constructWebHost(options = {}) {
 
   const gracefulShutdown = (...args) => gracefulShutdownRuntime.gracefulShutdown(...args);
 
+  // The server's held edge (lib/edge/held.js) exited on its own: journaled before the server stops.
+  const recordEdgeExited = (detail = {}) => {
+    harnessRuntime.record({ type: 'lifecycle', event: 'edge_exited', sessionID: null,
+      payload: { code: Number.isInteger(detail.code) ? detail.code : null, signal: typeof detail.signal === 'string' ? detail.signal : null } });
+  };
+
   async function main(options = {}) {
     // The admission gate is the edge's (lib/edge/admission.js); edgeOptions is set below, before any lifecycle call.
     let bundleAdmissionClient = null;
@@ -2909,6 +2915,8 @@ async function constructWebHost(options = {}) {
           ? async () => { await gracefulShutdown({ exitProcess: false }); process.exit(1); } : undefined,
     });
 
+    // An edge that died since it opened fails the start here, where the host's cleanup still runs.
+    edgeOptions.assertOpen?.();
     reportStartupPhase('ready', 'DevRyan is ready.');
 
     return {
@@ -2946,11 +2954,7 @@ async function constructWebHost(options = {}) {
       isOpenCodeStartupDeferred: () => !deferredOpenCodeStartupComplete,
       isReady: () => isOpenCodeReady,
       restartOpenCode: () => restartOpenCode(),
-      // The server's held edge (lib/edge/held.js) exited on its own: journaled before the server stops.
-      recordEdgeExited: (detail = {}) => {
-        harnessRuntime.record({ type: 'lifecycle', event: 'edge_exited', sessionID: null,
-          payload: { code: Number.isInteger(detail.code) ? detail.code : null, signal: typeof detail.signal === 'string' ? detail.signal : null } });
-      },
+      recordEdgeExited,
       stop: (shutdownOptions = {}) => {
         return gracefulShutdown({ exitProcess: shutdownOptions.exitProcess ?? false });
       }
@@ -2978,7 +2982,13 @@ async function constructWebHost(options = {}) {
     observeHostStall,
     getRegisteredProjects: async () => sanitizeProjects((await readSettingsFromDisk())?.projects) ?? [],
   });
-  return main(options);
+  try {
+    return await main(options);
+  } catch (error) {
+    // A start that fails returns no handle for held.js to record through, and the cleanup after this closes the journal.
+    if (error?.code === 'edge_exited') { try { recordEdgeExited(error.exit); } catch { /* best effort */ } }
+    throw error;
+  }
 }
 
 const requireActiveHost = () => {

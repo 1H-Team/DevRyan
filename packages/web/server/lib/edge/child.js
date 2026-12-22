@@ -37,7 +37,7 @@ const isPort = (value) => Number.isInteger(value) && value > 0 && value <= 65535
 export function validateEdgeOptions(edge) {
   if (edge === undefined || edge === null) return null;
   if (typeof edge !== 'object') throw fail('edge_options_invalid');
-  const { dir, key, publicHost, publicPort, listenHost, ready } = edge;
+  const { dir, key, publicHost, publicPort, listenHost, ready, assertOpen } = edge;
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw fail('edge_dir_invalid');
   // The socket's own mode follows the umask: only its directory keeps other users out.
   let stat;
@@ -47,8 +47,8 @@ export function validateEdgeOptions(edge) {
   if (!Buffer.isBuffer(key) || key.length !== 32) throw fail('edge_key_invalid');
   if (typeof publicHost !== 'string' || !publicHost || typeof listenHost !== 'string' || !listenHost) throw fail('edge_host_invalid');
   if (!isPort(publicPort)) throw fail('edge_port_invalid');
-  if (ready !== undefined && typeof ready !== 'function') throw fail('edge_options_invalid');
-  return Object.freeze({ dir, key, publicHost, publicPort, listenHost, ready });
+  if ([ready, assertOpen].some((call) => call !== undefined && typeof call !== 'function')) throw fail('edge_options_invalid');
+  return Object.freeze({ dir, key, publicHost, publicPort, listenHost, ready, assertOpen });
 }
 
 /** The private socket the server listens on behind the edge. */

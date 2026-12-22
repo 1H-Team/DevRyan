@@ -710,7 +710,7 @@ discard them when the call ends: measured on 2026-09-30 at 10 to 20 seconds and
 - `createServerStartupRuntime(dependencies)`: creates runtime for server bind/startup tunnel and process handler wiring.
 - Returned API:
   - `resolveBindHost(host)`
-  - `startListeningAndMaybeTunnel(options)`: with `options.edge` (behind the Rust edge, [edge](../edge/DOCUMENTATION.md)) it listens on the edge's private socket, awaits `edge.ready()` once listening and before it announces itself or bootstraps OpenCode (false, an edge that did not open, ends the start there; `held.js` then stops the server), and reports the edge's public port as the active port
+  - `startListeningAndMaybeTunnel(options)`: with `options.edge` (behind the Rust edge, [edge](../edge/DOCUMENTATION.md)) it listens on the edge's private socket, awaits `edge.ready()` once listening and before it announces itself or bootstraps OpenCode (a rejection, an edge that did not open, fails the start there; [the web host lifecycle](runtime-host/DOCUMENTATION.md) releases the server), and reports the edge's public port as the active port
   - `attachProcessHandlers(options)`
 
 ## Public exports (static-routes-runtime.js)
