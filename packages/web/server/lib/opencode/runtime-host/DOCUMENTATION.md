@@ -219,7 +219,7 @@ reported instead:
   only the sessions it still proves, so a session it cannot excuse still fails
   as `bundle_session_reference_lost`. A `cancelled-calls/` marker only blocks a
   late start of its call, so a message or session it names that is gone is a
-  finding too; the same lost reference on any other record still refuses. An
+  finding too; the same goes for other settled ledger records (below). An
   orchestration ledger task's references belong to its `childSessionId`, so a
   removed child session excuses them; a lost reference in a finished task
   (`completed`, `failed`, `aborted`, `interrupted`) is a finding with ledger
@@ -241,7 +241,20 @@ reported instead:
   from both inbox and canonical messages; only that prompt's message field is
   excused. Reused identities or unrelated references still refuse startup.
   The queued, discarded and clipped prompt exceptions do not apply during
-  relocation; unrelated lost references continue to refuse startup.
+  relocation.
+- Settled ledger history never refuses a start over a message or session that no
+  longer exists: refusing brings nothing back. It covers prompts that are not
+  provisional, published or cancelled leases without pending cleanup, committed
+  or cancelled transactions, finished operations, call pointers and sessions
+  without a pending transaction. Unsettled records refuse as before. A caller
+  opts in with `lost: 'report'` (every `resume` verification and a clone's
+  source) and gets the missing IDs back as `lost`. The source's set is sealed in
+  `sources/baseline.json`; the `prepared` verification of the copy accepts only
+  those IDs, so a message its source still has refuses the copy.
+  `bundle_undone_message_removed` (a new prompt after an undo made OpenCode
+  delete the undone messages) and `bundle_shell_notice_undelivered` are logged
+  only; an unexplained loss is `bundle_message_reference_lost` or
+  `bundle_session_reference_lost` and also becomes a startup notice.
 - Reviewed rebuilds of the same OpenCode version use the same exact graph,
   source layout, migration level and credential-contract checks as cross-version
   clones; a version match alone never admits a different core digest.
@@ -269,8 +282,7 @@ reported instead:
 - A revert transaction names each member session by `id` in `targets`,
   `result.sessions` and `boundaries`; the messages there belong to that
   session. A completed native removal of the session therefore excuses them,
-  like any other record of a removed session. A transaction whose session is
-  still live and names a missing message still refuses.
+  like any other record of a removed session.
 - A lost session or message reference refuses with `detail: {ledger, key}`,
   the first record that named it (identifiers only). The Electron startup page
   and its copied diagnostics show that record; `scripts/qa/bundle-startup-rehearsal.mjs`
@@ -288,7 +300,7 @@ unmovable folder becomes a `data_root` startup notice. `startup-notices.js`
 collects these for the process. The health snapshot
 exposes them as `startupNotices`, and the UI shows a persistent warning.
 Expected leftovers that need no action (`bundle_shell_notice_undelivered`,
-`bundle_inbox_notice_undelivered`) are
+`bundle_inbox_notice_undelivered`, `bundle_undone_message_removed`) are
 logged but never become a notice.
 
 A refused cold upgrade is recorded, not thrown. When the selected runtime

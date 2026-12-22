@@ -17,7 +17,8 @@ export const readStartupFindings = () => [...findings.values()];
 // Expected leftovers that need no action stay in the log, not the open app:
 // a cancelled background run (a dev server ended by Stop) never delivers its
 // notice, in the ledger or in an archived session's OpenCode inbox.
-const QUIET_FINDINGS = new Set(['bundle_shell_notice_undelivered', 'bundle_inbox_notice_undelivered']);
+// A new prompt after an undo makes OpenCode delete the undone messages for good.
+const QUIET_FINDINGS = new Set(['bundle_shell_notice_undelivered', 'bundle_inbox_notice_undelivered', 'bundle_undone_message_removed']);
 export const resetStartupFindings = () => findings.clear();
 
 // What a person can do about an upgrade that waits for them. Everybody who opens the app reads this, so no session is named.

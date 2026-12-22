@@ -256,6 +256,38 @@ test('a cancelled shell run reports its undelivered notice instead of refusing l
  await expect(verify()).rejects.toMatchObject({code:'bundle_message_reference_lost'});
 });
 
+test('settled history that names a missing message is reported, unsettled work still refuses, and a copy may miss only what its source missed',async()=>{
+ const f=await fixture({state:'completed',acked:true}),directory=f.member.directory,sessionID='ses_live',missing='msg_missing',scope={sessionID,userMessageID:missing,messageID:missing,callID:'call_live'};
+ const sessionKey=`sessions/${changeKey(sessionID)}.json`,session={id:sessionID,directory,parentID:null,generation:0,pending:null};
+ const settled={[`prompts/${changeKey(`${sessionID}\0${missing}`)}.json`]:{sessionID,messageID:missing,sequence:1,origins:{},fingerprint:'a'.repeat(64),candidateHash:'b'.repeat(64)},
+  'leases/settled.json':{token:'settled',scope,directory,state:'published',executionKind:'control',cleanupPending:false},
+  [`transactions/${changeKey('tx')}.json`]:{id:'tx',rootSessionID:sessionID,state:'committed',targets:[{id:sessionID,targetMessageID:missing}]},
+  'operations/settled.json':{id:'settled',scope,active:true},[`calls/${changeKey('settled')}.json`]:{token:'settled',effectScope:scope}};
+ f.db.set(sessionKey,session);await f.db.commit();
+ const verify=(lost,sessionIDs=[sessionID])=>f.verify({sessionIDs,messageIDs:[],lost});
+ const refused=code=>expect(verify('report')).rejects.toMatchObject({code});
+ for(const [key,record] of Object.entries(settled)){
+  f.db.set(key,record);await f.db.commit();
+  await expect(verify()).rejects.toMatchObject({code:'bundle_message_reference_lost'});
+  const result=await verify('report');expect(result.lost).toEqual({sessions:[],messages:[missing]});
+  expect(result.findings).toEqual([{code:'bundle_message_reference_lost',ledger:changeKey(directory).slice(0,12),key}]);
+  await expect(verify(result.lost)).resolves.toMatchObject({lost:result.lost});
+  await expect(verify({sessions:[],messages:[]})).rejects.toMatchObject({code:'bundle_message_reference_lost',detail:{key}});
+  f.db.remove(key);await f.db.commit();
+ }
+ f.db.set('operations/settled.json',settled['operations/settled.json']);await f.db.commit();
+ expect((await verify('report',[])).lost).toEqual({sessions:[sessionID],messages:[missing]});
+ await expect(verify({sessions:[],messages:[]},[])).rejects.toMatchObject({code:'bundle_session_reference_lost'});
+ f.db.remove('operations/settled.json');await f.db.commit();
+ for(const [key,record,code] of [['leases/settled.json',{...settled['leases/settled.json'],cleanupPending:true},'bundle_execution_unsettled'],
+  ['leases/settled.json',{...settled['leases/settled.json'],state:'ready'},'bundle_execution_unsettled'],
+  [`transactions/${changeKey('tx')}.json`,{...settled[`transactions/${changeKey('tx')}.json`],state:'prepared'},'migration_revert_pending'],
+  ['operations/settled.json',{id:'settled',scope},'bundle_message_reference_lost']]){
+  f.db.set(key,record);await f.db.commit();await refused(code);f.db.remove(key);await f.db.commit();
+ }
+ f.db.set(sessionKey,{...session,pending:'tx'});await f.db.commit();await refused('migration_revert_pending');
+});
+
 test('per-file ledger records, which startup inspection does not read, never carry a session or message reference',async()=>{
   const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'bundle-per-file-')));roots.push(root);
   const directory=path.join(root,'project'),web=path.join(root,'web');

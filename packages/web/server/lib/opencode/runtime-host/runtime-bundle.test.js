@@ -19,6 +19,7 @@ import { createRuntimeBundleStore, readRuntimeBundleDescriptor } from './runtime
 import { assertNoPendingMigration, assertBundlePendingInput, verifyMigrationReferences, sha256,canonicalJSON, readBundleRows, saveBundleRows, saveBundleJSON } from './bundle-migration-inventory.js';
 import { readRuntimeBundleBinding, getRuntimeHome } from './runtime-bundle-binding.js';
 import { git } from '../../../../../harness-runtime/lib/session-changes-git.js';
+import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
 import { openChangeStore, changeKey } from '../../../../../harness-runtime/lib/session-changes-store.js';
 import { createMigrationFixture, assertMigratedFixture } from '../../../../../../scripts/opencode-v2-native/migration-fixture.mjs';
 import { inspectNativeCloneLayout, REVIEWED_NATIVE_CLONE_RELEASES, reviewedNativeCloneSourceLayout } from './native-bundle-compatibility.js';
@@ -113,8 +114,8 @@ async function fixture({ compiledContracts = ['devryan.bundle.credential-owners/
   const sourceLaunch={opencodeDatabasePath:seed.sourceLaunch.opencodeDatabasePath,webDataDirectory:seed.sourceLaunch.webDataDirectory,webConfigDirectory:seed.sourceLaunch.webConfigDirectory,opencodeConfigDirectory:seed.sourceLaunch.opencodeConfigDirectory,global:{home:seed.sourceLaunch.global.home}};
   const controlRoot=path.join(root,'control'), checkpoints=[];
   let store;
-  const withQuiescedSource=async (source,action) => {
-    const descriptor=source.kind==='legacy' ? {generation:1,launch:source.launch}:JSON.parse(await fs.readFile(path.join(controlRoot,'bundles',source.bundleID,'descriptor.json'),'utf8'));
+  const withQuiescedSource=async (source,action,bundlesRoot=controlRoot) => {
+    const descriptor=source.kind==='legacy' ? {generation:1,launch:source.launch}:JSON.parse(await fs.readFile(path.join(bundlesRoot,'bundles',source.bundleID,'descriptor.json'),'utf8'));
     // This fixture owns no live controller or scheduler. Its source SQLite
     // writer is closed by createMigrationFixture before this exclusive span.
     const checkpoint={checkpointID:`checkpoint_${checkpoints.length+1}`,ownerID:source.kind==='bundle'?source.bundleID:'fixture-offline-owner',generation:descriptor.generation,
@@ -1440,6 +1441,77 @@ test.each(['2.6.1','2.2.6'])('a %s profile keeps its conversations and settings 
  expect(contents(after.descriptor.launch.opencodeDatabasePath)).toEqual(source);
  expect(await fs.readFile(path.join(after.descriptor.launch.webDataDirectory,'settings.json'),'utf8')).toBe('{"themeId":"kept"}');
  expect(contents(launch.opencodeDatabasePath)).toEqual(source);
+},60_000);
+// What two everyday ends leave in the ledger, written by the product's own ledger: an undo over
+// two messages followed by a new prompt, and Stop after a background shell ended during the reply.
+const lostMessagesFixture=async name=>{
+ const u=await startupUpgradeFixture(name,{from:'2.6.1'}),launch=u.binding().descriptor.launch,directory=await fs.realpath(u.f.seed.projectMap[0].targetDirectory);
+ const native=(run,file=u.binding().descriptor.launch.opencodeDatabasePath)=>{const db=resolveSqliteDriver().open(file);try{return run(db);}finally{db.close();}};
+ const say=(db,sessionID,seq,id,type='user')=>db.prepare('INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES(?,?,?,?,1,1,?)')
+  .run(id,sessionID,type,seq,JSON.stringify(type==='user'?{time:{created:1},text:id}:{time:{created:1,completed:2},agent:'builder',model:{providerID:'devryan-smoke',id:'smoke-write'},content:[],finish:'stop'}));
+ native(db=>{
+  db.prepare("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('prj_kept',?,1,1,'[]')").run(directory);
+  for(const id of ['ses_undone','ses_shell'])db.prepare("INSERT INTO session_v2(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES(?,'prj_kept',?,?,?,'2.6.1',1,1)").run(id,id,directory,id);
+  // OpenCode deleted msg_two, its reply and msg_three for good when msg_four was sent.
+  say(db,'ses_undone',1,'msg_one');say(db,'ses_undone',2,'msg_one_reply','assistant');say(db,'ses_undone',9,'msg_four');
+  say(db,'ses_shell',1,'msg_shell');say(db,'ses_shell',2,'msg_shell_reply','assistant');
+ });
+ const hosts=ledgerHosts(),runtime=hosts.create({directory:path.join(launch.webDataDirectory,'harness','session-mutations')});
+ try{
+  const edit=async(sessionID,userMessageID,text)=>{
+   const lease=await runtime.begin({directory,sessionID,userMessageID,messageID:`${userMessageID}_reply`,callID:`call_${userMessageID}`});
+   await runtime.claimLease({directory,token:lease.token,kind:'process'});await fs.writeFile(path.join(lease.viewDirectory,'undone.txt'),text);
+   await fs.writeFile(path.join(path.dirname(lease.viewDirectory),'termination.json'),JSON.stringify({terminated:true,confined:true,exitCode:0,cancelled:false}),{flag:'wx',mode:0o600});
+   await runtime.finish({directory,token:lease.token});await runtime.cleanupLease({directory,token:lease.token});return lease.token;
+  };
+  await edit('ses_undone','msg_one','one\n');await edit('ses_undone','msg_two','two\n');
+  await runtime.registerPrompt({directory,sessionID:'ses_undone',userMessageID:'msg_three'});
+  const undo=await runtime.prepareRevert({directory,sessionID:'ses_undone',messageID:'msg_two'});
+  for(const [expectedPhase,phase] of [['prepared','stopped'],['stopped','conversation'],['conversation','files']])
+   await runtime.updateTransaction({directory,transactionID:undo.id,expectedPhase,phase,...phase==='stopped'?{boundaries:[{id:'ses_undone',revert:null}]}:{}});
+  await runtime.settleRevert({directory,transactionID:undo.id,commit:true});
+  await runtime.registerPrompt({directory,sessionID:'ses_undone',userMessageID:'msg_four'});
+  const token=await edit('ses_shell','msg_shell','shell\n');await runtime.drain();
+  const root=path.join(launch.webDataDirectory,'harness','session-mutations',changeKey(directory)),db=await openChangeStore(root,path.join(root,'git')),key=`leases/${changeKey(token)}.json`;
+  db.set(key,{...await db.get(key),nativeShellJob:{jobID:'sh_ended',command:'sleep 2',notificationID:'msg_shell_ended'}});await db.commit();
+ }finally{await hosts.close();}
+ // The check `application.js` runs before it serves anything.
+ const boot=()=>createRuntimeBundleStore({controlRoot:u.controlRoot,allowRecoveredInputStartup:true,runMigration:async()=>{throw Error('fixture no migration');},
+  withQuiescedSource:async()=>{throw Error('fixture no checkpoint');},verifyArtifacts:async()=>{}}).verify({bundleID:u.binding().descriptor.bundleID,phase:'resume'});
+ return {u,native,boot};
+};
+const lostMessageCodes=()=>[...new Set(readStartupFindings().filter(row=>row.scope==='bundle_verifier'||row.key?.startsWith('leases/')||row.key?.startsWith('prompts/')).map(row=>row.code))].sort();
+test('undo over two messages, and Stop after a background shell ended, never hold back a start, the upgrade or a rollback',async()=>{
+ const {u,native,boot}=await lostMessagesFixture('upgrade-lost-messages'),before=u.binding();
+ const quiet=()=>{expect(lostMessageCodes()).toEqual(['bundle_shell_notice_undelivered','bundle_undone_message_removed']);expect(startupNotices()).toEqual([]);};
+ resetStartupFindings();await expect(boot()).resolves.toMatchObject({integrity:'verified'});quiet();
+ await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
+ const after=u.binding();expect(after.selection).toMatchObject({previousBundleID:before.descriptor.bundleID,transition:'activate'});
+ expect(native(db=>db.prepare('SELECT id FROM session_message WHERE session_id=? ORDER BY seq').all('ses_undone').map(row=>row.id))).toEqual(['msg_one','msg_one_reply','msg_four']);
+ resetStartupFindings();await expect(boot()).resolves.toMatchObject({integrity:'verified'});quiet();
+ await createRuntimeBundleStore({controlRoot:u.controlRoot,runMigration:async()=>{throw Error('fixture no migration');},captureCredentials,reconcileRollback:reconciledCredentials,readProcessIdentity:()=>null,
+  verifyArtifacts:({launch})=>verifyPinned({manifestPath:launch.artifactManifestPath,manifestSha256:launch.artifactManifestSha256}),
+  withQuiescedSource:(source,action)=>u.f.withQuiescedSource(source,action,u.controlRoot)}).rollback({targetBundleID:before.descriptor.bundleID,expectedRevision:after.selection.revision});
+ expect(u.binding().selection).toMatchObject({selectedBundleID:before.descriptor.bundleID,transition:'rollback',reconciliationRequired:false});await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+},60_000);
+test('a loss nothing explains is reported in the app, and only a copy that lost more than its source is refused',async()=>{
+ const {u,native,boot}=await lostMessagesFixture('upgrade-unexplained-loss'),before=u.binding();
+ // An older database put back: msg_one is gone from it and no undo says why.
+ native(db=>db.prepare("DELETE FROM session_message WHERE id IN ('msg_one','msg_one_reply')").run());
+ resetStartupFindings();await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+ expect(lostMessageCodes()).toContain('bundle_message_reference_lost');expect(startupNotices().length).toBeGreaterThan(0);
+ // The copy comes out without msg_four, which its source still has.
+ let short=0;const mkdir=fs.mkdir,lossy=vi.spyOn(fs,'mkdir').mockImplementation(async(target,...rest)=>{
+  if(!short&&path.basename(String(target))==='sources'&&String(target).startsWith(path.join(u.controlRoot,'bundles')))
+   short=native(db=>db.prepare("DELETE FROM session_message WHERE id='msg_four'").run().changes,path.join(path.dirname(String(target)),'opencode','opencode.db'));
+  return mkdir(target,...rest);
+ });
+ try{await u.launch(u.pinned);}finally{lossy.mockRestore();}
+ expect(short).toBe(1);expect(readStartupBundleUpgradeFailure()).toBe('bundle_message_reference_lost');recordStartupBundleUpgradeFailure(null);
+ expect(u.binding().selection).toEqual(before.selection);await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+ // What is missing in both holds nothing back.
+ await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
+ expect(u.binding().selection).toMatchObject({previousBundleID:before.descriptor.bundleID});await expect(boot()).resolves.toMatchObject({integrity:'verified'});
 },60_000);
 const artifactFields=({controllerBinary,writerBinary,artifactManifestPath,artifactManifestSha256,...data})=>data;
 const repairPinnedController=async(release,text)=>{

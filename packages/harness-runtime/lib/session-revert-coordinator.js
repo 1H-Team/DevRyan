@@ -92,6 +92,9 @@ export function createSessionRevertCoordinator({ runtime, conversation, executio
             await conversation.assertOpen?.({ directory, sessionID: target.id });
             // Native snapshots cannot be converted into exact owned history.
             if (session.revert && session.revert.fileRestore !== false) throw failure('mutation_history_unavailable');
+            // A redo brings back the edits of the messages this marker hides. Without it (an older
+            // database put back) those messages may be gone, and their edits must not return alone.
+            if (tx.redo && session.revert?.messageID !== target.targetMessageID) throw failure('mutation_history_unavailable');
             boundaries.push({ id: target.id, revert: session.revert
               ? { messageID: session.revert.messageID, partID: session.revert.partID, fileRestore: false } : null });
           }

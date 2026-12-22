@@ -60,7 +60,7 @@ export async function rehearseBundleStartup({ controlRoot = defaultControlRoot()
       const result = await inspectBundleHarness(web, { sourceWebDataDirectory: launch.webDataDirectory,
         sessionIDs: ids('SELECT id FROM session_v2'), messageIDs: ids('SELECT id FROM session_message'),
         verifiedContinuations, nativeUsers: nativeUsers(db), verifiedCancellations: verifiedNativeUserCancellations(db),
-        archivedSessionIDs: ids('SELECT id FROM session_v2 WHERE time_archived IS NOT NULL ORDER BY id'),
+        lost: 'report', archivedSessionIDs: ids('SELECT id FROM session_v2 WHERE time_archived IS NOT NULL ORDER BY id'),
       });
       for (const row of result.findings) log(`[rehearsal] isolated ${row.code} ${row.ledger}/${row.key}`);
       log(`[rehearsal] passed: bundle ${selectedBundleID} starts with this checkout (${result.findings.length} isolated records)`);

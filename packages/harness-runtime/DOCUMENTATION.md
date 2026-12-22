@@ -650,7 +650,10 @@ capability and a confined execution owner. It persists target-tree fences,
 previous conversation boundaries and phases before changing native history.
 Conversation failures restore only those boundaries; after the file commit
 decision, recovery proceeds forward. Revert disables recorded operations and
-Redo reactivates them. No project publication lock is held during cancellation.
+Redo reactivates them. A Redo needs the marker its Revert set: without it (an
+older database put back) the hidden messages may be gone, and it is refused with
+`mutation_history_unavailable` before any file is written. No project publication
+lock is held during cancellation.
 Absent exact history, incompatible runtime and unconfirmed termination are
 distinct errors. The declarations adjacent to these modules define the host
 contract.

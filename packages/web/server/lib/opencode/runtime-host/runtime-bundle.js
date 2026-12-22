@@ -453,6 +453,9 @@ export function createRuntimeBundleStore(options) {
         const source = await readBundleJSON(value.migrationReceiptPath+'.source.json');
         if (!isRecord(source) || !isRecord(source.inventory)) throw fail('bundle_migration_evidence_invalid');
         const selected=phase==='resume' && allowOwnedContinuations ? await readSelected() : null;
+        // A copy, checked before anything can run in it, may miss only what its source missed
+        // as well. A bundle that may have run since answers for its own history.
+        const lost=phase==='prepared'?baseline.harness.lost:'report';
         // Only a clone's quiesced source tolerates notices the copy leaves behind.
         const setAside=cloneSource&&phase==='resume'&&!allowOwnedContinuations?undeliverableInboxIDs(db):[];
         let verifiedContinuations;
@@ -475,7 +478,7 @@ export function createRuntimeBundleStore(options) {
         });
         await inspectHarness(value.launch.webDataDirectory,{projectMap:value.projectMap,preservedRefs,
           sessionIDs:graph.sessionIDs,messageIDs:graph.nativeMessageIDs,verifiedContinuations,nativeUsers,
-          verifiedCancellations:verifiedNativeUserCancellations(db),archivedSessionIDs:archivedSessions(db)});
+          verifiedCancellations:verifiedNativeUserCancellations(db),archivedSessionIDs:archivedSessions(db),lost});
         if (phase==='resume') assertBundlePendingInput(db,verifiedContinuations,setAside);
       }
     } finally { db.raw.close(); }
@@ -538,7 +541,7 @@ export function createRuntimeBundleStore(options) {
       const db=sqlite(source.launch.opencodeDatabasePath);let harness;
       try{
         const sessionIDs=db.all('SELECT id FROM session_v2').map(row=>row.id),messageIDs=db.all('SELECT id FROM session_message').map(row=>row.id);
-        harness=await inspectHarness(source.launch.webDataDirectory,{sessionIDs,messageIDs,archivedSessionIDs:archivedSessions(db)});
+        harness=await inspectHarness(source.launch.webDataDirectory,{sessionIDs,messageIDs,archivedSessionIDs:archivedSessions(db),lost:'report'});
         const setAside=undeliverableInboxIDs(db);
         await timeStartupPhase('bundle_database_checkpoint',()=>operations.withSqliteOutput(path.join(root,'opencode','opencode.db'),file=>{
           db.backup(file);dropUndeliverableInbox(file,setAside);}));

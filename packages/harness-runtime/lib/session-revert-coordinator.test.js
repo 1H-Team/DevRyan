@@ -206,3 +206,59 @@ test('a session its conversation owner refuses keeps its state: no durable fence
   await expect(f.create().redo(input)).rejects.toMatchObject(refusal); await settled('before');
   fenced.clear(); delete f.conversation.assertOpen; await f.create().redo(input); await settled('after');
 }, 60_000);
+
+test('undo and redo restore the right files, or refuse before writing, in a session that lost messages', async () => {
+  const lines = (...values) => values.map((value) => `${value}\n`).join('');
+  const chat = async () => {
+    const f = await fixture(), messages = new Set(); await f.write(lines('start'));
+    const revert = f.conversation.revert;
+    f.conversation.revert = async (input) => {
+      if (!messages.has(input.messageID)) throw Object.assign(new Error('Message not found'), { code: 'message_not_found' });
+      return revert(input);
+    };
+    // What OpenCode does with a new prompt: the undone messages go for good, and so does the marker.
+    const say = async (id, text) => {
+      const marker = f.sessions.get('a').revert?.messageID;
+      if (marker) { const kept = [...messages]; for (const gone of kept.slice(kept.indexOf(marker))) messages.delete(gone); }
+      f.sessions.set('a', { id: 'a', directory: f.directory }); messages.add(id);
+      if (text === undefined) return f.runtime.registerPrompt({ directory: f.directory, sessionID: 'a', userMessageID: id });
+      const lease = await f.runtime.begin({ directory: f.directory, sessionID: 'a', userMessageID: id, messageID: `${id}-reply`, callID: `${id}-call` });
+      await fs.appendFile(path.join(lease.viewDirectory, 'x'), lines(text)); await f.runtime.finish({ directory: f.directory, token: lease.token });
+    };
+    const input = (messageID) => ({ directory: f.directory, sessionID: 'a', ...(messageID ? { messageID } : {}) });
+    const refused = async (action) => {
+      const file = await f.read(), session = f.sessions.get('a');
+      await expect(action()).rejects.toBeDefined();
+      expect(await f.read()).toBe(file); expect(f.sessions.get('a')?.revert).toEqual(session.revert);
+      expect(await f.runtime.pendingTransactions({ directory: f.directory })).toEqual([]);
+    };
+    return { ...f, messages, say, refused, undo: (id) => f.create().revert(input(id)), redo: () => f.create().redo(input()) };
+  };
+
+  // Undo over two messages, then a new prompt: 2 and 3 are gone from the conversation.
+  const undone = await chat();
+  for (const id of ['1', '2']) await undone.say(id, id);
+  await undone.say('3'); await undone.undo('2'); await undone.say('4', '4');
+  expect([...undone.messages]).toEqual(['1', '4']); expect(await undone.read()).toBe(lines('start', 1, 4));
+  await undone.refused(undone.redo);
+  await undone.undo('4'); expect(await undone.read()).toBe(lines('start', 1));
+  await undone.redo(); expect(await undone.read()).toBe(lines('start', 1, 4));
+  await undone.undo('1'); expect(await undone.read()).toBe(lines('start'));
+  await undone.redo(); expect(await undone.read()).toBe(lines('start', 1, 4));
+
+  // An older database put back: 2 is missing and no undo says why. Its edit is still in the file.
+  const older = await chat();
+  for (const id of ['1', '2']) await older.say(id, id);
+  older.messages.delete('2'); await older.say('3', '3');
+  await older.refused(() => older.undo('2'));
+  await older.undo('3'); expect(await older.read()).toBe(lines('start', 1, 2));
+  await older.redo(); expect(await older.read()).toBe(lines('start', 1, 2, 3));
+  await older.undo('1'); expect(await older.read()).toBe(lines('start'));
+  await older.redo(); expect(await older.read()).toBe(lines('start', 1, 2, 3));
+
+  // The same after an undo the older database knows nothing of: a redo would bring back 2's edit without 2.
+  const redo = await chat();
+  for (const id of ['1', '2']) await redo.say(id, id);
+  await redo.undo('2'); redo.messages.delete('2'); redo.sessions.set('a', { id: 'a', directory: redo.directory });
+  await redo.refused(redo.redo); expect(await redo.read()).toBe(lines('start', 1));
+}, 60_000);

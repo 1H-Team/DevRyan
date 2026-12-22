@@ -138,9 +138,26 @@ const registeredIdentityDirectories=async(readJSON,webDataDirectory,sourceWebDat
   }
   return registered;
 };
-/** Reads/reconciles the existing stores; it never creates an execution ledger. */
+// Ledger history that no longer runs, holds or decides anything. Refusing the
+// start over a message it names brings that message back to nobody.
+const settledRecord=(key,record)=>{
+  if(!isRecord(record))return false;
+  switch(key.slice(0,key.indexOf('/'))){
+    case 'prompts': return record.provisional===undefined;
+    case 'leases': return ['published','cancelled'].includes(record.state)&&!record.cleanupPending;
+    case 'transactions': return ['committed','cancelled'].includes(record.state);
+    case 'operations': return typeof record.active==='boolean';
+    case 'calls': return true;
+    case 'sessions': return !record.pending;
+    default: return false;
+  }
+};
+/** Reads/reconciles the existing stores; it never creates an execution ledger.
+ * `lost` says what a settled record may name that no longer exists: nothing (absent),
+ * `'report'` for a bundle that starts from its own state, or, for a fresh copy, the
+ * `lost` set its source returned: a copy may miss only what its source missed. */
 export async function inspectBundleHarness(webDataDirectory,{projectMap=[],relocate=false,checkpointID='checkpoint',sessionIDs,messageIDs,
-  sourceWebDataDirectory=webDataDirectory,preservedRefs,verifiedContinuations=[],nativeUsers=[],verifiedCancellations=[],archivedSessionIDs=[]}={}) {
+  sourceWebDataDirectory=webDataDirectory,preservedRefs,verifiedContinuations=[],nativeUsers=[],verifiedCancellations=[],archivedSessionIDs=[],lost}={}) {
   const collected = {sessions:new Set(),messages:new Set(),messageScopes:new Map(),messageSources:new Map(),sessionSources:new Map(),at:null}, refs = [];
   // Refuse only in-flight or foreign state. A defect in a terminal record or a
   // stray entry is a finding: identifiers only, reported by the caller. Moving
@@ -187,7 +204,9 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
       // Native history may clip reverted turns when a later user turn commits.
       // Excuse only reference paths bound to the durable revert, selected
       // operations, their leases and the persisted later user.
-      const clipped = new Map();
+      const clipped = new Map(), undone=new Set();
+      if(lost&&!relocate)for await(const {value:prompt} of store.entries('prompts'))
+        if(isRecord(prompt)&&prompt.reverted===true&&prompt.provisional===undefined)undone.add(canonicalJSON([prompt.sessionID,prompt.messageID]));
       if(!relocate && messageIDs) for(const proof of verifiedCancellations){
         if(!containsPath(meta.directory,proof.directory)||messageIDs.includes(proof.id))continue;
         const key=`prompts/${changeKey(`${proof.sessionID}\0${proof.id}`)}.json`,prompt=await store.get(key);
@@ -357,10 +376,13 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
         }
         // A cancelled-call marker only blocks a late start of that call. It is
         // history, so a message or session it names that is gone is reported.
-        if (key.startsWith('cancelled-calls/')) {
+        const history=Boolean(lost)&&!relocate&&settledRecord(key,record);
+        if (history || key.startsWith('cancelled-calls/')) {
           const named={sessions:new Set(),messages:new Set(),messageScopes:new Map()};
-          references(record,named);
-          tombstones.push({ledger:entry.name,key,named});
+          references(record,named,null,history?promptException??shellException??clipped.get(key):undefined,[],/^transactions\/[a-f0-9]{64}\.json$/.test(key));
+          const scope=record.scope??record.effectScope, turnUndone=isRecord(scope)&&undone.has(canonicalJSON([scope.sessionID,scope.userMessageID]));
+          tombstones.push({ledger:entry.name,key,named,notice:history&&key.startsWith('leases/')?record.nativeShellJob?.notificationID:undefined,
+            undone:(id,owners)=>turnUndone||[...owners].every(owner=>undone.has(canonicalJSON([owner,id])))});
         } else {
           collected.at={ledger:entry.name,key};
           references(record,collected,null,promptException ?? shellException ?? clipped.get(key),[],/^transactions\/[a-f0-9]{64}\.json$/.test(key));
@@ -481,10 +503,25 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
   if (messageIDs) for (const id of collected.messages) if (!messageIDs.includes(id)
     && ![...collected.messageScopes.get(id)].every(owner=>owner===null ? removed.messages.has(id) : removed.sessions.has(owner)))
     throw bundleFailure('bundle_message_reference_lost',recordDetail(collected.messageSources?.get(id)));
-  for (const {ledger,key,named} of tombstones) {
-    if (sessionIDs && [...named.sessions].some(id=>!sessionIDs.includes(id) && !removed.sessions.has(id))) finding('bundle_session_reference_lost',ledger,key);
-    if (messageIDs && [...named.messages].some(id=>!messageIDs.includes(id)
-      && ![...named.messageScopes.get(id)].every(owner=>owner===null ? removed.messages.has(id) : removed.sessions.has(owner)))) finding('bundle_message_reference_lost',ledger,key);
+  const missing={sessions:new Set(),messages:new Set()}, inSource=isRecord(lost)?{sessions:new Set(lost.sessions),messages:new Set(lost.messages)}:null;
+  const gone=(kind,code,ids,{ledger,key})=>{
+    for(const id of ids){missing[kind].add(id);if(inSource&&!inSource[kind].has(id))throw bundleFailure(code,recordDetail({ledger,key}));}
+  };
+  const existingSessions=new Set(sessionIDs), existingMessages=new Set(messageIDs);
+  for (const row of tombstones) {
+    const {ledger,key,named,notice,undone}=row;
+    const sessions=sessionIDs?[...named.sessions].filter(id=>!existingSessions.has(id) && !removed.sessions.has(id)):[];
+    const messages=messageIDs?[...named.messages].filter(id=>!existingMessages.has(id)
+      && ![...named.messageScopes.get(id)].every(owner=>owner===null ? removed.messages.has(id) : removed.sessions.has(owner))):[];
+    gone('sessions','bundle_session_reference_lost',sessions,row);gone('messages','bundle_message_reference_lost',messages,row);
+    if(sessions.length)finding('bundle_session_reference_lost',ledger,key);
+    // Stop drops the queued notice of a background shell that had ended, and a new
+    // prompt after an undo makes OpenCode delete the undone messages: nothing is wrong then.
+    const unnoticed=messages.filter(id=>id!==notice), unexplained=unnoticed.filter(id=>!undone?.(id,named.messageScopes.get(id)));
+    if(unnoticed.length<messages.length)finding('bundle_shell_notice_undelivered',ledger,key);
+    if(unexplained.length<unnoticed.length)finding('bundle_undone_message_removed',ledger,key);
+    if(unexplained.length)finding('bundle_message_reference_lost',ledger,key);
   }
-  return {refs,sessionReferences:[...collected.sessions].sort(),messageReferences:[...collected.messages].sort(),findings};
+  return {refs,sessionReferences:[...collected.sessions].sort(),messageReferences:[...collected.messages].sort(),findings,
+    ...(lost?{lost:{sessions:[...missing.sessions].sort(),messages:[...missing.messages].sort()}}:{})};
 }
