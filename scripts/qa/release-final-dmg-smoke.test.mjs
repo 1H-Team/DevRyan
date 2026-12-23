@@ -127,7 +127,7 @@ test('a quit is clean only when the app ended every process itself, on every qui
 });
 
 test('a quit names what it had to signal by role and executable name, and grades an unknown one as before', () => {
-  const cleanup = { exitCode: 0, exitSignal: null, signals: [
+  const cleanup = { exitCode: 0, exitSignal: null, parentSignals: [{ signal: 'SIGINT', at: 1000 }], exitAt: 3400, signals: [
     { pid: 10, startIdentity: 's1', signal: 'SIGTERM', name: 'gpgconf' }, { pid: 11, startIdentity: 's2', signal: 'SIGTERM', name: 'devryan-edge' },
     { pid: 10, startIdentity: 's1', signal: 'SIGKILL', name: 'gpgconf' }, { pid: 12, startIdentity: 's3', signal: 'SIGTERM', name: null }] };
   const left = [{ pid: 20, parentPid: 1, role: 'other', executable: '<root0>/helper --token=synthetic' }];
@@ -135,7 +135,8 @@ test('a quit names what it had to signal by role and executable name, and grades
   assert.deepEqual(record, { signalled: ['unknown', 'edge', 'unknown', 'unknown'],
     signalledProcesses: [{ role: 'unknown', name: 'gpgconf', signal: 'SIGTERM' }, { role: 'edge', name: 'devryan-edge', signal: 'SIGTERM' },
       { role: 'unknown', name: 'gpgconf', signal: 'SIGKILL' }, { role: 'unknown', name: null, signal: 'SIGTERM' }],
-    left: ['other'], killed: ['other'], killedProcesses: [{ role: 'other', name: 'helper', signal: 'SIGKILL' }], exitCode: 0, exitSignal: null });
+    left: ['other'], killed: ['other'], killedProcesses: [{ role: 'other', name: 'helper', signal: 'SIGKILL' }], exitCode: 0, exitSignal: null, exitMs: 2400 });
+  assert.equal(quitRecord({ cleanup: { ...cleanup, parentSignals: [] }, roles: new Map(), left: [] }).exitMs, null, 'gone before it was signalled');
   assert.equal(quitsClean([record]), false);
   // A name excuses nothing: one unknown process the harness signalled still fails the quit.
   assert.equal(quitsClean([quitRecord({ cleanup: { ...cleanup, signals: [cleanup.signals[0]] }, roles: new Map(), left: [] })]), false);

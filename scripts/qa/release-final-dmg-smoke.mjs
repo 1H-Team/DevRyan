@@ -135,13 +135,17 @@ export function oneDmgContract(names, expected) {
  * shutdown and what it killed because it still ran from the run root, each by
  * role and executable name (process-ownership.mjs), never arguments or
  * environment. `quitsClean` grades the roles; a name excuses nothing.
+ * `exitMs` is the time from the SIGINT to the app's own exit, null when the
+ * app was gone before it was signalled.
  */
 export function quitRecord({ cleanup, roles, left, leftNames = new Map() }) {
   const role = row => roles.get(row.pid) ?? 'unknown';
+  const askedAt = cleanup.parentSignals?.[0]?.at;
   return { signalled: cleanup.signals.map(role), signalledProcesses: cleanup.signals.map(row => ({ role: role(row), name: row.name ?? null, signal: row.signal })),
     left: left.map(row => row.role), killed: left.map(row => row.role),
     killedProcesses: left.map(row => ({ role: row.role, name: leftNames.get(row.pid) ?? null, signal: 'SIGKILL' })),
-    exitCode: cleanup.exitCode, exitSignal: cleanup.exitSignal };
+    exitCode: cleanup.exitCode, exitSignal: cleanup.exitSignal,
+    exitMs: askedAt && cleanup.exitAt ? cleanup.exitAt - askedAt : null };
 }
 
 /**
