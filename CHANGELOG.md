@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 - Fix the local server not shutting down properly when the terminal or program that read its log is gone.
+- Terminal: keep about 10,000 lines to scroll back through instead of a few hundred.
+- Terminal: after a dropped connection or a reopened page, show what was missed once, with the program's screen as it was. The last output and the exit code of a program that ended while you were away stay readable for 30 minutes.
+- Terminal: a window that stops reading no longer slows the program down or fills the server's memory.
+- Terminal: a new window size reaches the program in order with what you type.
+- Keep a copy of the desktop app's drafts, queued messages, pinned sessions and shortcuts in the data folder of the DevRyan server the app is connected to, so that a later version of the app can take them over. Nothing reads the copy yet.
 
 ## [2.0.16] - 2026-12-22
 
