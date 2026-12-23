@@ -325,6 +325,29 @@ describe('fs mutation routes', () => {
     expect(response.headers['content-disposition']).toContain("filename*=UTF-8''r%C3%A9sum%C3%A9-%E8%B3%87%E6%96%99.txt");
   });
 
+  it.each(['read', 'raw'])('refuses a file whose folder became a link after the check: %s', async (route) => {
+    const folder = path.join(workspace, 'folder');
+    const target = path.join(folder, 'a.txt');
+    await mkdir(folder);
+    await writeFile(target, 'mine', 'utf8');
+    await writeFile(path.join(outsideDir, 'a.txt'), 'elsewhere', 'utf8');
+    const app = createApp({ workspace, configRoot });
+    const read = () => request(app).get(`/api/fs/${route}`).query({ path: target });
+    expect((await read()).status).toBe(200);
+    const { stat, rename } = fs.promises;
+    const spy = vi.spyOn(fs.promises, 'stat').mockImplementationOnce(async (...args) => {
+      const stats = await stat(...args);
+      await rename(folder, path.join(workspace, 'before'));
+      await symlink(outsideDir, folder);
+      return stats;
+    });
+    const response = await read();
+    spy.mockRestore();
+    expect(response.status).toBe(403);
+    expect(await readFile(target, 'utf8')).toBe('elsewhere');
+    expect(String(response.text ?? response.body)).not.toContain('elsewhere');
+  });
+
   it('serves only the exact path and principal accepted by an assistant image grant', async () => {
     const target = path.join(outsideDir, 'generated.png');
     await writeFile(target, Buffer.from([1, 2, 3]));

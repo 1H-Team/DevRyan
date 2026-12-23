@@ -288,7 +288,8 @@ folders are gone. The last part may be a symbolic link: Git handles the link
 itself, and `getFileDiff` shows the path it names, as Git stores it.
 
 Use what it returns: `pathspec` for Git's arguments, `relative` for
-`diff --no-index`, `absolute` for the disk. `pathspec` starts with `:(literal)`,
+`diff --no-index`, `absolute` for the disk. Read a file's content only from `real`,
+with `openRealFile` or `readRealFile` (`../fs/real-file.js`). `pathspec` starts with `:(literal)`,
 so a name never works as a pattern. `GIT_LITERAL_PATHSPECS` is not set, because
 hooks inherit it and may use patterns of their own.
 

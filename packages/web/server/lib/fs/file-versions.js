@@ -8,8 +8,11 @@ const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const stamp = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.mode].join(':');
 const stale = () => Object.assign(new Error('File changed on disk. Reload it before saving.'), { code: 'FILE_VERSION_CONFLICT', status: 409 });
 
-export async function readVersionedFile(file) {
-  const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+const openFile = (file) => fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+
+/** A caller that checked the real path passes `openRealFile` (./real-file.js). */
+export async function readVersionedFile(file, { open = openFile } = {}) {
+  const handle = await open(file);
   try {
     const before = await handle.stat({ bigint: true });
     if (!before.isFile()) throw Object.assign(new Error('Specified path is not a file'), { status: 400 });

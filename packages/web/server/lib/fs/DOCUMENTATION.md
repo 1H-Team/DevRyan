@@ -6,6 +6,7 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
 ## Entrypoints and structure
 - `packages/web/server/lib/fs/routes.js`: route registration and runtime-owned state for `/api/fs/*` endpoints.
 - `packages/web/server/lib/fs/git-read-cache.js`: deterministic in-memory cache for exact allowlisted Git read commands issued through foreground `/api/fs/exec`.
+- `packages/web/server/lib/fs/real-file.js`: `openRealFile` and `readRealFile` open a file by its checked real path and refuse it if a link has been put into that path since (macOS `O_NOFOLLOW_ANY`; Linux compares the kernel's name of the open file; elsewhere the path is checked again after opening). `read`, `raw` and the Git service read through it. Writes do not.
 - `packages/web/server/lib/fs/search.js`: fuzzy filesystem search runtime used by non-FS routes (for example project icon discovery).
 - `packages/web/server/lib/fs/watch.js`: shared watch hub and SSE handler behind `GET /api/fs/watch`.
 

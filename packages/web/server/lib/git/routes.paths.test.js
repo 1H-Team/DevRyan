@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, promises, realpathSync } from 'node:fs';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -205,5 +205,32 @@ describe('Git paths from requests', () => {
     expect(await readFile(path.join(project, 'file.txt'), 'utf8')).toBe('two\n');
     await send('post', 'checkout', { branch: 'next' }).expect(200);
     expect(git('branch', '--show-current').trim()).toBe('next');
+  });
+
+  it('does not read a file whose folder became a link after the check', async () => {
+    const folder = path.join(project, 'swapped');
+    await mkdir(folder);
+    await writeFile(path.join(folder, 'inner.txt'), 'mine\n');
+    expect((await send('get', 'file-diff', { path: 'swapped/inner.txt' })).body).toMatchObject({ modified: 'mine\n' });
+    const { lstat: original } = promises;
+    const spy = vi.spyOn(promises, 'lstat').mockImplementation(async (file, ...rest) => {
+      const stats = await original(file, ...rest);
+      if (file === path.join(folder, 'inner.txt')) {
+        spy.mockRestore();
+        await rename(folder, path.join(project, 'before'));
+        await symlink(inRoot('folder'), folder);
+      }
+      return stats;
+    });
+    const response = await send('get', 'file-diff', { path: 'swapped/inner.txt' });
+    expect(await readFile(path.join(folder, 'inner.txt'), 'utf8')).toBe('elsewhere\n');
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(response.text).not.toContain('elsewhere');
+  });
+
+  it('counts a new link as the one line that Git stores', async () => {
+    await writeFile(inRoot('outside.txt'), 'elsewhere\n'.repeat(7));
+    const { body } = await send('get', 'status', {}, repository);
+    expect(body.diffStats['app/link']).toMatchObject({ insertions: 1, deletions: 0 });
   });
 });

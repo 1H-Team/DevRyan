@@ -29,9 +29,10 @@ const realFolder = async (folder) => {
 /**
  * Resolves `filePath` against the project's folder, or throws a 400 error.
  * `relative` is the plain path, `pathspec` the same path for Git's arguments
- * (a name is only a name, never a pattern), `absolute` its place on disk.
- * The last part may be a symbolic link: Git handles the link itself, so a
- * caller that reads `absolute` must not follow it.
+ * (a name is only a name, never a pattern), `absolute` its place on disk and
+ * `real` the same place by its folder's real path. The last part may be a
+ * symbolic link: Git handles the link itself. Read the file only from `real`,
+ * with ../fs/real-file.js, which refuses a link.
  */
 export const resolveProjectPath = async (directory, filePath) => {
   if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) throw invalidArgument('Invalid file path');
@@ -39,11 +40,14 @@ export const resolveProjectPath = async (directory, filePath) => {
   const absolute = path.resolve(project, filePath);
   const relative = path.relative(project, absolute);
   let inside = isInside(relative) && !isGitData(relative);
+  let real = absolute;
   if (inside) {
     try {
       const home = await fsp.realpath(project);
-      const real = relative ? path.relative(home, await realFolder(path.dirname(absolute))) : '';
-      inside = isInside(real) && !isGitData(real) && !isGitData(home);
+      const folder = relative ? await realFolder(path.dirname(absolute)) : home;
+      const place = path.relative(home, folder);
+      inside = isInside(place) && !isGitData(place) && !isGitData(home);
+      real = relative ? path.join(folder, path.basename(absolute)) : home;
     } catch {
       // A project folder that is gone is reported by the Git command itself.
       inside = !relative;
@@ -54,7 +58,7 @@ export const resolveProjectPath = async (directory, filePath) => {
     throw Object.assign(new Error('File not found'), { code: 'GIT_INVALID_ARGUMENT', statusCode: 404 });
   }
   const name = relative || '.';
-  return { absolute, relative: name, pathspec: `:(literal)${name}` };
+  return { absolute, real, relative: name, pathspec: `:(literal)${name}` };
 };
 
 /**

@@ -1,5 +1,6 @@
 import { resolveDevRyanDataRoot } from '@devryan/shared-runtime/node/data-root.js';
 import { readVersionedFile, writeVersionedFile } from './file-versions.js';
+import { openRealFile, readRealFile } from './real-file.js';
 import { createDeterministicGitReadCache } from './git-read-cache.js';
 import { createFsWatchHandler, createFsWatchHub, FS_WATCH_MAX_DIRECTORIES } from './watch.js';
 import { isProtectedDotenvPath, shouldHideProtectedDotenv } from '../multi-user/dotenv-visibility.js';
@@ -964,7 +965,7 @@ export const registerFsRoutes = (app, dependencies) => {
         return res.status(400).json({ error: 'Specified path is not a file' });
       }
 
-      const result = await readVersionedFile(canonicalPath);
+      const result = await readVersionedFile(canonicalPath, { open: openRealFile });
       res.set('X-DevRyan-File-Version', result.version);
       res.set('X-DevRyan-File-Complete', result.complete ? '1' : '0');
       return res.type('text/plain').send(result.bytes.toString('utf8'));
@@ -1056,7 +1057,7 @@ export const registerFsRoutes = (app, dependencies) => {
         res.setHeader('Content-Disposition', formatContentDispositionAttachment(fileName));
       }
 
-      const content = await fsPromises.readFile(canonicalPath);
+      const content = await readRealFile(canonicalPath);
       res.setHeader('Cache-Control', 'no-store');
       return res.type(mimeType).send(content);
     } catch (error) {

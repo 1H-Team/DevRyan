@@ -1,7 +1,8 @@
 import { simpleGit } from 'simple-git';
 import { backgroundGitSignal, createGitReadCoordinator } from './read-coordinator.js';
 import { assertGitValue, assertOptionalGitValue, assertWorktreeAddArgs, gitFlags, invalidArgument } from './arguments.js';
-import { resolveProjectPath } from './project-path.js';
+import { openRealFile, readRealFile } from '../fs/real-file.js';
+import { hiddenPathspecs, resolveProjectPath } from './project-path.js';
 import { withoutAddressUser, withoutAddressUsers } from './remote-address.js';
 import { parsePushResult, pushHookFailureDetails, pushHookFailureSummary, pushRejectedMessage, scrubGitOutput } from './push-result.js';
 import { currentHunkPatch } from './hunk-validation.js';
@@ -1886,6 +1887,7 @@ export async function getStatus(directory, options = {}) {
     const newFileStats = [];
 
     if (!lightMode) {
+      const realDirectory = await fsp.realpath(directoryPath);
       for (const file of status.files) {
         signal?.throwIfAborted();
         if (newFileStats.length >= MAX_NEW_FILE_STATS) {
@@ -1905,15 +1907,19 @@ export async function getStatus(directory, options = {}) {
           continue;
         }
 
-        const absolutePath = path.join(directoryPath, file.path);
-
         try {
-          const stat = await fsp.stat(absolutePath);
+          const absolutePath = path.join(realDirectory, file.path);
+          const stat = await fsp.lstat(absolutePath);
+          if (stat.isSymbolicLink()) {
+            // Git stores a link as one line, the path it names.
+            newFileStats.push({ path: file.path, insertions: 1, deletions: 0 });
+            continue;
+          }
           if (!stat.isFile() || stat.size > MAX_NEW_FILE_STAT_SIZE) {
             continue;
           }
 
-          const buffer = await fsp.readFile(absolutePath);
+          const buffer = await readRealFile(absolutePath);
           if (buffer.indexOf(0) !== -1) {
             newFileStats.push({
               path: file.path,
@@ -2197,9 +2203,9 @@ const parseIsBinaryFromNumstat = (raw) => {
   return added === '-' || deleted === '-';
 };
 
-const looksBinaryBySniff = async (absolutePath) => {
+const looksBinaryBySniff = async (realPath) => {
   try {
-    const handle = await fsp.open(absolutePath, 'r');
+    const handle = await openRealFile(realPath);
     try {
       const buffer = Buffer.alloc(BINARY_SNIFF_BYTES);
       const { bytesRead } = await handle.read(buffer, 0, BINARY_SNIFF_BYTES, 0);
@@ -2262,7 +2268,7 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
   const mimeType = isImage ? getImageMimeType(filePath) : null;
 
   if (!isImage) {
-    const isBinaryBySniff = link === null && await looksBinaryBySniff(target.absolute);
+    const isBinaryBySniff = link === null && await looksBinaryBySniff(target.real);
     const isBinary = isBinaryBySniff || (await isBinaryDiff(directoryPath, target, staged));
     if (isBinary) {
       return {
@@ -2303,13 +2309,13 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
   try {
     if (link !== null) {
       modified = isImage ? `data:${mimeType};base64,${Buffer.from(link).toString('base64')}` : link;
-    } else if ((await fsp.lstat(target.absolute)).isFile()) {
+    } else if ((await fsp.lstat(target.real)).isFile()) {
       if (isImage) {
         // For images, read as binary and convert to data URL
-        const buffer = await fsp.readFile(target.absolute);
+        const buffer = await readRealFile(target.real);
         modified = `data:${mimeType};base64,${buffer.toString('base64')}`;
       } else {
-        modified = await fsp.readFile(target.absolute, 'utf8');
+        modified = (await readRealFile(target.real)).toString('utf8');
       }
     }
   } catch (error) {
