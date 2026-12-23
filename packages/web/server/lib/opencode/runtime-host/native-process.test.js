@@ -42,7 +42,10 @@ test('startup failure attaches only bounded sanitized recognized stderr fields a
     await expect(start({ logFile })).rejects.toMatchObject({ code, startupDiagnostics: [row, { name: 'SchemaError' }] });
     expect(await fs.readFile(logFile, 'utf8')).not.toContain('private-secret');
   }, { id: 'boot', ok: false, error: { code, status: 503, message: 'private-secret' } },
-  'private-secret'.repeat(1000) + '\nlevel=error msg=response_schema_invalid name=HttpApiSchemaError schemaPath=data.[2].time.released token=private-secret\nname=SchemaError msg=private-secret schemaPath=settings.privateSecret\n');
+  'private-secret'.repeat(1000)
+    // Effect's default logger, which a controller fiber without a logger layer uses.
+    + '\n[06:45:49.356] ERROR (#843): request failed Error: native_configuration_location_unreviewed /Users/private-secret/project\n    at private-secret (/Users/private-secret/project/a.ts:1:2)'
+    + '\nlevel=error msg=response_schema_invalid name=HttpApiSchemaError schemaPath=data.[2].time.released token=private-secret\nname=SchemaError msg=private-secret schemaPath=settings.privateSecret\n');
 });
 
 test('typed catalog diagnostics preserve exact route intent without making availability a startup gate',async()=>{

@@ -1333,6 +1333,12 @@ The source config and database are not rewritten. This guard may remove a
 saved model from the picker; it does not establish that an installed incident
 was caused by an invalid model.
 
+The controller's stdout carries only its JSON-lines protocol; the host ends the
+controller at any other line. `controller-console.ts`, the first import of
+`controller-entry.ts`, sends every `console` write of that process to stderr,
+below all logger layers: a fiber without one (the server package's request
+fibers) uses Effect's default logger, which writes with `console.log`.
+
 `native-process.js` retains at most 4 KiB of controller stderr in memory. Raw
 stderr is never written to its lifecycle log or journal. After owned termination
 on startup failure, only sanitized recognized logfmt fields (`level`, fixed

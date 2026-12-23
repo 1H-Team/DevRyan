@@ -1,3 +1,4 @@
+import './controller-console.js';
 import {verifyNativeBootMigration} from './native-boot-migration.js';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
