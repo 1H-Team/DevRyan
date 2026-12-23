@@ -71,6 +71,13 @@ export const createGracefulShutdownRuntime = (dependencies) => {
       clearHealthCheckInterval(healthCheckInterval);
     }
 
+    // From here on nobody answers a WebSocket upgrade: the runtimes below take
+    // their handlers off the server, other upgrade listeners stay, and Node ends
+    // no such socket itself. The renderer reconnects its event stream at once, so
+    // an unanswered upgrade held server.close for the whole shutdown bound
+    // (closeAllConnections does not cover upgraded sockets).
+    getServer()?.on?.('upgrade', (_request, socket) => socket.destroy());
+
     const terminalRuntime = getTerminalRuntime();
     if (terminalRuntime) {
       try {

@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
+import net from 'node:net';
 
+import { createMessageStreamWsRuntime } from '../event-stream/runtime.js';
 import { createGracefulShutdownRuntime } from './shutdown-runtime.js';
 
 const createRuntime = (server, overrides = {}) => createGracefulShutdownRuntime({
@@ -153,6 +156,39 @@ describe('graceful shutdown runtime', () => {
     expect(server.closeAllConnections).toHaveBeenCalledTimes(1);
     expect(warnSpy).not.toHaveBeenCalledWith('Server close timeout reached, forcing shutdown');
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ends a WebSocket upgrade that arrives after the stream runtime closed, so it cannot hold the server open', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const server = createServer();
+    // The host keeps such listeners (access checks) for its whole life, so Node never ends an unanswered upgrade itself.
+    server.on('upgrade', () => {});
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const messageStreamRuntime = createMessageStreamWsRuntime({ server, wsClients: new Set(),
+      globalEventHub: { subscribeEvent: () => () => {}, subscribeStatus: () => () => {} } });
+    let late, lateClosed;
+    const runtime = createRuntime(server, {
+      shutdownTimeoutMs: 3000,
+      getMessageStreamRuntime: () => messageStreamRuntime,
+      // The renderer lost its stream and reconnects while the harness still drains.
+      getHarnessRuntime: () => ({ beginDrain: () => {}, drain: async () => {
+        late = net.connect(server.address().port, '127.0.0.1');
+        late.on('error', () => {});
+        late.resume();
+        lateClosed = once(late, 'close');
+        const arrived = once(server, 'upgrade');
+        late.write('GET /api/global/event/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+          + 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
+        await arrived;
+      } }),
+    });
+    try {
+      await runtime.gracefulShutdown({ exitProcess: false });
+      expect(warnSpy).not.toHaveBeenCalledWith('Server close timeout reached, forcing shutdown');
+      expect(server.listening).toBe(false);
+      await lateClosed;
+    } finally { late?.destroy(); server.close(); }
   });
 
   it('stops the active tunnel even when auth disposal fails', async () => {
