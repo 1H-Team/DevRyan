@@ -5,6 +5,7 @@ import path from 'node:path';
 import { GIT_READ_DIFF_FLAGS } from '@devryan/harness-runtime';
 
 import { assertGitValue } from './arguments.js';
+import { hiddenPathspecs } from './project-path.js';
 import { runGitCommand as runGitCommandUnqueued, runGitCommandOrThrow as runGitCommandOrThrowUnqueued } from './service.js';
 import { withGitIndexQueue } from './index-queue.js';
 const runGitCommandOrThrow = (directory, args, message, options) => withGitIndexQueue(directory, () => runGitCommandOrThrowUnqueued(directory, args, message, options));
@@ -158,12 +159,13 @@ const removeTempWorktree = async (repoRoot, tempWorktreePath) => {
 };
 
 const collectConflictDetails = async (tempWorktreePath) => {
+  const hidden = ['--', ...hiddenPathspecs()];
   const [status, unmerged, diff, meta, patch] = await Promise.all([
-    runGitCommand(tempWorktreePath, ['status', '--porcelain'], { read: true }),
-    runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U'], { read: true }),
-    runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS], { read: true }),
+    runGitCommand(tempWorktreePath, ['status', '--porcelain', ...hidden], { read: true }),
+    runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U', ...hidden], { read: true }),
+    runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS, ...hidden], { read: true }),
     runGitCommand(tempWorktreePath, ['show', '--no-patch', '--pretty=fuller', 'CHERRY_PICK_HEAD'], { read: true }),
-    runGitCommand(tempWorktreePath, ['show', ...GIT_READ_DIFF_FLAGS, 'CHERRY_PICK_HEAD'], { read: true }),
+    runGitCommand(tempWorktreePath, ['show', ...GIT_READ_DIFF_FLAGS, 'CHERRY_PICK_HEAD', ...hidden], { read: true }),
   ]);
   return {
     statusPorcelain: status.stdout || '',

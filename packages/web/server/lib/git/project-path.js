@@ -1,6 +1,7 @@
 // The rule for a path that a request names: it lies inside the project's
-// folder, by real path, and that folder is not a repository's own data. Every function of the Git service that takes such a
-// path resolves it here and uses only what comes back.
+// folder, by real path, and that folder is not a repository's own data. Every
+// function of the Git service that takes such a path resolves it here and uses
+// only what comes back.
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
@@ -55,3 +56,12 @@ export const resolveProjectPath = async (directory, filePath) => {
   const name = relative || '.';
   return { absolute, relative: name, pathspec: `:(literal)${name}` };
 };
+
+/**
+ * The pathspecs that leave environment files out of a diff or status for a role
+ * that must not see them; none for everyone else. They go after `--`, with or
+ * without other paths, for every such command that can cover a whole folder.
+ */
+export const hiddenPathspecs = () => (shouldHideProtectedDotenv(getRequestPrincipal())
+  ? ['.env', '.env.*'].map((name) => `:(top,exclude,icase,glob)**/${name}`)
+  : []);

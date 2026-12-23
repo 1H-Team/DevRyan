@@ -6,6 +6,7 @@ import { generatePullRequestDescriptionDirect } from './pr-description.js';
 import { BRANCH_NAME_MAX_OUTPUT_TOKENS, BRANCH_NAME_PROMPT_MAX_LENGTH, BRANCH_NAME_TIMEOUT_MS, buildBranchNamePrompt, normalizeBranchSlug } from './branch-name.js';
 import { createGitZenTextTransport } from './zen-text.js';
 import { assertGitValue } from './arguments.js';
+import { hiddenPathspecs } from './project-path.js';
 import { withoutAddressUser, withoutAddressUsers } from './remote-address.js';
 import { sshCommandKeyPath } from './ssh-command.js';
 import { requireManagedAssignedBranch } from '../multi-user/branch-authorization.js';
@@ -1174,7 +1175,7 @@ export function registerGitRoutes(app, {
         ? (async () => libraries.getRangeDiff(directory, { base, head, contextLines: 2 }))().catch(() => '')
         : Promise.resolve('');
       const statPromise = typeof libraries.runGitCommand === 'function'
-        ? (async () => libraries.runGitCommand(directory, ['diff', ...GIT_READ_DIFF_FLAGS, '--stat=120', '--no-color', '--end-of-options', `${base}...${head}`], { read: true }))()
+        ? (async () => libraries.runGitCommand(directory, ['diff', ...GIT_READ_DIFF_FLAGS, '--stat=120', '--no-color', '--end-of-options', `${base}...${head}`, '--', ...hiddenPathspecs()], { read: true }))()
           .then((result) => (result?.success ? result.stdout : ''))
           .catch(() => '')
         : Promise.resolve('');

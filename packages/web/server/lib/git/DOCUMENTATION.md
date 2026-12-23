@@ -292,6 +292,10 @@ Use what it returns: `pathspec` for Git's arguments, `relative` for
 so a name never works as a pattern. `GIT_LITERAL_PATHSPECS` is not set, because
 hooks inherit it and may use patterns of their own.
 
+A diff or status of a folder adds `hiddenPathspecs()` after `--`: for a managed
+developer it leaves `.env` and `.env.*` out, for everyone else it is empty. Do the
+same for every new command whose text can cover more than one named file.
+
 `revertFile` refuses the project's folder itself and leaves deleting to
 `git clean`, which keeps a repository inside the project. `routes.paths.test.js`
 runs every route that takes a path.

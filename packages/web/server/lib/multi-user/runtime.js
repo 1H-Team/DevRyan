@@ -446,7 +446,7 @@ const rewriteUrlQuery = async (req, principal, { translatePathFields = true } = 
 const rewriteBodyPaths = async (body, principal, { translatePathFields = true } = {}) => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return;
   const keys = [
-    'directory', 'cwd', 'root', 'workingDirectory', 'projectPath',
+    'directory', 'cwd', 'root', 'workingDirectory', 'projectPath', 'worktreeRoot',
     ...(translatePathFields ? ['path', 'oldPath', 'newPath'] : []),
   ];
   for (const key of keys) {

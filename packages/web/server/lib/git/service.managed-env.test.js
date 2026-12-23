@@ -331,4 +331,22 @@ describe.skipIf(process.platform === 'win32')('managed Git environment', () => {
     expect(await labels()).toEqual(expect.arrayContaining(['post-checkout', 'setup']));
     expect((await leaked()).length > 0).toBe(seesServer);
   });
+
+  it.each([
+    ['of a managed user from before the field existed', 'someone', {}, false],
+    ['of a managed user', 'someone', { managedOwner: true, projectRemoteOnly: true }, false],
+    ['of the local administrator from before the field existed', 'local-admin', {}, true],
+    ['of a local owner with another id', 'someone', { managedOwner: false, projectRemoteOnly: false }, true],
+  ])('a receipt %s may name a further remote: %s %o %s', async (_, ownerId, metadata, allowed) => {
+    const directory = await createRepository();
+    const runtime = configureWorktreeBootstrapRuntime({ store: createRecordStore({ directory: path.join(root, 'operations') }) });
+    const { receipt } = await runtime.beginOperation({
+      idempotencyKey: 'further-remote', ownerId, directory,
+      metadata: { primaryWorktree: directory, ensureRemoteName: 'further', ensureRemoteUrl: path.join(root, 'origin.git'), fetchRemote: 'further', ...metadata },
+    });
+    await runtime.queue(receipt.operationId);
+    await runtime.drain();
+    const { stdout } = await git(directory, ['remote']);
+    expect(stdout.split('\n').includes('further')).toBe(allowed);
+  });
 });

@@ -15,8 +15,9 @@ import { createNativeConsumerFixture } from '../opencode/test-native-consumer-cl
 import { createSessionVault } from './vault.js';
 import { createRecordStore } from '@devryan/harness-runtime';
 import { registerGitRoutes } from '../git/routes.js';
-import { configureWorktreeBootstrapRuntime, getOpenCodeDataPath } from '../git/service.js';
+import { configureWorktreeBootstrapRuntime, getOpenCodeDataPath, getRangeDiff } from '../git/service.js';
 import { createDotenvVisibilityMiddleware } from './dotenv-visibility.js';
+import { runWithRequestPrincipal } from './request-context.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -935,6 +936,49 @@ describe('Git routes behind the access gate', () => {
       await git(repositoryPath, 'worktree', 'remove', '--force', created.body.path);
     }
   }, 30_000);
+
+  it.each([['developer', 403], ['senior_developer', 403], ['admin', 200]])('checks both folders of a worktree for a %s', async (role, elsewhere) => {
+    const { root, repositoryPath, send } = await createGitHarness(role);
+    const check = (values) => send('post', 'validate-directory', values);
+    expect((await check({ directory: repositoryPath, worktreeRoot: repositoryPath })).status).toBe(200);
+    for (const folder of [root, path.join(repositoryPath, '..', path.basename(root))]) {
+      expect((await check({ directory: repositoryPath, worktreeRoot: folder })).status, folder).toBe(elsewhere);
+      expect((await check({ directory: folder, worktreeRoot: repositoryPath })).status, folder).toBe(elsewhere);
+    }
+  });
+
+  it.each([['developer', false], ['senior_developer', false], ['admin', true]])('shows a %s the environment files in a diff: %s', async (role, shown) => {
+    const { repositoryPath, send } = await createGitHarness(role);
+    await fs.mkdir(path.join(repositoryPath, 'folder'));
+    const files = ['.env', 'folder/.env', 'folder/.ENV.local'];
+    for (const file of files) await fs.writeFile(path.join(repositoryPath, file), 'NAME=before\n');
+    await fs.writeFile(path.join(repositoryPath, 'folder/plain.txt'), 'before\n');
+    await git(repositoryPath, 'add', '-f', ...files, 'folder/plain.txt');
+    await git(repositoryPath, '-c', 'user.name=T', '-c', 'user.email=t@example.test', 'commit', '-qm', 'files');
+    for (const file of files) await fs.writeFile(path.join(repositoryPath, file), 'NAME=made-up-value\n');
+    await fs.writeFile(path.join(repositoryPath, 'folder/plain.txt'), 'after\n');
+    const read = async (staged) => {
+      for (const file of ['folder', '.']) {
+        const response = await send('get', 'diff', { path: file, staged });
+        expect(response.status, response.text).toBe(200);
+        expect(response.text).toContain('after');
+        expect(response.text.includes('made-up-value'), file).toBe(shown);
+      }
+      const details = await send('get', 'conflict-details', {});
+      expect(details.status, details.text).toBe(200);
+      expect(details.body.statusPorcelain).toContain('plain.txt');
+      expect(/\.env/i.test(details.body.statusPorcelain)).toBe(shown);
+      expect(details.body.diff.includes('made-up-value')).toBe(shown && !staged);
+    };
+    await read(false);
+    await git(repositoryPath, 'add', '-A');
+    await read(true);
+    await git(repositoryPath, '-c', 'user.name=T', '-c', 'user.email=t@example.test', 'commit', '-qm', 'more');
+    const principal = role === 'admin' ? null : { id: 'someone', role, scope: 'managed' };
+    const range = await runWithRequestPrincipal(principal, () => getRangeDiff(repositoryPath, { base: 'HEAD~1', head: 'HEAD' }));
+    expect(range).toContain('after');
+    expect(range.includes('made-up-value')).toBe(shown);
+  });
 
   it.each(['developer', 'admin'])('shows a %s remote addresses without their user part', async (role) => {
     const { root, repositoryPath, send, remotes } = await createGitHarness(role, { capabilities: { createWorktrees: true, createBranches: true } });

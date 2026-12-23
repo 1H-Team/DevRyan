@@ -1382,7 +1382,7 @@ export const configureWorktreeBootstrapRuntime = (options = {}) => {
       },
       prepare_remote: async (receipt) => {
         const metadata = receipt.metadata || {};
-        const remoteRule = recordedRemoteRule(metadata);
+        const remoteRule = recordedRemoteRule(receipt);
         if (remoteRule.projectRemoteOnly) {
           assertProjectRemote(metadata.fetchRemote, metadata.setUpstream && metadata.upstreamRemote);
         }
@@ -1456,7 +1456,7 @@ export const configureWorktreeBootstrapRuntime = (options = {}) => {
           ensureRemoteUrl: metadata.ensureRemoteUrl,
           fetchRemoteUrl: metadata.fetchRemoteUrl,
           githubAccountId: metadata.githubAccountId,
-          remoteRule: recordedRemoteRule(metadata),
+          remoteRule: recordedRemoteRule(receipt),
         });
       },
       run_project_setup: async (receipt) => {
@@ -1553,9 +1553,10 @@ const ensureRemoteWithUrl = async (primaryWorktree, remoteName, remoteUrl, optio
 };
 
 // A stored operation runs without its request, so the record says whose rule
-// applies. A managed user's record from before the field existed is restricted.
-const recordedRemoteRule = (metadata) => ({
-  projectRemoteOnly: metadata.managedOwner === true && metadata.projectRemoteOnly !== false,
+// applies. A record from before the fields existed is restricted, unless it is
+// the local administrator's.
+const recordedRemoteRule = ({ metadata, ownerId }) => ({
+  projectRemoteOnly: (metadata?.managedOwner ?? ownerId !== 'local-admin') && metadata?.projectRemoteOnly !== false,
 });
 
 const fetchRemoteBranchRef = async (
@@ -2083,9 +2084,7 @@ export async function getDiff(directory, { path, paths, staged = false, contextL
       : path ? [path] : [];
     const selectedPaths = [];
     for (const value of requestedPaths) selectedPaths.push(await resolveProjectPath(normalizeDirectoryPath(directory), value));
-    if (selectedPaths.length > 0) {
-      args.push('--', ...selectedPaths.map(({ pathspec }) => pathspec));
-    }
+    args.push('--', ...selectedPaths.map(({ pathspec }) => pathspec), ...hiddenPathspecs());
 
     const diff = await git.raw(args);
     if (diff && diff.trim().length > 0) {
@@ -2152,9 +2151,11 @@ export async function getRangeDiff(directory, { base, head, path, contextLines =
     args.push(`-U${Math.max(0, contextLines)}`);
   }
   args.push('--end-of-options', `${resolvedBase}...${headRef}`);
-  if (path) {
-    args.push('--', (await resolveProjectPath(normalizeDirectoryPath(directory), path)).pathspec);
-  }
+  args.push(
+    '--',
+    ...(path ? [(await resolveProjectPath(normalizeDirectoryPath(directory), path)).pathspec] : []),
+    ...hiddenPathspecs(),
+  );
   const diff = await git.raw(args);
   return diff;
 }
@@ -4409,17 +4410,18 @@ export async function getConflictDetails(directory) {
 
   try {
     // Get git status --porcelain
-    const statusPorcelain = await git.raw(['status', '--porcelain']).catch(() => '');
+    const hidden = ['--', ...hiddenPathspecs()];
+    const statusPorcelain = await git.raw(['status', '--porcelain', ...hidden]).catch(() => '');
 
     // Get unmerged files
-    const unmergedFilesRaw = await git.raw(['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U']).catch(() => '');
+    const unmergedFilesRaw = await git.raw(['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U', ...hidden]).catch(() => '');
     const unmergedFiles = unmergedFilesRaw
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);
 
     // Get current diff
-    const diff = await git.raw(['diff', ...GIT_READ_DIFF_FLAGS]).catch(() => '');
+    const diff = await git.raw(['diff', ...GIT_READ_DIFF_FLAGS, ...hidden]).catch(() => '');
 
     const state = await readGitOperationState(git);
     const operation = state.rebaseInProgress ? 'rebase' : 'merge';
