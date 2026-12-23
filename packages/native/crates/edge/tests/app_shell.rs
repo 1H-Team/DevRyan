@@ -691,10 +691,11 @@ impl UserHome {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("devryan-app-shell-{}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        // Only the login shell knows where this user keeps DevRyan's data.
+        // Only the login shell knows where this user keeps DevRyan's data. It writes down what it was
+        // started with, and names a secret that the app sends too.
         std::fs::write(
             dir.join(".profile"),
-            "echo hello\nexport DEVRYAN_DATA_DIR=\"$HOME/shell-data\" CANARY=canary-value\n",
+            "echo hello\n/usr/bin/env > \"$HOME/shell-started-with\"\nexport DEVRYAN_DATA_DIR=\"$HOME/shell-data\" CANARY=canary-value ACME_TOKEN=from-the-shell\n",
         )
         .unwrap();
         Self(dir.canonicalize().unwrap())
@@ -790,6 +791,10 @@ fn the_real_server_starts_answers_restarts_and_quits_without_electron() -> Resul
         serves(&first, &mut desk)?;
         if !user.0.join("shell-data/edge-server.v1.json").is_file() || user.0.join(".config/devryan").exists() {
             return Err("the server did not start on the login shell's data root".into());
+        }
+        let shell = std::fs::read_to_string(user.0.join("shell-started-with")).map_err(text)?;
+        if !shell.contains(PLAIN) || shell.contains(LAUNCH_SECRET) {
+            return Err("the login shell was not started with the app's plain settings only".into());
         }
 
         // The edge dies: the app hears it and starts again at once, on the same data root.

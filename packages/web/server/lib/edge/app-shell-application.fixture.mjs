@@ -18,10 +18,12 @@ if (process.argv.includes('--slow-close')) state.onClose = () => new Promise((re
 watchApplication(state);
 globalThis.fetch = async () => { throw new Error('offline'); };
 
-// The app's launch secret is there before the bundle is bound; its name only is written down.
+// The app's launch secret is there before the bundle is bound; its name only is written down,
+// and whether it is the login shell's instead of the app's.
 // The bundle is written and bound here instead of being provisioned from a native build.
 globalThis.__bindBundle = async () => {
-  fs.writeFileSync(path.join(root, 'received'), Object.keys(process.env).filter((name) => /ACME_TOKEN|LAUNCH_SECRETS/.test(name) && process.env[name]).join());
+  fs.writeFileSync(path.join(root, 'received'), Object.keys(process.env).filter((name) => /ACME_TOKEN|LAUNCH_SECRETS/.test(name) && process.env[name])
+    .map((name) => (process.env[name] === 'from-the-shell' ? `${name} from the shell` : name)).join());
   const known = path.join(root, 'bundle.json');
   const written = writeBundle(root, state, { existing: fs.existsSync(known) });
   fs.writeFileSync(known, '{}');
