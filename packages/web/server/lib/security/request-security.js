@@ -43,10 +43,14 @@ const CALL_PATH = /^\/(?:api|auth)(?:\/|$)/i;
 // The link `devryan` prints to enrol the owner. The page only holds a button; its own
 // POST wants the link's token and our `Origin` (../multi-user/local-owner-bootstrap.js).
 const OWNER_LINK = '/auth/local-owner-bootstrap';
+// The page an agent opens in the person's browser to ask its questions.
+const INTERVIEW_PATH = /^\/api\/devryan\/interviews\//i;
 
 /**
- * Whether a page of another site or port made the browser send this request, and it is
- * more than opening a page of the app. Only browsers that send `Sec-Fetch-Site`
+ * Whether a page of another site or port made the browser send this request, or may
+ * have, and it is more than opening a page of the app. `none` is a typed address, or one
+ * that another program or a browser feature opened; nothing in DevRyan needs that for
+ * `/api` or `/auth` but the two pages above. Only browsers that send `Sec-Fetch-Site`
  * say so; a request without it (the CLI, a server, an older browser) is not
  * refused here. A foreign `Origin` or `Host` is refused after this, by
  * ../tunnels/access-control.js.
@@ -57,9 +61,10 @@ export const isCrossSiteCall = ({ method, headers }, pathname) => {
   if (!['cross-site', 'same-site', 'none'].includes(site) || PREVIEW_PATH.test(pathname)) return false;
   // Fetched before anybody opens it. A page can ask for that, and the browser then says `none`, as for a typed address.
   const ahead = [said('sec-purpose'), said('purpose')].some((purpose) => purpose.includes('prefetch'));
-  if (site === 'none') return ahead && CALL_PATH.test(pathname);
-  if (pathname === OWNER_LINK && method === 'GET' && !ahead
-    && said('sec-fetch-mode') === 'navigate' && said('sec-fetch-dest') === 'document') return false;
+  const navigates = said('sec-fetch-mode') === 'navigate';
+  const opensPage = method === 'GET' && !ahead && navigates && said('sec-fetch-dest') === 'document';
+  if (pathname === OWNER_LINK && opensPage) return false;
+  if (site === 'none') return (ahead || navigates) && CALL_PATH.test(pathname) && !(opensPage && INTERVIEW_PATH.test(pathname));
   return !['GET', 'HEAD'].includes(method) || CALL_PATH.test(pathname);
 };
 

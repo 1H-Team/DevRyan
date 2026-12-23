@@ -69,6 +69,9 @@ const image = { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'no-cors', 'Se
 const opened = { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
 // A page of another site may have the browser fetch an address ahead of a click; the browser then names no site.
 const ahead = (purpose) => ({ ...opened, 'Sec-Fetch-Site': 'none', 'Sec-Purpose': purpose });
+// An address that the person typed, or that another program handed to the browser.
+const typed = { ...opened, 'Sec-Fetch-Site': 'none' };
+const INTERVIEW = `/api/devryan/interviews/${'a'.repeat(64)}/interview/one`;
 const OWNER_PAGE = '/auth/local-owner-bootstrap';
 const sibling = (headers) => ({ ...headers, 'Sec-Fetch-Site': 'same-site' });
 // [what another site does, method, path, headers]
@@ -94,7 +97,15 @@ const REFUSED = [
   ['a prerender', 'GET', '/api/fs/list?path=/', ahead('prefetch;prerender')],
   ['a prefetch through a proxy', 'GET', '/api/fs/list?path=/', ahead('prefetch;anonymous-client-ip')],
   ['a prefetch by the older name', 'GET', '/auth/session', { ...opened, 'Sec-Fetch-Site': 'none', Purpose: 'prefetch' }],
-  ['an interview page', 'GET', `/api/devryan/interviews/${'a'.repeat(64)}/interview/one`, opened],
+  ['an interview page', 'GET', INTERVIEW, opened],
+  ['an interview page fetched ahead', 'GET', INTERVIEW, ahead('prefetch')],
+  ['an interview page in a frame without a site', 'GET', INTERVIEW, { ...typed, 'Sec-Fetch-Dest': 'iframe' }],
+  ['a call opened as a page', 'GET', '/api/config/settings', typed],
+  ['a call opened as a page, without what it is for', 'GET', '/api/config/settings', { 'Sec-Fetch-Site': 'none', 'Sec-Fetch-Mode': 'navigate' }],
+  ['a file opened as a page', 'GET', '/api/fs/raw?path=/none&download=true', typed],
+  ['the session opened as a page', 'GET', '/auth/session', typed],
+  ['a path that only starts like an interview', 'GET', '/api/devryan/interviewsx/one', typed],
+  ['a form to a call without a site', 'POST', '/api/terminal/create', typed],
   ['a preview without a target', 'GET', '/api/preview/targets', image],
   ['a form without an Origin', 'POST', '/api/terminal/create', { ...opened, 'Content-Type': 'text/plain' }],
   ['a form to the start page', 'POST', '/', opened],
@@ -110,7 +121,7 @@ const ANSWERED = [
   ['another host of the desktop app opening this one', 'GET', '/', sibling(opened)],
   ['a sign-in page of the same domain coming back', 'GET', '/?signed=in', sibling(opened)],
   ['what the previewed app loads from another port', 'GET', `/api/preview/proxy/${'a'.repeat(32)}/x.js`, sibling(image)],
-  ['the interview the app opens', 'GET', `/api/devryan/interviews/${'a'.repeat(64)}/interview/one`, { ...opened, 'Sec-Fetch-Site': 'same-origin' }],
+  ['the interview the app opens', 'GET', INTERVIEW, { ...opened, 'Sec-Fetch-Site': 'same-origin' }],
   ['the start page from a link', 'GET', '/', opened],
   ['a page of the app from a link', 'GET', '/?session=ses_1', opened],
   ['an MCP server\'s sign-in coming back', 'GET', '/mcp/oauth/callback?code=x&state=y', opened],
@@ -120,7 +131,19 @@ const ANSWERED = [
   ['the liveness check', 'GET', '/health', image],
   ['something the previewed app loads', 'GET', `/api/preview/proxy/${'a'.repeat(32)}/x.js`, image],
   ['the app itself', 'GET', '/api/config/settings', { 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'cors' }],
-  ['a typed address', 'GET', '/api/config/settings', { 'Sec-Fetch-Site': 'none', 'Sec-Fetch-Mode': 'navigate' }],
+  ['a download the app starts', 'GET', '/api/fs/raw?path=/none&download=true', { ...opened, 'Sec-Fetch-Site': 'same-origin' }],
+  ['an image the app opens in a tab', 'GET', '/api/fs/raw?path=/none.png', { ...opened, 'Sec-Fetch-Site': 'same-origin' }],
+  ['the interview an agent opens in the browser', 'GET', INTERVIEW, typed],
+  ['the interview under the old name', 'GET', INTERVIEW.replace('devryan', 'openchamber'), typed],
+  ['the owner page, pasted', 'GET', OWNER_PAGE, typed],
+  ['a preview, pasted', 'GET', `/api/preview/proxy/${'a'.repeat(32)}/`, typed],
+  ['an MCP server\'s sign-in, pasted', 'GET', '/mcp/oauth/callback?code=x&state=y', typed],
+  ['a tunnel link, pasted', 'GET', '/tunnel/connect', typed],
+  ['an old link, pasted', 'GET', '/connect?t=made-up', typed],
+  ['an invitation, pasted', 'GET', '/invite?t=made-up', typed],
+  ['the start page, typed', 'GET', '/', typed],
+  ['a notification\'s page', 'GET', '/?session=ses_1', typed],
+  ['the liveness check, typed', 'GET', '/health', typed],
   ['the desktop shell', 'GET', '/auth/session', { 'Sec-Fetch-Site': 'none', 'Sec-Fetch-Mode': 'no-cors' }],
   ['Node\'s fetch', 'GET', '/api/config/settings', { 'Sec-Fetch-Mode': 'cors' }],
 ];

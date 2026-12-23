@@ -94,7 +94,12 @@ of another website, or of another port of this machine, makes the browser send, 
 the browser's `Sec-Fetch-Site` (`cross-site`, `same-site`):
 every method but GET and HEAD, and GET and HEAD of `/api` and `/auth`, upgrades
 included. A GET of `/api` or `/auth` that the browser makes before anybody opens the
-address (`Sec-Purpose: prefetch`) is refused too when it names no site (`none`).
+address (`Sec-Purpose: prefetch`) is refused too when it names no site (`none`), and
+so is opening such an address as a page (`Sec-Fetch-Mode: navigate`): a typed or
+bookmarked one, or one that another program opened. Only the owner enrolment link and
+the interview pages below `/api/devryan/interviews/` are opened that way; an address
+that the app opens itself is `same-origin`. A new page for the system browser belongs
+outside `/api` and `/auth`.
 Opening a page of the app stays possible (tunnel links, invitations, an
 MCP server's sign-in coming back), so does the owner enrolment link
 `/auth/local-owner-bootstrap` as a whole page, and so does what a previewed app loads below
