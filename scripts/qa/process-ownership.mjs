@@ -6,6 +6,10 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // Only process identity/ancestry is read. Command lines and environments may
 // contain credentials and are neither needed nor retained for ownership.
+// macOS also gives the kernel's executable name (`ucomm`, at most 16
+// characters), so a report can say what had to be signalled. Not `comm`: that
+// is argv[0], which a process can rewrite to anything, arguments included, as
+// it can the kernel's name on Linux; elsewhere the name is null.
 export async function readQaProcessSnapshot() {
   if (process.platform === 'win32') {
     const script = 'Get-CimInstance Win32_Process | ForEach-Object { [PSCustomObject]@{ pid=$_.ProcessId; parentPid=$_.ParentProcessId; started=$_.CreationDate.ToFileTimeUtc().ToString() } } | ConvertTo-Json -Compress';
@@ -16,15 +20,16 @@ export async function readQaProcessSnapshot() {
     return (Array.isArray(parsed) ? parsed : [parsed]).filter(row => row.pid !== observerPid).map(row => ({ pid: row.pid, parentPid: row.parentPid,
       startIdentity: row.started, running: true }));
   }
-  const observation = execFileAsync('ps', ['-axo', 'pid=,ppid=,stat=,lstart='], {
+  const named = process.platform === 'darwin';
+  const observation = execFileAsync('ps', ['-axo', `pid=,ppid=,stat=,lstart=${named ? ',ucomm=' : ''}`], {
     env: { ...process.env, LC_ALL: 'C' }, timeout: 5000, maxBuffer: 4 * 1024 * 1024,
   });
   const observerPid = observation.child.pid;
   const { stdout } = await observation;
   return stdout.split('\n').filter(line => line.trim()).map(line => {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
+    const match = line.trim().match(named ? /^(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\d+:\d+:\d+\s+\d+)(?:\s+(.+))?$/ : /^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
     if (!match || !Number.isFinite(Date.parse(match[4]))) throw new Error('QA process identity snapshot is malformed');
-    return { pid: Number(match[1]), parentPid: Number(match[2]), startIdentity: match[4], running: !match[3].startsWith('Z') };
+    return { pid: Number(match[1]), parentPid: Number(match[2]), startIdentity: match[4], running: !match[3].startsWith('Z'), name: match[5] ?? null };
   }).filter(row => row.pid !== observerPid);
 }
 
@@ -72,7 +77,9 @@ export function createQaProcessOwnership(child, { readSnapshot = readQaProcessSn
         owned.add(row.pid); changed = true;
       }
     }
-    live = [...records.values()].filter(row => current.get(row.pid)?.startIdentity === row.startIdentity && current.get(row.pid).running);
+    live = [...records.values()].filter(row => current.get(row.pid)?.startIdentity === row.startIdentity && current.get(row.pid).running)
+      // The name now: a child first seen between fork and exec still had its parent's.
+      .map(row => ({ ...row, name: current.get(row.pid).name ?? null }));
     return live;
   };
   const refresh = () => {
@@ -89,7 +96,7 @@ export function createQaProcessOwnership(child, { readSnapshot = readQaProcessSn
     remainingProcessIds: live.map(row => row.pid), signals: [...signals], trackingClosed: closed });
   const signalRemaining = async kind => {
     for (const row of await refresh()) {
-      try { signal(row.pid, kind); signals.push({ pid: row.pid, startIdentity: row.startIdentity, signal: kind }); }
+      try { signal(row.pid, kind); signals.push({ pid: row.pid, startIdentity: row.startIdentity, signal: kind, name: row.name }); }
       catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
   };

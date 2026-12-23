@@ -8,7 +8,7 @@ import { parseHelperModelSelection } from '../../packages/shared-runtime/lib/hel
 import { listPackagedAgents } from '../../packages/web/server/lib/opencode/packaged-agents.js';
 import packagedAppConfig from '../packaged-app.config.mjs';
 import { GRADED_QUIT_ROLES, SMOKE_CHECKS, TITLE_HELPER_PROMPT, edgePassed, ledgerPassed, nativeArtifactsPassed, restartPassed, boundedDiagnostic, classifyAppProcesses, runFinalDmgSmokeEntry, createSmokeResponder, gradeFinalDmgSmoke, oneDmgContract, parseListeners,
-  quitsClean, safeFields, smokeAgentFiles, smokeChecklist, smokeSettings, smokeSummary } from './release-final-dmg-smoke.mjs';
+  quitRecord, quitsClean, safeFields, smokeAgentFiles, smokeChecklist, smokeSettings, smokeSummary } from './release-final-dmg-smoke.mjs';
 import { requiredNativeArtifacts, verifyNativeProvenance } from './native-provenance.mjs';
 import { createRuntimeUiResponder, runtimeUiAgentOverrides, runtimeUiToolPrompt, runtimeUiTuple } from './native-backend-ui-diagnostic.mjs';
 
@@ -124,6 +124,25 @@ test('a quit is clean only when the app ended every process itself, on every qui
   }
   assert.equal(quitsClean([{ signalled: [], left: ['other'] }]), false, 'a process left running from the run root');
   assert.equal(quitsClean([{ stopFailed: true }]), false);
+});
+
+test('a quit names what it had to signal by role and executable name, and grades an unknown one as before', () => {
+  const cleanup = { exitCode: 0, exitSignal: null, signals: [
+    { pid: 10, startIdentity: 's1', signal: 'SIGTERM', name: 'gpgconf' }, { pid: 11, startIdentity: 's2', signal: 'SIGTERM', name: 'devryan-edge' },
+    { pid: 10, startIdentity: 's1', signal: 'SIGKILL', name: 'gpgconf' }, { pid: 12, startIdentity: 's3', signal: 'SIGTERM', name: null }] };
+  const left = [{ pid: 20, parentPid: 1, role: 'other', executable: '<root0>/helper --token=synthetic' }];
+  const record = quitRecord({ cleanup, roles: new Map([[11, 'edge']]), left, leftNames: new Map([[20, 'helper']]) });
+  assert.deepEqual(record, { signalled: ['unknown', 'edge', 'unknown', 'unknown'],
+    signalledProcesses: [{ role: 'unknown', name: 'gpgconf', signal: 'SIGTERM' }, { role: 'edge', name: 'devryan-edge', signal: 'SIGTERM' },
+      { role: 'unknown', name: 'gpgconf', signal: 'SIGKILL' }, { role: 'unknown', name: null, signal: 'SIGTERM' }],
+    left: ['other'], killed: ['other'], killedProcesses: [{ role: 'other', name: 'helper', signal: 'SIGKILL' }], exitCode: 0, exitSignal: null });
+  assert.equal(quitsClean([record]), false);
+  // A name excuses nothing: one unknown process the harness signalled still fails the quit.
+  assert.equal(quitsClean([quitRecord({ cleanup: { ...cleanup, signals: [cleanup.signals[0]] }, roles: new Map(), left: [] })]), false);
+  assert.equal(quitsClean([quitRecord({ cleanup: { ...cleanup, signals: [] }, roles: new Map(), left })]), false);
+  assert.equal(quitsClean([quitRecord({ cleanup: { ...cleanup, signals: [] }, roles: new Map(), left: [] })]), true);
+  const source = readFileSync(new URL('./release-final-dmg-smoke.mjs', import.meta.url), 'utf8');
+  assert.ok(source.includes('quits.push(quitRecord({ cleanup, roles, left, leftNames }));'));
 });
 
 test('on this tree the edge and the ledger are required, so their checks cannot turn into a skip', () => {
@@ -263,13 +282,15 @@ test('the mounted app launches on the private profile, never the runner account 
   const root = '/private/tmp/devryan-release-dmg-smoke/run-x', home = `${root}/home`;
   const launch = finalDmgSmokeLaunch({ mount: `${root}/mount`, home, root, debugPort: 9333 },
     { PATH: '/usr/bin', HOME: '/Users/runner', XDG_STATE_HOME: '/Users/runner/.local/state', DEVRYAN_ELECTRON_USER_DATA_DIR: '/Users/runner/profile',
-      DEVRYAN_DATA_DIR: '/Users/runner/.config/devryan', GITHUB_TOKEN: 'secret' });
+      DEVRYAN_DATA_DIR: '/Users/runner/.config/devryan', GITHUB_TOKEN: 'secret', SSH_AUTH_SOCK: '/Users/runner/agent.sock' });
   assert.equal(launch.binary, `${root}/mount/DevRyan.app/Contents/MacOS/DevRyan`);
   assert.deepEqual(launch.args, ['--remote-debugging-port=9333', `--user-data-dir=${home}/electron-profile`, '--use-mock-keychain']);
   for (const key of ['HOME', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'DEVRYAN_ELECTRON_USER_DATA_DIR']) {
     assert.ok(launch.env[key] === root || launch.env[key].startsWith(`${root}/`), key);
   }
   assert.equal(launch.env.DEVRYAN_ELECTRON_USER_DATA_DIR, `${home}/electron-profile`);
+  // macOS gives every app an SSH_AUTH_SOCK; here it names a path of the run root that nothing creates, so no agent answers.
+  assert.equal(launch.env.SSH_AUTH_SOCK, `${root}/no-ssh-agent.sock`);
   for (const value of Object.values(launch.env)) assert.ok(!value.startsWith('/Users/runner'), value);
   for (const key of ['DEVRYAN_DATA_DIR', 'GITHUB_TOKEN']) assert.equal(launch.env[key], undefined, key);
   const source = readFileSync(new URL('./release-final-dmg-smoke.mjs', import.meta.url), 'utf8');

@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createRunRoot, scratchParent } from './run-root.mjs';
 import { reservePort, startOwnedProcess } from './process.mjs';
+import { readQaProcessSnapshot } from './process-ownership.mjs';
 import { qaPackagedAppProfileEnvironment } from './launch-environment.mjs';
 import { createQaUiDriver } from './ui-driver.mjs';
 import { boundedDiagnostic } from './release-qualification-failure.mjs';
@@ -59,9 +60,15 @@ export function smokeSettings({ port, workspace, tuple }) {
     defaultAgent: 'builder', defaultModel: `${tuple.providerID}/${tuple.modelID}` };
 }
 
-/** The mounted app on the run's private HOME, XDG, temp and Electron profile, with a mock keychain. */
+/**
+ * The mounted app on the run's private HOME, XDG, temp and Electron profile,
+ * with a mock keychain. macOS gives every app an SSH_AUTH_SOCK; without one the
+ * server looks for a gpg-agent and launches it (`resolveSshAuthSock`,
+ * lib/git/service.js), which no installed app does. The path lies in the run
+ * root and nothing creates it: the runner's own agent is never reached.
+ */
 export function finalDmgSmokeLaunch({ mount, home, root, debugPort }, baseEnvironment = process.env) {
-  const env = qaPackagedAppProfileEnvironment({ home, root }, baseEnvironment);
+  const env = { ...qaPackagedAppProfileEnvironment({ home, root }, baseEnvironment), SSH_AUTH_SOCK: path.join(root, 'no-ssh-agent.sock') };
   return { binary: path.join(mount, 'DevRyan.app/Contents/MacOS/DevRyan'), env,
     args: [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${env.DEVRYAN_ELECTRON_USER_DATA_DIR}`, '--use-mock-keychain'] };
 }
@@ -121,6 +128,20 @@ export function parseListeners(lsofOutput) {
 export function oneDmgContract(names, expected) {
   const dmgs = names.filter(name => name.endsWith('.dmg')).sort();
   return { passed: expected.length === 1 && dmgs.length === 1 && dmgs[0] === expected[0], dmgs, expected: [...expected] };
+}
+
+/**
+ * One quit for the report: what the harness had to signal after the app's own
+ * shutdown and what it killed because it still ran from the run root, each by
+ * role and executable name (process-ownership.mjs), never arguments or
+ * environment. `quitsClean` grades the roles; a name excuses nothing.
+ */
+export function quitRecord({ cleanup, roles, left, leftNames = new Map() }) {
+  const role = row => roles.get(row.pid) ?? 'unknown';
+  return { signalled: cleanup.signals.map(role), signalledProcesses: cleanup.signals.map(row => ({ role: role(row), name: row.name ?? null, signal: row.signal })),
+    left: left.map(row => row.role), killed: left.map(row => row.role),
+    killedProcesses: left.map(row => ({ role: row.role, name: leftNames.get(row.pid) ?? null, signal: 'SIGKILL' })),
+    exitCode: cleanup.exitCode, exitSignal: cleanup.exitSignal };
 }
 
 /**
@@ -264,10 +285,10 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
       if (!left.length || Date.now() >= deadline) break;
       await sleep(250);
     }
+    const leftNames = new Map(left.length ? (await readQaProcessSnapshot().catch(() => [])).map(row => [row.pid, row.name]) : []);
     // Whatever still runs from the run root is killed here, and recorded: the quit is not clean.
     for (const row of left) { try { process.kill(row.pid, 'SIGKILL'); } catch { /* already gone */ } }
-    quits.push({ signalled: cleanup.signals.map(row => roles.get(row.pid) ?? 'unknown'), left: left.map(row => row.role),
-      killed: left.map(row => row.role), exitCode: cleanup.exitCode, exitSignal: cleanup.exitSignal });
+    quits.push(quitRecord({ cleanup, roles, left, leftNames }));
   };
   try {
     // A local invocation must never register a production app or inspect a user's keychain.

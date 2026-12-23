@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { execFile } from 'node:child_process';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { it } from 'node:test';
 import { startOwnedProcess } from './process.mjs';
@@ -51,6 +52,26 @@ it('OS snapshots exclude only their own actual observer process', async () => {
   assert.equal(evidence.pids.includes(evidence.observerPids[0]), false);
   assert.ok(evidence.pids.includes(evidence.rootPid));
   assert.ok(evidence.pids.includes(evidence.neighbourPid), 'Another real child remains visible');
+});
+
+it('names a signalled process by its executable alone, never its arguments, title or environment', async () => {
+  // The child rewrites its own title, which macOS reports as `ps -o comm`; the kernel's name (ucomm) is the executable's.
+  const code = `const {spawn}=require('node:child_process');
+    const child=spawn(process.execPath,['-e','process.title="fixture --token=synthetic/secret-title";console.log("titled");setInterval(()=>{},1000)','synthetic-argument'],
+      {detached:true,stdio:['ignore','inherit','ignore'],env:{SYNTHETIC_SECRET:'synthetic-environment'}});
+    setInterval(()=>{},1000);child.unref();`;
+  const owner = startOwnedProcess(process.execPath, ['-e', code], {});
+  try {
+    await until(() => owner.getLog().includes('titled') && owner.getCleanupEvidence().observedProcesses.length === 2);
+    const exited = once(owner.child, 'exit');
+    owner.child.kill('SIGKILL'); await exited;
+    const { signals, observedProcesses } = await owner.stop();
+    assert.equal(signals.length, 1);
+    assert.deepEqual(Object.keys(signals[0]), ['pid', 'startIdentity', 'signal', 'name']);
+    if (process.platform === 'darwin') assert.equal(signals[0].name, path.basename(process.execPath));
+    assert.doesNotMatch(JSON.stringify(signals), /synthetic|secret|token/);
+    assert.ok(observedProcesses.every(row => !('name' in row)), 'only what was signalled is named');
+  } finally { await owner.stop(); }
 });
 
 it('stops only the child group it owns and tolerates repeated cleanup', async () => {
@@ -112,6 +133,23 @@ it('retained start identities reject PID reuse and final audit fails for live de
     assert.deepEqual(signalled, [{ pid: 12347, kind: 'SIGTERM' }]);
     assert.equal(rows[0].startIdentity, 'unrelated-reused-pid');
     assert.deepEqual((await ownership.auditStopped()).remainingProcessIds, []);
+  } finally { await ownership.closeTracking(); }
+});
+
+it('a signalled process carries the name of its latest snapshot, or null when the system gave none', async () => {
+  const child = { pid: 12345, exitCode: null, signalCode: null };
+  let rows = [{ pid: child.pid, parentPid: process.pid, startIdentity: 'root-1', running: true, name: 'app' },
+    { pid: 12346, parentPid: child.pid, startIdentity: 'forked-1', running: true, name: 'app' },
+    { pid: 12347, parentPid: child.pid, startIdentity: 'nameless-1', running: true }];
+  const ownership = createQaProcessOwnership(child, { intervalMs: 60000, readSnapshot: async () => rows,
+    signal: pid => { rows = rows.filter(row => row.pid !== pid); } });
+  try {
+    await ownership.refresh();
+    child.exitCode = 0;
+    // The fork was first seen before its exec.
+    rows = [{ ...rows[1], parentPid: 1, name: 'gpgconf' }, { ...rows[2], parentPid: 1 }];
+    await ownership.terminateRemaining();
+    assert.deepEqual(ownership.getEvidence().signals.map(row => [row.pid, row.signal, row.name]), [[12346, 'SIGTERM', 'gpgconf'], [12347, 'SIGTERM', null]]);
   } finally { await ownership.closeTracking(); }
 });
 
