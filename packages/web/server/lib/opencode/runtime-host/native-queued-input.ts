@@ -18,6 +18,9 @@ export function isQueuedPrimaryInput(item:typeof SessionInbox.Item.Type):boolean
  return item.type==='user'&&item.delivery==='queue'&&record(metadata)&&record(metadata.devryan)&&(metadata.devryan.origin==='human'||metadata.devryan.origin==='native'&&record(metadata.devryan.command)&&metadata.devryan.command.v===1);
 }
 export interface QueuedInputDependencies {readonly store:SessionStore.Interface;readonly database:Database.Interface;readonly execution:Pick<SessionExecution.Interface,'isActive'>}
+/** A background command's notice is no work of its own: it waits for a prompt, so it never keeps one out. The same rows as `isShellNotice`. */
+const NOT_A_NOTICE=`NOT (type='synthetic' AND delivery='steer' AND json_extract(payload,'$.metadata.source')='shell'
+ AND json_type(payload,'$.metadata.jobID')='text' AND json_extract(payload,'$.metadata.jobID')<>'' AND json_extract(payload,'$.metadata.shellID') IS json_extract(payload,'$.metadata.jobID'))`;
 const blocked=(id:string)=>refuseHost(new HostRefusal('native_queued_input_blocked',409,'queued.input.publish',id));
 /** Called in the original enqueue/delivery transaction. Claims, pending input and
  * tree membership cannot change between this proof and the native projection commit.
@@ -39,7 +42,7 @@ export function assertQueuedInputIdle(deps:QueuedInputDependencies,input:QueuedI
    if(row.location.directory!==root.location.directory)return yield* blocked(input.sessionID);
    if(phase==='delivery'&&row.id===root.id)continue;
    const claim=yield* deps.database.db.$client.unsafe<{time_suspended:number|null}>('SELECT time_suspended FROM session_v2 WHERE id=?',[row.id]).pipe(Effect.orDie);
-   const queued=yield* deps.database.db.$client.unsafe('SELECT 1 FROM session_inbox WHERE session_id=? AND id<>? LIMIT 1',[row.id,row.id===root.id?input.messageID:'']).pipe(Effect.orDie);
+   const queued=yield* deps.database.db.$client.unsafe(`SELECT 1 FROM session_inbox WHERE session_id=? AND id<>? AND ${NOT_A_NOTICE} LIMIT 1`,[row.id,row.id===root.id?input.messageID:'']).pipe(Effect.orDie);
    if(claim.length!==1||claim[0].time_suspended!==null||queued.length||(yield* deps.execution.isActive(row.id)))return yield* blocked(input.sessionID);
   }
  }).pipe(Effect.catchDefect(error=>error instanceof HostRefusal?Effect.die(error):blocked(input.sessionID)));

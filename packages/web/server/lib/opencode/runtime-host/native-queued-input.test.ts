@@ -130,6 +130,19 @@ test('original native enqueue/delivery transactions fence busy/unknown descendan
   yield* bus.publish(SessionEvent.ModelSelected,Schema.decodeUnknownSync(SessionEvent.ModelSelected.data)({sessionID:parentID,model:{providerID:'fixture',id:'exact',variant:'xhigh'}}));
   yield* bus.publish(SessionEvent.InboxDelivered,{sessionID:parentID,inboxID:SessionMessage.ID.make('msg_inherited')});
   expect((yield* store.message(SessionMessage.ID.make('msg_inherited')))?.message.type).toBe('user');
+  // After a Stop the notice of a background command waits, in the session or in a subagent. It is no work of its own: the person's prompt is taken.
+  yield* bus.publish(SessionEvent.ModelSelected,Schema.decodeUnknownSync(SessionEvent.ModelSelected.data)({sessionID:parentID,model:{providerID:'fixture',id:'exact'}}));
+  const synthetic=(metadata:Record<string,string>)=>Schema.decodeUnknownSync(SessionInbox.Item)({type:'synthetic',delivery:'steer',payload:{text:'ended',description:'sleep 5',metadata}}),shell={source:'shell',jobID:'sh_1',shellID:'sh_1'};
+  for(const [sessionID,id] of [[parentID,'msg_ended'],[grandchildID,'msg_childEnded']] as const)yield* inbox.admit({sessionID,id:SessionMessage.ID.make(id),item:synthetic(shell)});
+  yield* inbox.admit({sessionID:parentID,id:SessionMessage.ID.make('msg_afterStop'),item:item('queue')});
+  expect((yield* inbox.list(parentID)).map((row):string=>row.id)).toEqual(['msg_ended','msg_afterStop']);
+  const noticeWakes:string[]=[];
+  yield* wakeQueuedInputParents({...dependencies,execution:{...dependencies.execution,awaitIdle:()=>Effect.void}},childID,id=>Effect.sync(()=>{noticeWakes.push(id)}));
+  expect(noticeWakes).toEqual([parentID]);
+  yield* bus.publish(SessionEvent.InboxDelivered,{sessionID:parentID,inboxID:SessionMessage.ID.make('msg_afterStop')});
+  // Anything else that waits still holds the prompt back.
+  yield* inbox.admit({sessionID:childID,id:SessionMessage.ID.make('msg_report'),item:synthetic({source:'managed'})});
+  expect(Exit.isFailure(yield* Effect.exit(inbox.admit({sessionID:parentID,id:SessionMessage.ID.make('msg_heldBack'),item:item('queue')})))).toBe(true);
 
  })).pipe(Effect.provide(layer)));
  }finally{await fs.rm(root,{recursive:true,force:true});}

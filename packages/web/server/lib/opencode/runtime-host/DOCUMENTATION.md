@@ -1703,6 +1703,8 @@ notices wait ahead of a queued prompt, `deliverNoticesAhead` first delivers thos
 notices, in one transaction under OpenCode's inbox lock and with its own
 `session.inbox.delivered` event. The prompt keeps its ID, content hash and delivery,
 and for a person's prompt every delivery check runs before a notice moves; a refusal moves nothing.
+A waiting shell notice, in the session or in a subagent, never refuses a person's prompt
+(`assertQueuedInputIdle`); any other waiting input does.
 A queued prompt that is not marked as a person's (an API caller, a provider recovery)
 takes the notices along as well; OpenCode takes it without those checks.
 A notice that waits alone is left to OpenCode. A Compact is taken before every waiting
