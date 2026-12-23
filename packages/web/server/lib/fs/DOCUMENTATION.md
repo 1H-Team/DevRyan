@@ -71,7 +71,7 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
 - Regression test: `routes.clone-identity.test.js` clones a local repository with the global identity for each global command form, under a stub HOME, and checks the clone's Git arguments and local config.
 
 ## Git ignore checks
-- The directory listing and file search run `git check-ignore`, which can start the repository's `core.fsmonitor`. For a managed principal it gets `managedGitEnv(directory)` from the Git service; everyone else's inherits the server's environment ([Git child environment](../git/DOCUMENTATION.md#git-child-environment)).
+- The directory listing and file search run `git check-ignore`, with `buildGitEnv(directory, { read: true })` from the Git service, so it starts no program the repository names ([Git child environment](../git/DOCUMENTATION.md#git-child-environment)).
 
 ## Clone credentials
 - The clone's environment is `buildGitEnv(null, { includeCredentials: true, remote })` from the Git service ([Git child environment](../git/DOCUMENTATION.md#git-child-environment)), built before the route creates any directory. The only managed principals that reach the route are administrators; `authorizeManagedRequest` refuses other roles with `403`.

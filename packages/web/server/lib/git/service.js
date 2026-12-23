@@ -17,6 +17,10 @@ import { execFile, spawn } from 'child_process';
 import { inspect, promisify } from 'util';
 
 import {
+  GIT_CONFIGURED_HOOKS_ARGS,
+  GIT_READ_DIFF_FLAGS,
+  disabledConfiguredHooks,
+  gitReadEnv,
   createPostCheckoutHookRunner,
   createWorktreeBootstrapRuntime,
 } from '@devryan/harness-runtime';
@@ -458,13 +462,14 @@ const TOKEN_COMMAND_CONFIG = [
   ...(process.platform === 'win32' ? ['fetch.recurseSubmodules=false', 'push.recurseSubmodules=no'] : []),
 ].map((setting) => `'${setting}'`).join(' ');
 
-const quoteGitConfig = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-
-const readGitForToken = async (directory, args, env) => {
+// Reads a repository's settings while its environment is still being built.
+const readGitSettings = async (directory, args, env) => {
   const cwd = normalizeDirectoryPath(directory);
+  const signal = backgroundGitSignal();
   try {
     const { stdout } = await execFileAsync(getGitBinary(), args, {
       cwd: cwd && fs.existsSync(cwd) ? cwd : globalGitDirectory, env, windowsHide: true, timeout: 10_000,
+      ...(signal ? { signal, killSignal: 'SIGKILL' } : {}),
     });
     return String(stdout || '');
   } catch {
@@ -478,7 +483,7 @@ const readGitForToken = async (directory, args, env) => {
 // the token is attached and Git may still use only HTTPS.
 const isTokenRemote = async (directory, remote, env) => {
   if (remote === undefined) return true;
-  const url = await readGitForToken(directory, ['ls-remote', '--get-url', ...(remote ? ['--', remote] : [])], env);
+  const url = await readGitSettings(directory, ['ls-remote', '--get-url', ...(remote ? ['--', remote] : [])], env);
   return /^https:\/\/(?:[^/@]*@)?github\.com\//i.test(url.trim());
 };
 
@@ -512,14 +517,9 @@ const assertTokenSettingsAllowed = async (directory, env) => {
   }
 };
 
-// `hook.<name>.enabled=false` for every hook defined in configuration. Git
-// 2.54 runs those although core.hooksPath is empty, and does not know the
-// per-event switches above.
-const disabledConfiguredHooks = async (directory, env) => {
-  const keys = await readGitForToken(directory, ['config', '--null', '--name-only', '--get-regexp', '^hook\\..*\\.command$'], env);
-  const names = new Set(keys.split('\0').filter(Boolean).map((key) => key.slice('hook.'.length, -'.command'.length)));
-  return [...names].map((name) => `${quoteGitConfig(`hook.${name}.enabled`)}='false'`);
-};
+// The hooks defined in configuration. Git 2.54 runs those although
+// core.hooksPath is empty, and does not know the per-event switches above.
+const listConfiguredHooks = (directory, env) => readGitSettings(directory, GIT_CONFIGURED_HOOKS_ARGS, env);
 
 // Set while a worktree operation that a managed user owns runs without that
 // user's request, such as a retry after a restart.
@@ -529,9 +529,13 @@ const managedOwnerWork = new AsyncLocalStorage();
 // to a remote may ask for it, and names that `remote`; what follows (merge,
 // rebase, checkout, ref updates) runs in an environment without it, where the
 // repository's hooks and filters run as usual.
+//
+// `read` is for a command that only reads: no program that the repository
+// names, except its clean filters, starts (`gitReadEnv`). Every function that
+// shows a repository passes it, and its diffs pass GIT_READ_DIFF_FLAGS.
 export const buildGitEnv = async (
   directory = null,
-  { includeCredentials = false, githubAccountId = null, optionalLocks = true, remote } = {},
+  { includeCredentials = false, githubAccountId = null, read = false, remote } = {},
 ) => {
   const { principal } = resolveManagedGitAssignment(directory);
   const managed = Boolean(principal) || managedOwnerWork.getStore() === true;
@@ -544,9 +548,6 @@ export const buildGitEnv = async (
   const env = managed || token ? managedGitProcessEnv(process.env) : { ...process.env };
   // Git sees an askpass token only when this call attaches one below.
   delete env.DEVRYAN_GIT_ASKPASS_TOKEN;
-  if (optionalLocks === false) {
-    env.GIT_OPTIONAL_LOCKS = '0';
-  }
   if (principal) {
     const authorName = auth?.user?.name || auth?.user?.login || principal.displayName || principal.email;
     const authorEmail = auth?.user?.email
@@ -580,7 +581,7 @@ export const buildGitEnv = async (
     // Read before the token is attached: these commands never carry it.
     const attach = await isTokenRemote(directory, remote, env);
     if (attach) await assertTokenSettingsAllowed(directory, env);
-    const configuredHooks = attach ? await disabledConfiguredHooks(directory, env) : [];
+    const configuredHooks = attach ? disabledConfiguredHooks(await listConfiguredHooks(directory, env)) : [];
     // Without the token the helper refuses every prompt.
     env.GIT_ASKPASS = await ensureGitAskPassHelper();
     if (attach) {
@@ -598,14 +599,8 @@ export const buildGitEnv = async (
       env.SSH_AUTH_SOCK = resolved;
     }
   }
-  return env;
+  return read ? gitReadEnv(env, await listConfiguredHooks(directory, env)) : env;
 };
-
-// The environment for Git that another module starts itself: buildGitEnv's for
-// a managed principal, and undefined (inherit the server's) for everyone else.
-export const managedGitEnv = async (directory) => (
-  getRequestPrincipal()?.scope === 'managed' ? buildGitEnv(directory) : undefined
-);
 
 // simple-git refuses to start Git with any of these variables in the child
 // environment unless the matching `unsafe` option is set (simple-git 4.0.1,
@@ -666,8 +661,6 @@ const createGit = async (directory, options = {}) => {
     ...(options.nonInteractiveEditor ? { allowUnsafeEditor: true } : {}),
     // setLocalIdentity sets and unsets these keys with fixed or validated values.
     ...(options.authConfigWrites ? { allowUnsafeSshCommand: true, allowUnsafeCredentialHelper: true } : {}),
-    // Only used with our fixed core.fsmonitor=false read configuration.
-    ...(signal ? { allowUnsafeFsMonitor: true } : {}),
     // Otherwise the user's hooks could not shorten options; arguments.js keeps request values from becoming one.
     allowAbbreviatedOptions: true,
   };
@@ -676,7 +669,6 @@ const createGit = async (directory, options = {}) => {
   return simpleGit({
     baseDir: directoryPath,
     spawnOptions,
-    ...(signal ? { config: ['core.fsmonitor=false'] } : {}),
     binary,
     unsafe,
     // buildGitEnv decides what Git sees; GIT_EDITOR is set per call.
@@ -1438,7 +1430,7 @@ export const configureWorktreeBootstrapRuntime = (options = {}) => {
         const status = await runGitCommand(
           receipt.directory,
           ['status', '--porcelain'],
-          { optionalLocks: false },
+          { read: true },
         );
         if (head.success && status.success) {
           const index = await runGitCommand(receipt.directory, ['ls-files', '--stage']);
@@ -1865,11 +1857,11 @@ export async function getStatus(directory, options = {}) {
     // refreshes and rewrites the index during status, which can collide with a
     // simultaneous checkout/reset. Disable only those optional writes while
     // preserving the status result itself.
-    const git = await createGit(directoryPath, { optionalLocks: false });
+    const git = await createGit(directoryPath, { read: true });
     const signal = backgroundGitSignal();
     const status = await git.status(options.background ? ['-uno'] : ['-uall']);
     const untracked = options.background ? await boundedUntracked({ binary: getGitBinary(), directory: directoryPath,
-      env: await buildGitEnv(directoryPath, { optionalLocks: false }), signal }) : null;
+      env: await buildGitEnv(directoryPath, { read: true }), signal }) : null;
     if (untracked) for (const file of untracked.names) status.files.push({ path: file, index: '?', working_dir: '?' });
 
 
@@ -1877,8 +1869,8 @@ export async function getStatus(directory, options = {}) {
     const [stagedStatsRaw, workingStatsRaw] = lightMode
       ? ['', '']
       : await Promise.all([
-          git.raw(['diff', '--no-ext-diff', '--no-textconv', '--cached', '--numstat', '-z']).catch(() => ''),
-          git.raw(['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z']).catch(() => ''),
+          git.raw(['diff', ...GIT_READ_DIFF_FLAGS, '--cached', '--numstat', '-z']).catch(() => ''),
+          git.raw(['diff', ...GIT_READ_DIFF_FLAGS, '--numstat', '-z']).catch(() => ''),
         ]);
 
     const stagedStats = parseNumstat(stagedStatsRaw), unstagedStats = parseNumstat(workingStatsRaw);
@@ -2073,10 +2065,10 @@ export async function getStatus(directory, options = {}) {
 }
 
 export async function getDiff(directory, { path, paths, staged = false, contextLines = 3 } = {}) {
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
 
   try {
-    const args = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'];
+    const args = ['diff', '--no-color', ...GIT_READ_DIFF_FLAGS, '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'];
 
     if (typeof contextLines === 'number' && !Number.isNaN(contextLines)) {
       args.push(`-U${Math.max(0, contextLines)}`);
@@ -2110,7 +2102,7 @@ export async function getDiff(directory, { path, paths, staged = false, contextL
       await git.raw(['ls-files', '--error-unmatch', '--', singlePath.pathspec]);
       return diff;
     } catch {
-      const noIndexArgs = ['diff', '--no-color'];
+      const noIndexArgs = ['diff', '--no-color', ...GIT_READ_DIFF_FLAGS];
       if (typeof contextLines === 'number' && !Number.isNaN(contextLines)) {
         noIndexArgs.push(`-U${Math.max(0, contextLines)}`);
       }
@@ -2133,7 +2125,7 @@ export async function getDiff(directory, { path, paths, staged = false, contextL
 }
 
 export async function getRangeDiff(directory, { base, head, path, contextLines = 3 } = {}) {
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
   const baseRef = typeof base === 'string' ? base.trim() : '';
   const headRef = typeof head === 'string' ? head.trim() : '';
   if (!baseRef || !headRef) {
@@ -2155,7 +2147,7 @@ export async function getRangeDiff(directory, { base, head, path, contextLines =
     // ignore
   }
 
-  const args = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'];
+  const args = ['diff', '--no-color', ...GIT_READ_DIFF_FLAGS, '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'];
   if (typeof contextLines === 'number' && !Number.isNaN(contextLines)) {
     args.push(`-U${Math.max(0, contextLines)}`);
   }
@@ -2224,22 +2216,22 @@ const looksBinaryBySniff = async (absolutePath) => {
 
 const isBinaryDiff = async (directoryPath, { relative, pathspec }, staged) => {
   // Fast path: ask git for numstat. For binary, it returns "-\t-\t<path>".
-  const args = ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z'];
+  const args = ['diff', ...GIT_READ_DIFF_FLAGS, '--numstat', '-z'];
   if (staged) {
     args.push('--cached');
   }
   args.push('--', pathspec);
 
-  const result = await runGitCommand(directoryPath, args);
+  const result = await runGitCommand(directoryPath, args, { read: true });
   if (parseIsBinaryFromNumstat(result.stdout)) {
     return true;
   }
 
   // Fallback for untracked files (diff output is empty): use --no-index against /dev/null
   if (!staged) {
-    const tracked = await runGitCommand(directoryPath, ['ls-files', '--error-unmatch', '--', pathspec]).then((r) => r.success);
+    const tracked = await runGitCommand(directoryPath, ['ls-files', '--error-unmatch', '--', pathspec], { read: true }).then((r) => r.success);
     if (!tracked) {
-      const noIndex = await runGitCommand(directoryPath, ['diff', '--no-index', '--numstat', '--', '/dev/null', relative]);
+      const noIndex = await runGitCommand(directoryPath, ['diff', ...GIT_READ_DIFF_FLAGS, '--no-index', '--numstat', '--', '/dev/null', relative], { read: true });
       if (parseIsBinaryFromNumstat(noIndex.stdout) || parseIsBinaryFromNumstat(noIndex.stderr) || parseIsBinaryFromNumstat(noIndex.message)) {
         return true;
       }
@@ -2264,7 +2256,7 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
   const link = await fsp.readlink(target.absolute).catch(() => null);
   // `./` makes Git read the path from the project's folder, not the repository's.
   const headFile = `HEAD:./${target.relative}`;
-  const git = await createGit(directoryPath);
+  const git = await createGit(directoryPath, { read: true });
   const isImage = isImageFile(filePath);
   const mimeType = isImage ? getImageMimeType(filePath) : null;
 
@@ -2288,7 +2280,7 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
       try {
         const { stdout } = await execFileAsync(getGitBinary(), ['show', headFile], {
           cwd: directoryPath,
-          env: await buildGitEnv(directoryPath),
+          env: await buildGitEnv(directoryPath, { read: true }),
           encoding: 'buffer',
           windowsHide: true,
           maxBuffer: 50 * 1024 * 1024, // 50MB max
@@ -2613,7 +2605,7 @@ async function pullUnlocked(directory, options = {}) {
 }
 
 export async function listStashes(directory) {
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
   const output = await git.raw(['stash', 'list', '--format=%gd%x1f%gs%x1f%cr%x1f%H']);
   return String(output || '')
     .split('\n')
@@ -2627,7 +2619,7 @@ export async function listStashes(directory) {
 }
 
 export async function countStashFiles(directory, refs = []) {
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
   const uniqueRefs = Array.from(new Set((Array.isArray(refs) ? refs : []).map((ref) => String(ref || '').trim()).filter(Boolean)));
   const counts = {};
   const concurrency = 4;
@@ -3762,7 +3754,7 @@ export async function getLog(directory, options = {}) {
   const file = options.file
     ? (await resolveProjectPath(normalizeDirectoryPath(directory), options.file)).pathspec
     : null;
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
 
   try {
     const maxCount = options.maxCount || 50;
@@ -3848,6 +3840,7 @@ export async function getLog(directory, options = {}) {
       '--date=iso',
       '--pretty=format:%x1e%H%x1f%an%x1f%ae%x1f%ad%x1f%s',
       '--shortstat',
+      ...GIT_READ_DIFF_FLAGS,
       '--end-of-options',
       ...revisionArgs
     ];
@@ -4083,13 +4076,14 @@ export async function canonicalizeWorktreeState(directory) {
 
 export async function getCommitFiles(directory, commitHash) {
   assertGitValue(commitHash, 'Commit');
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
 
   try {
 
     const numstatRaw = await git.raw([
       'show',
       '--numstat',
+      ...GIT_READ_DIFF_FLAGS,
       '--format=',
       '--end-of-options',
       commitHash
@@ -4134,6 +4128,7 @@ export async function getCommitFiles(directory, commitHash) {
     const nameStatusRaw = await git.raw([
       'show',
       '--name-status',
+      ...GIT_READ_DIFF_FLAGS,
       '--format=',
       '--end-of-options',
       commitHash
@@ -4410,21 +4405,21 @@ async function continueMergeUnlocked(directory) {
 
 export async function getConflictDetails(directory) {
   const directoryPath = normalizeDirectoryPath(directory);
-  const git = await createGit(directoryPath);
+  const git = await createGit(directoryPath, { read: true });
 
   try {
     // Get git status --porcelain
     const statusPorcelain = await git.raw(['status', '--porcelain']).catch(() => '');
 
     // Get unmerged files
-    const unmergedFilesRaw = await git.raw(['diff', '--name-only', '--diff-filter=U']).catch(() => '');
+    const unmergedFilesRaw = await git.raw(['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U']).catch(() => '');
     const unmergedFiles = unmergedFilesRaw
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);
 
     // Get current diff
-    const diff = await git.raw(['diff']).catch(() => '');
+    const diff = await git.raw(['diff', ...GIT_READ_DIFF_FLAGS]).catch(() => '');
 
     const state = await readGitOperationState(git);
     const operation = state.rebaseInProgress ? 'rebase' : 'merge';

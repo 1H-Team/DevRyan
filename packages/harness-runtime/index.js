@@ -5,6 +5,7 @@ export * from './lib/evidence-ledger.js';
 export * from './lib/evidence-runtime.js';
 export * from './lib/export.js';
 export * from './lib/git-post-checkout-hook.js';
+export * from './lib/git-read-rule.js';
 export * from './lib/journal.js';
 export * from './lib/journal-trim.js';
 export * from './lib/lifecycle.js';

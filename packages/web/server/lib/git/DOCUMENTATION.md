@@ -345,12 +345,13 @@ managed principal began it. If so, it uses the same list when it runs without
 that user's request, such as a retry. The receipt's `ownerId` does not decide
 this: a local owner can have any id. Receipts without the field count as the
 owner's. Modules that start Git
-themselves (the FS module's `check-ignore`) take `managedGitEnv(directory)`.
+themselves (the FS module's `check-ignore`) take
+`buildGitEnv(directory, { read: true })`.
 
 On top of that, `buildGitEnv` drops any inherited `DEVRYAN_GIT_ASKPASS_TOKEN`
 and changes only these variables:
 
-- `GIT_OPTIONAL_LOCKS=0` with `optionalLocks: false` (status reads).
+- With `read: true`, the settings of [Commands that only read](#commands-that-only-read).
 - `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and
   `GIT_COMMITTER_EMAIL` for a managed request principal: its GitHub account's
   name and email, otherwise the principal's own.
@@ -475,6 +476,31 @@ first on `PATH`. It records the agent socket and key Git hands it and serves a
 local bare repository. The test checks that managed operations never start
 ssh, whatever the host's agent, identity profile, URL rewrite or
 `GIT_ALLOW_PROTOCOL`, and that unmanaged operations keep the host's agent.
+
+### Commands that only read
+
+A function that shows a repository (status, diffs, log, commit files, stashes,
+conflict details, ignore checks) starts no program that the repository names. It
+passes `read: true` to `createGit`, `runGitCommand` or `buildGitEnv`, which apply
+`gitReadEnv` of `@devryan/harness-runtime` (`lib/git-read-rule.js`):
+
+- `core.fsmonitor=false`, `log.showSignature=false`, and `diff.submodule=short`,
+  because other forms run a full diff under the submodule's own configuration.
+- `core.hooksPath=/dev/null` and the switches of the two hooks a read can fire,
+  by event and by the name of each hook defined in configuration.
+- `GIT_OPTIONAL_LOCKS=0`: `git status` does not rewrite the index. `git diff` may
+  still do so; no hook runs then.
+
+There is no setting for external diffs and text conversions, so every `diff`,
+`show` and `log` of these functions also passes `GIT_READ_DIFF_FLAGS`. Turn
+evidence and the environment of `devryan-ledger` follow the same rule.
+
+Clean filters still run when Git compares file contents: Git LFS needs them. A
+file system monitor that the user configured is not used for these commands
+either. Commands that change a repository run its hooks and filters as usual.
+
+`service.read-programs.test.js` runs each reading function, for the owner and for
+a managed user, on a repository that names a program for each setting.
 
 ### Commands that carry the token
 

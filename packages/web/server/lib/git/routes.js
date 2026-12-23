@@ -1,3 +1,4 @@
+import { GIT_READ_DIFF_FLAGS } from '@devryan/harness-runtime';
 import { DEFAULT_HELPER_MODEL_SELECTION } from '@devryan/shared-runtime';
 import { generateCommitMessageDirect } from './commit-message.js';
 import { collectCommitMessageContext, validateCommitMessageSelectedFiles } from './commit-message-context.js';
@@ -1173,7 +1174,7 @@ export function registerGitRoutes(app, {
         ? (async () => libraries.getRangeDiff(directory, { base, head, contextLines: 2 }))().catch(() => '')
         : Promise.resolve('');
       const statPromise = typeof libraries.runGitCommand === 'function'
-        ? (async () => libraries.runGitCommand(directory, ['diff', '--stat=120', '--no-color', '--end-of-options', `${base}...${head}`]))()
+        ? (async () => libraries.runGitCommand(directory, ['diff', ...GIT_READ_DIFF_FLAGS, '--stat=120', '--no-color', '--end-of-options', `${base}...${head}`], { read: true }))()
           .then((result) => (result?.success ? result.stdout : ''))
           .catch(() => '')
         : Promise.resolve('');

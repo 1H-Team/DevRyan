@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile as execFileCallback, spawn } from 'node:child_process';
+import { GIT_CONFIGURED_HOOKS_ARGS, GIT_READ_DIFF_FLAGS, gitReadEnv } from './git-read-rule.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const locks = new Map();
@@ -22,16 +23,6 @@ const createEvidenceError = (message, code, cause) => {
   error.code = code;
   return error;
 };
-
-// Evidence needs none of the repository's hooks, nor its fsmonitor. Clean
-// filters stay: without them the evidence would store the full content of files
-// that the repository keeps elsewhere, such as Git LFS objects.
-const EVIDENCE_GIT_CONFIG = [
-  'core.hooksPath=/dev/null',
-  'hook.reference-transaction.enabled=false',
-  'hook.post-index-change.enabled=false',
-  'core.fsmonitor=false',
-].map((setting) => `'${setting}'`).join(' ');
 
 const defaultExec = ({ cwd, args, env, signal, timeoutMs }) => new Promise((resolve, reject) => {
   const child = execFileCallback(
@@ -84,12 +75,10 @@ export const createEvidenceGitRuntime = (options = {}) => {
   const fsApi = options.fs ?? fs;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const now = options.now ?? Date.now;
-  // What Git, and so a clean filter, sees of the server's environment.
-  const gitEnv = (configuredHooks = []) => {
-    const env = { ...(options.getEnv?.() ?? process.env) };
-    env.GIT_CONFIG_PARAMETERS = [env.GIT_CONFIG_PARAMETERS, EVIDENCE_GIT_CONFIG, ...configuredHooks].filter(Boolean).join(' ');
-    return env;
-  };
+  // What Git, and so a clean filter, sees of the server's environment. Clean
+  // filters run: without them the evidence would store the full content of
+  // files that the repository keeps elsewhere, such as Git LFS objects.
+  const gitEnv = (listedHooks) => gitReadEnv(options.getEnv?.() ?? process.env, listedHooks);
 
   const run = async (cwd, args, runOptions = {}) => {
     try {
@@ -124,17 +113,10 @@ export const createEvidenceGitRuntime = (options = {}) => {
     }
   };
 
-  // The environment for commands that can start hooks. Git 2.54 runs hooks
-  // defined in configuration although core.hooksPath is empty, and knows only
-  // the switch by name.
+  // The environment for commands that can start hooks.
   const hookFreeEnv = async (directory, signal) => {
-    const { stdout } = await run(
-      directory,
-      ['config', '--null', '--name-only', '--get-regexp', '^hook\\..*\\.command$'],
-      { signal, allowFailure: true },
-    );
-    const names = new Set(stdout.split('\0').filter(Boolean).map((key) => key.slice('hook.'.length, -'.command'.length)));
-    return gitEnv([...names].map((name) => `'hook.${name.replaceAll("'", "'\\''")}.enabled=false'`));
+    const { stdout } = await run(directory, GIT_CONFIGURED_HOOKS_ARGS, { signal, allowFailure: true });
+    return gitEnv(stdout);
   };
 
   const resolveRepository = async (directory, signal) => {
@@ -189,7 +171,7 @@ export const createEvidenceGitRuntime = (options = {}) => {
           '--porcelain=v1',
           '--untracked-files=normal',
         ], {
-          env: { ...baseEnv, GIT_OPTIONAL_LOCKS: '0' },
+          env: baseEnv,
           signal: input.signal,
         });
         const headTree = await run(repository.root, ['rev-parse', 'HEAD^{tree}'], {
@@ -275,8 +257,7 @@ export const createEvidenceGitRuntime = (options = {}) => {
     const result = await run(directory, [
       'diff',
       '--find-renames',
-      '--no-ext-diff',
-      '--no-textconv',
+      ...GIT_READ_DIFF_FLAGS,
       '--numstat',
       '-z',
       before,
@@ -298,8 +279,7 @@ export const createEvidenceGitRuntime = (options = {}) => {
       'diff',
       '--find-renames',
       '--binary',
-      '--no-ext-diff',
-      '--no-textconv',
+      ...GIT_READ_DIFF_FLAGS,
       before,
       after,
       '--',

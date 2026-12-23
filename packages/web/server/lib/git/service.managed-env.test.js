@@ -218,6 +218,8 @@ describe.skipIf(process.platform === 'win32')('managed Git environment', () => {
   it('lists and searches files for a managed user without handing Git the server environment', async () => {
     const directory = await createRepository();
     const principal = managedPrincipal(directory);
+    // Git starts no program of the repository here, so Git itself records what it sees.
+    const recordedGit = await program('git', [`exec '${realGit}' "$@"`]);
     const app = express();
     app.use((_request, _response, next) => runWithRequestPrincipal(principal, next));
     registerFsRoutes(app, {
@@ -229,19 +231,19 @@ describe.skipIf(process.platform === 'win32')('managed Git environment', () => {
       normalizeDirectoryPath: (value) => value,
       resolveProjectDirectory: async () => ({ directory }),
       buildAugmentedPath: (value) => value,
-      resolveGitBinaryForSpawn: () => realGit,
+      resolveGitBinaryForSpawn: () => recordedGit,
       devryanUserConfigRoot: path.join(root, 'config'),
     });
     await request(app).get('/api/fs/list').query({ path: directory, respectGitignore: 'true' }).expect(200);
-    expect(await labels()).toEqual(['fsmonitor']);
+    expect(await labels()).toEqual(['git']);
     expect(await leaked()).toEqual([]);
 
     await fs.rm(log);
-    const search = createFsSearchRuntime({ fsPromises: fs, path, spawn, resolveGitBinaryForSpawn: () => realGit });
+    const search = createFsSearchRuntime({ fsPromises: fs, path, spawn, resolveGitBinaryForSpawn: () => recordedGit });
     await runWithRequestPrincipal(principal, () => (
       search.searchFilesystemFiles(directory, { limit: 10, query: 'file', includeHidden: false, respectGitignore: true })
     ));
-    expect(await labels()).toEqual(['fsmonitor']);
+    expect(await labels()).toEqual(['git']);
     expect(await leaked()).toEqual([]);
   });
 

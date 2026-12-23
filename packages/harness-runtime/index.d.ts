@@ -688,6 +688,16 @@ export interface EvidenceGitRuntime {
   deleteRef(input: { directory: string; ref: string; signal?: AbortSignal }): Promise<void>;
 }
 
+/** Flags for every diff, log or show of a Git command that only reads. */
+export const GIT_READ_DIFF_FLAGS: readonly string[];
+/** Arguments that list the hooks defined in configuration, for `gitReadEnv`. */
+export const GIT_CONFIGURED_HOOKS_ARGS: readonly string[];
+/** `GIT_CONFIG_PARAMETERS` entries that switch off each listed hook. */
+export function disabledConfiguredHooks(listed: string): string[];
+/** The environment for a Git command that only reads: Git starts no program the
+ * repository names, except its clean filters. */
+export function gitReadEnv(env: NodeJS.ProcessEnv, listedHooks?: string): NodeJS.ProcessEnv;
+
 export function createEvidenceGitRuntime(options: {
   directory: string;
   timeoutMs?: number;

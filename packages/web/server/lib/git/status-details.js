@@ -23,11 +23,11 @@ export async function fileStatusVersion(directory, file) {
   return stat ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.mode].join(':') : 'missing';
 }
 
-/** Stream untracked names and stop the owned read after the display bound.
+/** Stream untracked names, with an environment for reading (`gitReadEnv`), and stop the owned read after the display bound.
  * Always wait for close, including timeout/abort and deliberate truncation. */
 export async function boundedUntracked({ binary, directory, env, signal, limit = 2000 }) {
   signal?.throwIfAborted();
-  const child = spawn(binary, ['-c', 'core.fsmonitor=false', 'ls-files', '--others', '--exclude-standard', '-z'], {
+  const child = spawn(binary, ['ls-files', '--others', '--exclude-standard', '-z'], {
     cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   const names = []; let tail = '', truncated = false, error;

@@ -265,6 +265,9 @@ in [identity compatibility](../../docs/IDENTITY_COMPATIBILITY.md#saved-settings-
 - `export.js`: task/runtime export selection and second-pass redaction. Bundle
   version 2 streams one plain NDJSON entry per session plus `runtime.ndjson`,
   an included-manifest index, and decompressed plain-text blobs.
+- `git-read-rule.js`: the one rule for a Git command that only reads
+  (`gitReadEnv`, `GIT_READ_DIFF_FLAGS`), used by the evidence below, the web
+  server's Git service and the environment it gives `devryan-ledger`.
 - `evidence-git.js` and `evidence-ledger.js`: opt-in interval evidence that never
   mutates the user's index, HEAD, branch, or working tree.
 

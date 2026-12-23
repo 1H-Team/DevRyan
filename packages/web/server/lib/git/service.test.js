@@ -65,7 +65,7 @@ describe('isInsideOrSameDirectory', () => {
 
 describe('background Git environment', () => {
   it('disables optional index locks only when requested', async () => {
-    await expect(buildGitEnv(null, { optionalLocks: false })).resolves.toMatchObject({
+    await expect(buildGitEnv(null, { read: true })).resolves.toMatchObject({
       GIT_OPTIONAL_LOCKS: '0',
     });
   });

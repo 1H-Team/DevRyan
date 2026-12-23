@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { GIT_READ_DIFF_FLAGS } from '@devryan/harness-runtime';
 
 import { assertGitValue } from './arguments.js';
 import { runGitCommand as runGitCommandUnqueued, runGitCommandOrThrow as runGitCommandOrThrowUnqueued } from './service.js';
@@ -133,7 +134,7 @@ const cleanTargetWorktrees = async (repoRoot, targetBranch, excludedPaths) => {
     .filter((entryPath) => entryPath && !excluded.has(path.resolve(entryPath)));
   const clean = [];
   for (const candidate of candidates) {
-    const status = await runGitCommand(candidate, ['status', '--porcelain']);
+    const status = await runGitCommand(candidate, ['status', '--porcelain'], { read: true });
     if (status.success && !String(status.stdout || '').trim()) clean.push(candidate);
   }
   return clean;
@@ -144,7 +145,7 @@ const syncCleanTargetWorktrees = async (worktrees) => {
     // The temporary integration worktree may already have been removed.
     try { await fs.access(worktree); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     await withGitIndexQueue(worktree, async () => {
-      const status = await runGitCommand(worktree, ['status', '--porcelain']);
+      const status = await runGitCommand(worktree, ['status', '--porcelain'], { read: true });
       if (status.success && !String(status.stdout || '').trim()) await runGitCommand(worktree, ['reset', '--hard']);
     });
   }
@@ -158,11 +159,11 @@ const removeTempWorktree = async (repoRoot, tempWorktreePath) => {
 
 const collectConflictDetails = async (tempWorktreePath) => {
   const [status, unmerged, diff, meta, patch] = await Promise.all([
-    runGitCommand(tempWorktreePath, ['status', '--porcelain']),
-    runGitCommand(tempWorktreePath, ['diff', '--name-only', '--diff-filter=U']),
-    runGitCommand(tempWorktreePath, ['diff']),
-    runGitCommand(tempWorktreePath, ['show', '--no-patch', '--pretty=fuller', 'CHERRY_PICK_HEAD']),
-    runGitCommand(tempWorktreePath, ['show', 'CHERRY_PICK_HEAD']),
+    runGitCommand(tempWorktreePath, ['status', '--porcelain'], { read: true }),
+    runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U'], { read: true }),
+    runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS], { read: true }),
+    runGitCommand(tempWorktreePath, ['show', '--no-patch', '--pretty=fuller', 'CHERRY_PICK_HEAD'], { read: true }),
+    runGitCommand(tempWorktreePath, ['show', ...GIT_READ_DIFF_FLAGS, 'CHERRY_PICK_HEAD'], { read: true }),
   ]);
   return {
     statusPorcelain: status.stdout || '',
@@ -238,7 +239,7 @@ export async function integrateCommits(repoRoot, input) {
       await runGitCommandOrThrow(tempWorktreePath, ['fetch'], 'Failed to fetch target branch', { includeCredentials: true, remote: '' });
       await runGitCommandOrThrow(tempWorktreePath, ['merge', '--ff-only', assertGitValue(upstreamRef, 'Upstream')], 'Target branch could not be fast-forwarded');
     }
-    const status = await runGitCommandOrThrow(tempWorktreePath, ['status', '--porcelain'], 'Failed to inspect target branch');
+    const status = await runGitCommandOrThrow(tempWorktreePath, ['status', '--porcelain'], 'Failed to inspect target branch', { read: true });
     if (String(status.stdout || '').trim()) throw new Error('Target branch has local changes; abort integration and retry');
 
     const cleanWorktrees = await cleanTargetWorktrees(repoRoot, plan.targetBranch, [tempWorktreePath]).catch(() => []);

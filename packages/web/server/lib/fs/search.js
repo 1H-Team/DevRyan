@@ -102,7 +102,7 @@ export const createFsSearchRuntime = ({ fsPromises, path, spawn, resolveGitBinar
     const normalizedQuery = query.trim().toLowerCase();
     const matchAll = normalizedQuery.length === 0;
     const queue = [rootPath];
-    const gitEnv = respectGitignore !== false ? await (await import('../git/index.js')).managedGitEnv(rootPath) : undefined;
+    const gitEnv = respectGitignore !== false ? await (await import('../git/index.js')).buildGitEnv(rootPath, { read: true }) : undefined;
     const visited = new Set([rootPath]);
     const shouldRespectGitignore = respectGitignore !== false;
     const collectLimit = matchAll ? limit : Math.max(limit * 3, 200);
