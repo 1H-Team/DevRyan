@@ -11,7 +11,7 @@ import { runWithRequestPrincipal } from '../multi-user/request-context.js';
 import { computeIntegratePlan } from './integrate.js';
 import { registerGitRoutes } from './routes.js';
 import {
-  checkoutBranch, countStashFiles, getBackgroundStatus, getBranches, getCommitFiles, getConflictDetails, getDiff, getFileDiff,
+  canonicalizeWorktreeState, checkoutBranch, countStashFiles, getBackgroundStatus, getBranches, getCommitFiles, getConflictDetails, getDiff, getFileDiff,
   getLog, getRangeDiff, getStatus,
 } from './service.js';
 
@@ -158,4 +158,18 @@ it('does not take a damaged repository for a partial clone', async () => {
   await git(repository, 'config', '--unset', 'extensions.partialClone').catch(() => {});
   await fs.rm(path.join(repository, '.git/objects/pack'), { recursive: true });
   await expect(getCommitFiles(repository, 'HEAD')).rejects.not.toMatchObject({ code: 'GIT_PARTIAL_CLONE' });
+});
+
+it('lists branches and the state of the work tree without starting the remote', async () => {
+  await git(repository, 'checkout', '-qb', 'gone');
+  await git(repository, 'commit', '-q', '--allow-empty', '-m', 'gone');
+  const tip = await git(repository, 'rev-parse', 'HEAD');
+  await git(repository, 'checkout', '-q', 'main');
+  await fs.rm(path.join(repository, '.git', 'objects', tip.slice(0, 2), tip.slice(2)));
+  await git(repository, 'config', 'remote.origin.uploadpack', await program('uploadpack'));
+  // Git leaves out a branch whose commit is missing; a partial clone has every commit.
+  expect((await getBranches(repository)).all).toEqual(expect.arrayContaining(['main', 'side']));
+  expect((await runWithRequestPrincipal(developer(), () => getBranches(repository))).current).toBe('main');
+  expect(await canonicalizeWorktreeState(repository)).toMatchObject({ branch: 'main', headState: 'branch' });
+  expect(await started()).toEqual([]);
 });

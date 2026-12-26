@@ -30,7 +30,9 @@ the child changes (decision OD-8):
 In a checkout, the ledger's Git runs `rev-parse`, `ls-files` and `check-ignore`.
 The last two would start the repository's `core.fsmonitor`, so `ledgerProcessEnv`
 applies the rule for commands that only read (`gitReadEnv`): no `core.fsmonitor`,
-filter, hook, external diff or SSH command starts there. The process, and so its Git, gets the
+filter, hook, external diff or SSH command starts there, and a partial clone loads no
+missing object from its remote (`session-changes-git.js` sets nothing for that itself: it
+inherits the variable there, and a private ledger has no remote). The process, and so its Git, gets the
 server's environment without its launch secrets (`withoutLaunchSecrets`,
 `packages/shared-runtime/lib/launch-secret-names.js`). While the multi-user runtime is enabled it gets managed
 Git's list and the ledger's own settings instead

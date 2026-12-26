@@ -6,7 +6,6 @@ import { GIT_READ_DIFF_FLAGS } from '@devryan/harness-runtime';
 
 import { assertGitValue } from './arguments.js';
 import { diffPathspecs } from './project-path.js';
-import { createPartialCloneError, isPartialCloneError } from './partial-clone.js';
 import { runGitCommand as runGitCommandUnqueued, runGitCommandOrThrow as runGitCommandOrThrowUnqueued } from './service.js';
 import { withGitIndexQueue } from './index-queue.js';
 const runGitCommandOrThrow = (directory, args, message, options) => withGitIndexQueue(directory, () => runGitCommandOrThrowUnqueued(directory, args, message, options));
@@ -86,7 +85,7 @@ const assertBranchName = async (repoRoot, branch, label) => {
     throw Object.assign(new Error(`${label} branch is required`), { statusCode: 400 });
   }
   assertGitValue(normalized, `${label} branch`);
-  const result = await runGitCommand(repoRoot, ['check-ref-format', '--branch', normalized]);
+  const result = await runGitCommand(repoRoot, ['check-ref-format', '--branch', normalized], { read: true });
   if (!result.success) {
     throw Object.assign(new Error(`Invalid ${label.toLowerCase()} branch name`), { statusCode: 400 });
   }
@@ -94,10 +93,10 @@ const assertBranchName = async (repoRoot, branch, label) => {
 };
 
 const ensureLocalBranch = async (repoRoot, branch) => {
-  const local = await runGitCommand(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
+  const local = await runGitCommand(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { read: true });
   if (local.success) return branch;
 
-  const remote = await runGitCommand(repoRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
+  const remote = await runGitCommand(repoRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`], { read: true });
   if (remote.success) {
     await runGitCommandOrThrow(
       repoRoot,
@@ -159,8 +158,9 @@ const removeTempWorktree = async (repoRoot, tempWorktreePath) => {
   await fs.rm(tempWorktreePath, { recursive: true, force: true }).catch(() => {});
 };
 
-const collectConflictDetails = async (repoRoot, tempWorktreePath) => {
-  const scope = ['--', ...await diffPathspecs(repoRoot)];
+// `directory` is the project's folder, which decides what of the repository it shows.
+const collectConflictDetails = async (directory, tempWorktreePath) => {
+  const scope = ['--', ...await diffPathspecs(directory)];
   const [status, unmerged, diff, meta, patch] = await Promise.all([
     runGitCommand(tempWorktreePath, ['status', '--porcelain', ...scope], { read: true }),
     runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U', ...scope], { read: true }),
@@ -168,7 +168,8 @@ const collectConflictDetails = async (repoRoot, tempWorktreePath) => {
     runGitCommand(tempWorktreePath, ['show', '--no-patch', '--pretty=fuller', 'CHERRY_PICK_HEAD'], { read: true }),
     runGitCommand(tempWorktreePath, ['show', ...GIT_READ_DIFF_FLAGS, 'CHERRY_PICK_HEAD', ...scope], { read: true }),
   ]);
-  if ([status, unmerged, diff, meta, patch].some(isPartialCloneError)) throw createPartialCloneError();
+  const refusal = [status, unmerged, diff, meta, patch].find((result) => result.statusCode);
+  if (refusal) throw Object.assign(new Error(refusal.message), { code: refusal.code, statusCode: refusal.statusCode });
   return {
     statusPorcelain: status.stdout || '',
     unmergedFiles: lines(unmerged.stdout),
@@ -230,7 +231,7 @@ export async function computeIntegratePlan(repoRoot, input, { read = true } = {}
   };
 }
 
-export async function integrateCommits(repoRoot, input) {
+export async function integrateCommits(repoRoot, input, directory = repoRoot) {
   const plan = await computeIntegratePlan(repoRoot, input, { read: false });
   if (plan.commits.length === 0) return { kind: 'noop', reason: 'No commits to move' };
 
@@ -259,7 +260,7 @@ export async function integrateCommits(repoRoot, input) {
         remaining.shift();
         continue;
       }
-      const details = await collectConflictDetails(repoRoot, tempWorktreePath);
+      const details = await collectConflictDetails(directory, tempWorktreePath);
       if (details.unmergedFiles.length > 0) {
         return {
           kind: 'conflict',
@@ -288,14 +289,14 @@ export async function integrateCommits(repoRoot, input) {
 
 export async function isIntegrateInProgress(repoRoot, inputState) {
   const state = assertIntegrationState(repoRoot, inputState);
-  const result = await runGitCommand(state.tempWorktreePath, ['rev-parse', '--verify', '--quiet', 'CHERRY_PICK_HEAD']);
+  const result = await runGitCommand(state.tempWorktreePath, ['rev-parse', '--verify', '--quiet', 'CHERRY_PICK_HEAD'], { read: true });
   if (!result.success) activeIntegrations.delete(state.operationId);
   return result.success;
 }
 
-export async function getIntegrateConflictDetails(repoRoot, inputState) {
+export async function getIntegrateConflictDetails(repoRoot, inputState, directory = repoRoot) {
   const state = assertIntegrationState(repoRoot, inputState);
-  return collectConflictDetails(repoRoot, state.tempWorktreePath);
+  return collectConflictDetails(directory, state.tempWorktreePath);
 }
 
 export async function abortIntegrate(repoRoot, inputState) {
@@ -306,11 +307,11 @@ export async function abortIntegrate(repoRoot, inputState) {
   return { success: true };
 }
 
-export async function continueIntegrate(repoRoot, inputState) {
+export async function continueIntegrate(repoRoot, inputState, directory = repoRoot) {
   const state = assertIntegrationState(repoRoot, inputState);
   const continued = await runGitCommand(state.tempWorktreePath, ['cherry-pick', '--continue']);
   if (!continued.success) {
-    const details = await collectConflictDetails(repoRoot, state.tempWorktreePath);
+    const details = await collectConflictDetails(directory, state.tempWorktreePath);
     if (details.unmergedFiles.length > 0) return { kind: 'conflict', state, details };
     throw new Error(continued.message || 'Cherry-pick continue failed');
   }
@@ -324,7 +325,7 @@ export async function continueIntegrate(repoRoot, inputState) {
       remaining.shift();
       continue;
     }
-    const details = await collectConflictDetails(repoRoot, state.tempWorktreePath);
+    const details = await collectConflictDetails(directory, state.tempWorktreePath);
     if (details.unmergedFiles.length > 0) {
       return {
         kind: 'conflict',

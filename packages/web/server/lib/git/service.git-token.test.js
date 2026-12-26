@@ -147,7 +147,9 @@ const createRepository = async () => {
 // Every way the repository can name a program for Git to start.
 const configurePrograms = async (directory) => {
   // An alternate object store, so Git has a use for core.alternateRefsCommand.
-  await fs.writeFile(path.join(directory, '.git', 'objects', 'info', 'alternates'), `${path.join(bare, 'objects')}\n`);
+  // It lies in the project: a managed user's repository may use no other place.
+  await git(directory, ['clone', '-q', '--bare', bare, path.join(directory, '.git', 'store.git')]);
+  await fs.writeFile(path.join(directory, '.git', 'objects', 'info', 'alternates'), '../store.git/objects\n');
   for (const hook of HOOKS) await program(hook, ['exit 0'], path.join(directory, '.husky'));
   await fs.writeFile(path.join(directory, '.git', 'info', 'exclude'), '.husky\n');
   const settings = {
@@ -388,7 +390,7 @@ describe.skipIf(process.platform === 'win32')('Git commands that carry an askpas
   });
 
   const configInclude = async (directory, lines) => {
-    const file = path.join(root, 'included.gitconfig');
+    const file = path.join(directory, '.git', 'included.gitconfig');
     await fs.writeFile(file, `${lines.join('\n')}\n`);
     await git(directory, ['config', 'include.path', file]);
   };

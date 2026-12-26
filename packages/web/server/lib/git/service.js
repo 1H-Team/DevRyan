@@ -2,7 +2,7 @@ import { simpleGit } from 'simple-git';
 import { backgroundGitSignal, createGitReadCoordinator } from './read-coordinator.js';
 import { assertCommitName, assertGitValue, assertOptionalCommitName, assertOptionalGitValue, assertWorktreeAddArgs, gitFlags, invalidArgument } from './arguments.js';
 import { openRealFile, readRealFile } from '../fs/real-file.js';
-import { createPartialCloneError, explainMissingObject, isPartialCloneError } from './partial-clone.js';
+import { explainMissingObject, isPartialCloneError } from './partial-clone.js';
 import { diffPathspecs, hasLimitedAccess, projectPathspecs, resolveProjectPath } from './project-path.js';
 import { assertProjectRepository } from './project-repository.js';
 import { withoutAddressUser, withoutAddressUsers } from './remote-address.js';
@@ -468,7 +468,7 @@ const TOKEN_COMMAND_CONFIG = [
 ].map((setting) => `'${setting}'`).join(' ');
 
 // A command's output, also when it fails, while the environment is still being built.
-const readGitOutput = (directory, args, env) => execFileAsync(getGitBinary(), args, { cwd: directory, env, windowsHide: true })
+const readGitOutput = (directory, args, env) => execFileAsync(getGitBinary(), args, { cwd: directory, env: { ...env, GIT_NO_LAZY_FETCH: '1' }, windowsHide: true })
   .then(({ stdout }) => stdout, (error) => String(error?.stdout || ''))
   .then((stdout) => stdout.trimEnd());
 
@@ -478,7 +478,7 @@ const readGitSettings = async (directory, args, env) => {
   const signal = backgroundGitSignal();
   try {
     const { stdout } = await execFileAsync(getGitBinary(), args, {
-      cwd: cwd && fs.existsSync(cwd) ? cwd : globalGitDirectory, env, windowsHide: true, timeout: 10_000,
+      cwd: cwd && fs.existsSync(cwd) ? cwd : globalGitDirectory, env: { ...env, GIT_NO_LAZY_FETCH: '1' }, windowsHide: true, timeout: 10_000,
       ...(signal ? { signal, killSignal: 'SIGKILL' } : {}),
     });
     return String(stdout || '');
@@ -687,10 +687,12 @@ const createGit = async (directory, options = {}) => {
     ...(signal ? { abort: signal } : {}),
   }).env(withRedactedInspection(env));
   if (options.read) {
-    const raw = git.raw.bind(git);
-    git.raw = (args) => raw(args).catch(async (error) => {
-      throw await explainReadFailure(directoryPath, error?.message, env) ?? error;
-    });
+    for (const name of ['raw', 'branch', 'log', 'status']) {
+      const run = git[name].bind(git);
+      git[name] = (...args) => run(...args).catch(async (error) => {
+        throw await explainReadFailure(directoryPath, error?.message, env) ?? error;
+      });
+    }
   }
   return git;
 };
@@ -704,7 +706,7 @@ const explainReadFailure = (directory, message, env) => explainMissingObject(
 const globalGitDirectory = [os.homedir(), os.tmpdir(), process.cwd()]
   .find((candidate) => candidate && fs.existsSync(candidate));
 
-const createGlobalConfigGit = () => createGit(globalGitDirectory);
+const createGlobalConfigGit = () => createGit(globalGitDirectory, { read: true });
 
 const normalizeDirectoryPath = (value) => {
   if (typeof value !== 'string') {
@@ -973,7 +975,7 @@ const resolveRemoteBranchRef = async (primaryWorktree, value) => {
   }
 
   const localRef = `refs/heads/${raw}`;
-  const localExists = await runGitCommand(primaryWorktree, ['show-ref', '--verify', '--quiet', localRef]);
+  const localExists = await runGitCommand(primaryWorktree, ['show-ref', '--verify', '--quiet', localRef], { read: true });
   if (localExists.success) {
     return null;
   }
@@ -1065,7 +1067,7 @@ export const runGitCommand = async (cwd, args, options = {}) => withIndexLockRet
       ? await explainReadFailure(cwd, parseGitErrorText(error), await buildGitEnv(cwd, options).catch(() => process.env))
       : null;
     if (missing) {
-      return { success: false, exitCode: 128, stdout: '', stderr: missing.message, message: missing.message, code: missing.code };
+      return { success: false, exitCode: 128, stdout: '', stderr: missing.message, message: missing.message, code: missing.code, statusCode: missing.statusCode };
     }
     return {
       success: false,
@@ -1073,6 +1075,8 @@ export const runGitCommand = async (cwd, args, options = {}) => withIndexLockRet
       stdout: String(error?.stdout || ''),
       stderr: String(error?.stderr || ''),
       message: parseGitErrorText(error),
+      // DevRyan refused the command itself.
+      ...(error?.statusCode ? { code: error.code, statusCode: error.statusCode } : {}),
     };
   }
 });
@@ -1080,8 +1084,10 @@ export const runGitCommand = async (cwd, args, options = {}) => withIndexLockRet
 export const runGitCommandOrThrow = async (cwd, args, fallbackMessage, options = {}) => {
   const result = await runGitCommand(cwd, args, options);
   if (!result.success) {
-    if (isPartialCloneError(result)) throw createPartialCloneError();
-    throw new Error(withoutAddressUsers(result.message) || fallbackMessage || 'Git command failed');
+    throw Object.assign(
+      new Error(withoutAddressUsers(result.message) || fallbackMessage || 'Git command failed'),
+      result.statusCode ? { code: result.code, statusCode: result.statusCode } : {},
+    );
   }
   return result;
 };
@@ -1097,7 +1103,8 @@ export const ensureOpenCodeProjectId = async (primaryWorktree) => {
   const rootsResult = await runGitCommandOrThrow(
     primaryWorktree,
     ['rev-list', '--max-parents=0', '--all'],
-    'Failed to resolve repository roots'
+    'Failed to resolve repository roots',
+    { read: true },
   );
 
   const roots = rootsResult.stdout
@@ -1126,14 +1133,16 @@ const resolveWorktreeProjectContext = async (directory) => {
   const topResult = await runGitCommandOrThrow(
     directoryPath,
     ['rev-parse', '--show-toplevel'],
-    'Failed to resolve git top-level directory'
+    'Failed to resolve git top-level directory',
+    { read: true },
   );
   const sandbox = path.resolve(directoryPath, topResult.stdout.trim());
 
   const commonResult = await runGitCommandOrThrow(
     sandbox,
     ['rev-parse', '--git-common-dir'],
-    'Failed to resolve git common directory'
+    'Failed to resolve git common directory',
+    { read: true },
   );
   const commonDir = path.resolve(sandbox, commonResult.stdout.trim());
   const primaryWorktree = path.dirname(commonDir);
@@ -1152,7 +1161,8 @@ const listWorktreeEntries = async (directory) => {
   const rawResult = await runGitCommandOrThrow(
     directory,
     ['worktree', 'list', '--porcelain'],
-    'Failed to list git worktrees'
+    'Failed to list git worktrees',
+    { read: true },
   );
   return parseWorktreePorcelain(rawResult.stdout);
 };
@@ -1185,7 +1195,7 @@ const resolveCandidateDirectory = async (worktreeRoot, preferredName, explicitBr
 
     const branch = `devryan/${name}`;
     const branchRef = `refs/heads/${branch}`;
-    const branchExists = await runGitCommand(primaryWorktree, ['show-ref', '--verify', '--quiet', branchRef]);
+    const branchExists = await runGitCommand(primaryWorktree, ['show-ref', '--verify', '--quiet', branchRef], { read: true });
     if (branchExists.success) {
       continue;
     }
@@ -1204,7 +1214,7 @@ const resolveBranchForExistingMode = async (primaryWorktree, existingBranch, pre
 
   const normalizedLocal = cleanBranchName(requested);
   const localRef = `refs/heads/${normalizedLocal}`;
-  const localExists = await runGitCommand(primaryWorktree, ['show-ref', '--verify', '--quiet', localRef]);
+  const localExists = await runGitCommand(primaryWorktree, ['show-ref', '--verify', '--quiet', localRef], { read: true });
   if (localExists.success) {
     return {
       localBranch: normalizedLocal,
@@ -1219,10 +1229,10 @@ const resolveBranchForExistingMode = async (primaryWorktree, existingBranch, pre
     throw new Error(`Branch not found: ${requested}`);
   }
 
-  const remoteExists = await runGitCommand(primaryWorktree, ['show-ref', '--verify', '--quiet', remoteRef.fullRef]);
+  const remoteExists = await runGitCommand(primaryWorktree, ['show-ref', '--verify', '--quiet', remoteRef.fullRef], { read: true });
   if (!remoteExists.success) {
     await fetchRemoteBranchRef(primaryWorktree, remoteRef.remote, remoteRef.branch).catch(() => undefined);
-    const recheck = await runGitCommand(primaryWorktree, ['show-ref', '--verify', '--quiet', remoteRef.fullRef]);
+    const recheck = await runGitCommand(primaryWorktree, ['show-ref', '--verify', '--quiet', remoteRef.fullRef], { read: true });
     if (!recheck.success) {
       throw new Error(`Remote branch not found: ${requested}`);
     }
@@ -1531,10 +1541,10 @@ const assertProjectRemote = (...names) => {
 
 // The address as it is stored: `remote get-url` applies the host's URL rewrites.
 const readRemoteUrl = async (primaryWorktree, name) => {
-  const stored = await runGitCommand(primaryWorktree, ['config', '--get-all', `remote.${name}.url`]);
+  const stored = await runGitCommand(primaryWorktree, ['config', '--get-all', `remote.${name}.url`], { read: true });
   const [url] = String(stored.stdout || '').split('\n');
   if (stored.success && url.trim()) return url.trim();
-  const known = await runGitCommand(primaryWorktree, ['remote', 'get-url', name]);
+  const known = await runGitCommand(primaryWorktree, ['remote', 'get-url', name], { read: true });
   return known.success ? String(known.stdout || '').trim() : null;
 };
 
@@ -1626,7 +1636,7 @@ const checkRemoteBranchExists = async (primaryWorktree, remoteName, branchName, 
   const lsRemote = await runGitCommand(
     primaryWorktree,
     ['ls-remote', '--heads', target, `refs/heads/${branch}`],
-    { includeCredentials: true, remote: target },
+    { includeCredentials: true, remote: target, read: true },
   );
   if (!lsRemote.success) {
     return { success: false, found: false };
@@ -1710,7 +1720,7 @@ export async function isGitRepository(directory) {
     return false;
   }
 
-  const result = await runGitCommand(directoryPath, ['rev-parse', '--show-toplevel']);
+  const result = await runGitCommand(directoryPath, ['rev-parse', '--show-toplevel'], { read: true });
   if (!result.success || !String(result.stdout || '').trim()) {
     return false;
   }
@@ -1725,7 +1735,7 @@ export async function isGitRepository(directory) {
 const isInsideGitWorktree = async (directory) => {
   const directoryPath = normalizeDirectoryPath(directory);
   if (!directoryPath || !fs.existsSync(directoryPath)) return false;
-  const result = await runGitCommand(directoryPath, ['rev-parse', '--is-inside-work-tree']);
+  const result = await runGitCommand(directoryPath, ['rev-parse', '--is-inside-work-tree'], { read: true });
   return result.success && String(result.stdout || '').trim() === 'true';
 };
 
@@ -1754,7 +1764,7 @@ export async function getGlobalIdentity() {
 
 // The address with all parts, for the server's own use.
 export async function getRemoteUrl(directory, remoteName = 'origin') {
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
 
   try {
     const url = await git.remote(['get-url', assertGitValue(remoteName, 'Remote')]);
@@ -1765,7 +1775,7 @@ export async function getRemoteUrl(directory, remoteName = 'origin') {
 }
 
 export async function getCurrentIdentity(directory) {
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
 
   try {
 
@@ -1797,7 +1807,7 @@ export async function getCurrentIdentity(directory) {
 }
 
 export async function hasLocalIdentity(directory) {
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
 
   try {
     const localName = await git.getConfig('user.name', 'local').catch(() => null);
@@ -1863,7 +1873,7 @@ export async function getStatus(directory, options = {}) {
       throw new Error('Git directory must be a directory');
     }
 
-    const repositoryRootResult = await runGitCommand(directoryPath, ['rev-parse', '--show-toplevel']);
+    const repositoryRootResult = await runGitCommand(directoryPath, ['rev-parse', '--show-toplevel'], { read: true });
     if (!repositoryRootResult.success || !String(repositoryRootResult.stdout || '').trim()) {
       if (!fs.existsSync(directoryPath)) {
         throw Object.assign(new Error(`Git directory no longer exists: ${directoryPath}`), { code: 'ENOENT' });
@@ -2174,7 +2184,8 @@ export async function getDiff(directory, { path, paths, staged = false, contextL
         ...(typeof contextLines === 'number' && !Number.isNaN(contextLines) ? [`-U${Math.max(0, contextLines)}`] : []),
       ]);
     }
-  } catch (error) {
+  } catch (cause) {
+    const error = explainTooLarge(cause);
     console.error('Failed to get Git diff:', error);
     throw error;
   }
@@ -2522,6 +2533,11 @@ const runGitDiscardingOutput = async (directory, args, input) => {
     child.stdin.end(input);
   });
 };
+
+// What a view answers when a file does not fit into the answer of Git.
+const explainTooLarge = (error) => (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+  ? createGitOperationError('This file is too large to show here.', 'GIT_FILE_TOO_LARGE', 413)
+  : error);
 
 const gitWithInput = async (directory, args, input, env) => {
   const command = execFileAsync(getGitBinary(), args, {
@@ -3020,7 +3036,7 @@ async function commitUnlocked(directory, message, options = {}) {
 // never fetches.
 export async function getBranches(directory, { remote = 'local' } = {}) {
   const live = remote === 'live';
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
 
   try {
     const result = await git.branch();
@@ -3082,7 +3098,7 @@ async function filterActiveRemoteBranches(directory, git, parsedRemoteBranches) 
     await Promise.all(remotes.map(async (remote) => {
       try {
         const network = principal
-          ? await createGit(directory, { includeCredentials: true, remote: remote.name })
+          ? await createGit(directory, { includeCredentials: true, remote: remote.name, read: true })
           : git;
         const lsRemoteResult = await network.raw(['ls-remote', '--heads', assertGitValue(remote.name, 'Remote')]);
         const actualRemoteBranches = new Set();
@@ -3150,7 +3166,8 @@ export async function getWorktrees(directory, { strict = false } = {}) {
     const result = await runGitCommandOrThrow(
       directoryPath,
       ['worktree', 'list', '--porcelain'],
-      'Failed to list git worktrees'
+      'Failed to list git worktrees',
+      { read: true },
     );
     return parseWorktreePorcelain(result.stdout)
       .filter((entry) => !entry.prunable && entry.worktree && fs.existsSync(entry.worktree))
@@ -3183,7 +3200,8 @@ export async function getPrimaryWorktreeRoot(directory) {
   const topResult = await runGitCommandOrThrow(
     directoryPath,
     ['rev-parse', '--show-toplevel'],
-    'Failed to resolve git top-level directory'
+    'Failed to resolve git top-level directory',
+    { read: true },
   );
   const topLevel = topResult.stdout.trim();
   if (!topLevel) {
@@ -3194,7 +3212,8 @@ export async function getPrimaryWorktreeRoot(directory) {
   const commonResult = await runGitCommandOrThrow(
     sandbox,
     ['rev-parse', '--git-common-dir'],
-    'Failed to resolve git common directory'
+    'Failed to resolve git common directory',
+    { read: true },
   );
   const commonDir = commonResult.stdout.trim();
   if (!commonDir) {
@@ -3239,7 +3258,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
           const lsRemote = await runGitCommand(
             context.primaryWorktree,
             ['ls-remote', '--heads', remoteTarget, `refs/heads/${parsedExistingRemote.branch}`],
-            { includeCredentials: true, remote: remoteTarget },
+            { includeCredentials: true, remote: remoteTarget, read: true },
           );
           if (!lsRemote.success) {
             throw new Error(`Unable to query remote ${ensureRemoteName}`);
@@ -3270,7 +3289,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
       }
     } else {
       if (preferredBranchName) {
-        const exists = await runGitCommand(context.primaryWorktree, ['show-ref', '--verify', '--quiet', `refs/heads/${preferredBranchName}`]);
+        const exists = await runGitCommand(context.primaryWorktree, ['show-ref', '--verify', '--quiet', `refs/heads/${preferredBranchName}`], { read: true });
         if (exists.success) {
           errors.push({
             code: 'branch_exists',
@@ -3318,7 +3337,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
             });
           }
         } else {
-          const startRefExists = await runGitCommand(context.primaryWorktree, ['rev-parse', '--verify', '--quiet', startRef]);
+          const startRefExists = await runGitCommand(context.primaryWorktree, ['rev-parse', '--verify', '--quiet', startRef], { read: true });
           if (!startRefExists.success) {
             errors.push({
               code: 'start_ref_not_found',
@@ -3365,7 +3384,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
           message: 'upstreamRemote and upstreamBranch are required when setUpstream is true',
         });
       } else {
-        const remoteExists = await runGitCommand(context.primaryWorktree, ['remote', 'get-url', upstreamRemote]);
+        const remoteExists = await runGitCommand(context.primaryWorktree, ['remote', 'get-url', upstreamRemote], { read: true });
         if (!remoteExists.success && (!ensureRemoteName || ensureRemoteName !== upstreamRemote)) {
           errors.push({
             code: 'remote_not_found',
@@ -4057,7 +4076,7 @@ export async function getLog(directory, options = {}) {
 }
 
 export async function isLinkedWorktree(directory) {
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
   try {
     const [gitDir, gitCommonDir] = await Promise.all([
       git.raw(['rev-parse', '--git-dir']).then((output) => output.trim()),
@@ -4137,7 +4156,7 @@ export async function canonicalizeWorktreeState(directory) {
   }
 
   let cwd = await canonicalPath(directoryPath);
-  const git = await createGit(directoryPath);
+  const git = await createGit(directoryPath, { read: true });
 
   let worktreeRoot = null;
   let worktreeStatus = 'ready';
@@ -4321,7 +4340,7 @@ export async function renameBranch(directory, oldName, newName) {
 }
 
 export async function getRemotes(directory) {
-  const git = await createGit(directory);
+  const git = await createGit(directory, { read: true });
 
   try {
     const remotes = await git.getRemotes(true);

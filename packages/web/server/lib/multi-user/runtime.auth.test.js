@@ -821,7 +821,7 @@ describe('Git routes behind the access gate', () => {
 
   // A project with its own remote, a stranger's repository beside it, and the
   // Git routes behind the gate as the server mounts them.
-  const createGitHarness = async (role, userPolicy = null) => {
+  const createGitHarness = async (role, userPolicy = null, folder = '') => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-gated-git-')));
     temporaryDirectories.push(root);
     for (const [name, folder] of [
@@ -844,14 +844,16 @@ describe('Git routes behind the access gate', () => {
     await fs.symlink('.git', path.join(repositoryPath, 'data-link'));
     await fs.writeFile(path.join(repositoryPath, '.env'), 'elsewhere\n');
 
+    const projectPath = path.join(repositoryPath, folder);
+    await fs.mkdir(projectPath, { recursive: true });
     const projectId = '63333333-3333-4333-8333-333333333333';
     const userId = USER_IDS.developer;
     const harness = await createHarness({
       profiles: [fixtureProfile('developer', { role })],
-      projects: [{ id: projectId, label: 'Project', repository_path: repositoryPath, remote_url: 'https://github.com/example/project.git', default_branch: 'main', status: 'active' }],
+      projects: [{ id: projectId, label: 'Project', repository_path: projectPath, remote_url: 'https://github.com/example/project.git', default_branch: 'main', status: 'active' }],
       accessRows: [{ user_id: userId, project_id: projectId, is_default: true, github_account_id: null }],
       branchRows: ['main', 'topic'].map((branch_name) => ({
-        user_id: userId, project_id: projectId, branch_name, workspace_path: repositoryPath, is_default: branch_name === 'main',
+        user_id: userId, project_id: projectId, branch_name, workspace_path: projectPath, is_default: branch_name === 'main',
       })),
       userPolicies: userPolicy ? [{ user_id: userId, ...userPolicy }] : [],
     });
@@ -865,8 +867,8 @@ describe('Git routes behind the access gate', () => {
     const send = (method, route, values) => {
       const call = request(app)[method](`/api/git/${route}`).set('Cookie', cookie).set('X-DevRyan-CSRF', '1');
       return method === 'get'
-        ? call.query({ directory: repositoryPath, ...values })
-        : call.query({ directory: repositoryPath }).send(values);
+        ? call.query({ directory: projectPath, ...values })
+        : call.query({ directory: projectPath }).send(values);
     };
     const remotes = async () => (await execFileAsync('git', ['config', '--get-regexp', '^remote\\..*\\.url$'], { cwd: repositoryPath })).stdout.trim();
     return { root, repositoryPath, send, remotes };
@@ -899,6 +901,44 @@ describe('Git routes behind the access gate', () => {
       expect((await send('get', 'diff', { path: file })).text, file).not.toContain('elsewhere');
     }
     expect(await fs.readFile(path.join(root, 'outside.txt'), 'utf8')).toBe('elsewhere\n');
+  });
+
+  it.each([['developer', false], ['senior_developer', false], ['admin', true]])('shows a project in a folder of a repository to a %s', async (role, whole) => {
+    const { repositoryPath, send } = await createGitHarness(role, null, 'app');
+    // Signing in wrote the project's id there, although the folder is no repository.
+    expect(await fs.readdir(path.join(repositoryPath, 'app', '.git'))).toEqual(['opencode']);
+    const commit = async (name) => {
+      await fs.mkdir(path.join(repositoryPath, 'other'), { recursive: true });
+      await fs.writeFile(path.join(repositoryPath, 'app', 'mine.txt'), `mine ${name}\n`);
+      await fs.writeFile(path.join(repositoryPath, 'other', 'theirs.txt'), `theirs ${name}\n`);
+      await git(repositoryPath, 'add', 'app/mine.txt', 'other/theirs.txt');
+      await git(repositoryPath, 'commit', '-qm', name);
+    };
+    await commit('first');
+    await git(repositoryPath, 'checkout', '-qb', 'side');
+    await commit('side');
+    await git(repositoryPath, 'checkout', '-q', 'main');
+    await commit('main');
+    await fs.writeFile(path.join(repositoryPath, 'app', 'mine.txt'), 'mine now\n');
+    await fs.writeFile(path.join(repositoryPath, 'other', 'theirs.txt'), 'theirs now\n');
+    const check = (response, mine = 'mine') => {
+      expect(response.status, response.text).toBe(200);
+      expect(response.text).toContain(mine);
+      expect(response.text.includes('theirs')).toBe(whole);
+      return response.body;
+    };
+    const diff = await send('get', 'diff', { path: '.' });
+    expect(diff.text).toContain('mine now');
+    expect(diff.text).not.toContain('theirs');
+    check(await send('get', 'commit-files', { hash: 'HEAD' }));
+    check(await send('get', 'conflict-details'));
+    expect((await send('get', 'log')).body.total).toBe(whole ? 3 : 2);
+    expect((await send('get', 'branches')).body.all).toContain('side');
+    expect((await send('get', 'worktrees')).status).toBe(200);
+    const plan = await send('post', 'integrate/plan', { sourceBranch: 'side', targetBranch: 'main' });
+    const { state } = check(await send('post', 'integrate/start', { plan: plan.body }));
+    check(await send('post', 'integrate/conflict-details', { state }));
+    expect((await send('post', 'integrate/abort', { state })).status).toBe(200);
   });
 
   it.each(['developer', 'senior_developer'])('accepts only the remote of the project for a worktree of a %s', async (role) => {

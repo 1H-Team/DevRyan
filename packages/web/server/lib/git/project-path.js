@@ -66,37 +66,60 @@ export const hasLimitedAccess = (principal = getRequestPrincipal()) => (
   principal?.scope === 'managed' && principal.role !== 'admin'
 );
 
-/** The nearest folder, from `folder` (a real path) upwards, that has a `.git`. */
+// A repository's data, by Git's own rule: a valid HEAD, `objects` and `refs`.
+// Other programs keep files in a `.git` folder too: DevRyan and OpenCode write a
+// project's id to `.git/opencode`, also in a project that is a plain folder.
+const isGitFolder = async (folder) => {
+  const head = path.join(folder, 'HEAD');
+  const target = await fsp.readlink(head).catch(() => null);
+  const text = target === null ? await fsp.readFile(head, 'utf8').catch(() => '') : `ref: ${target}`;
+  if (!/^(?:ref:\s*refs\/|[0-9a-f]{40})/i.test(text)) return false;
+  const common = await fsp.readFile(path.join(folder, 'commondir'), 'utf8').catch(() => '.');
+  const isFolder = (name) => fsp.stat(path.resolve(folder, common.trim(), name)).then((entry) => entry.isDirectory(), () => false);
+  return await isFolder('objects') && await isFolder('refs');
+};
+
+/** The nearest folder, from `folder` (a real path) upwards, that Git takes for
+ * the top of a repository. Git looks no further than a `.git` file. */
 export const repositoryFolder = async (folder) => {
-  if (await fsp.lstat(path.join(folder, '.git')).then(() => true, () => false)) return folder;
+  const data = path.join(folder, '.git');
+  const entry = await fsp.stat(data).catch(() => null);
+  if (entry?.isFile() || (entry?.isDirectory() && await isGitFolder(data))) return folder;
   const parent = path.dirname(folder);
   return parent === folder ? null : repositoryFolder(parent);
 };
 
-/** The real path of the assigned folder that holds `directory`, which is a real
- * path too, for somebody with limited access; null when none does. */
-export const assignedFolder = async (directory) => {
+const assignedFolders = async () => {
   const folders = (getRequestPrincipal()?.assignments ?? [])
     .flatMap((entry) => [entry.repositoryPath, entry.worktreeContainerPath])
     .filter((value) => typeof value === 'string' && value.trim());
   const real = await Promise.all(folders.map((folder) => fsp.realpath(folder).catch(() => null)));
-  return real.filter((folder) => folder && isInside(path.relative(folder, directory)))
-    .sort((left, right) => left.length - right.length)[0] ?? null;
+  return real.filter(Boolean).sort((left, right) => left.length - right.length);
 };
+
+/** The real path of the assigned folder that holds `directory`, which is a real
+ * path too, for somebody with limited access; null when none does. */
+export const assignedFolder = async (directory) => (
+  (await assignedFolders()).find((folder) => isInside(path.relative(folder, directory))) ?? null
+);
 
 /**
  * The pathspecs that keep a command about a whole repository inside the project,
  * for somebody with limited access whose project is a folder of a larger
  * repository. Nobody else gets any, so their history and diffs stay whole. They
- * start at the repository's top, so they also hold in its other work trees.
+ * start at the repository's top, so they also hold in its other work trees. For a
+ * folder above their projects, such as that top, they name those projects.
  */
 export const projectPathspecs = async (directory) => {
   if (!hasLimitedAccess()) return [];
   const home = await fsp.realpath(path.resolve(directory));
   const repository = await repositoryFolder(home);
   if (!repository) return [];
-  const place = path.relative(repository, await assignedFolder(home) ?? home);
-  return place && isInside(place) ? [`:(top,literal)${place.split(path.sep).join('/')}`] : [];
+  const own = await assignedFolder(home);
+  const projects = own ? [own] : (await assignedFolders()).filter((folder) => isInside(path.relative(home, folder)));
+  return projects.map((folder) => path.relative(repository, folder))
+    .filter((place) => place && isInside(place))
+    .map((place) => `:(top,literal)${place.split(path.sep).join('/')}`);
 };
 
 /**

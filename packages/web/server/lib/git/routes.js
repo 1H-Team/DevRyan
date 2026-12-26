@@ -58,7 +58,7 @@ const sendGitError = (res, error, fallback) => res.status(error?.statusCode || 5
 });
 
 // A refused value is the request's fault; other failures keep 500.
-const gitFailureStatus = (error) => (['GIT_INVALID_ARGUMENT', 'GIT_PARTIAL_CLONE', 'GIT_REPOSITORY_OUTSIDE_PROJECT'].includes(error?.code)
+const gitFailureStatus = (error) => (['GIT_INVALID_ARGUMENT', 'GIT_PARTIAL_CLONE', 'GIT_REPOSITORY_OUTSIDE_PROJECT', 'GIT_FILE_TOO_LARGE'].includes(error?.code)
   ? error.statusCode : 500);
 
 const COMMIT_CONTEXT_DEADLINE_MS = 1_500;
@@ -404,7 +404,7 @@ export function registerGitRoutes(app, {
       res.json({ url: url && withoutAddressUser(url) });
     } catch (error) {
       console.error('Failed to get remote url:', error);
-      res.status(500).json({ error: 'Failed to get remote url' });
+      res.status(gitFailureStatus(error)).json({ error: 'Failed to get remote url' });
     }
   });
 
@@ -420,7 +420,7 @@ export function registerGitRoutes(app, {
       res.json(identity);
     } catch (error) {
       console.error('Failed to get current git identity:', error);
-      res.status(500).json({ error: 'Failed to get current git identity' });
+      res.status(gitFailureStatus(error)).json({ error: 'Failed to get current git identity' });
     }
   });
 
@@ -436,7 +436,7 @@ export function registerGitRoutes(app, {
       res.json({ hasLocalIdentity: hasLocal });
     } catch (error) {
       console.error('Failed to check local git identity:', error);
-      res.status(500).json({ error: 'Failed to check local git identity' });
+      res.status(gitFailureStatus(error)).json({ error: 'Failed to check local git identity' });
     }
   });
 
@@ -928,9 +928,9 @@ export function registerGitRoutes(app, {
   app.post('/api/git/integrate/start', async (req, res) => {
     try {
       const plan = req.body?.plan;
-      const { repoRoot } = await resolveIntegrationRequest(req, plan);
+      const { directory, repoRoot } = await resolveIntegrationRequest(req, plan);
       const { integrateCommits } = await getGitLibraries();
-      res.json(await integrateCommits(repoRoot, plan));
+      res.json(await integrateCommits(repoRoot, plan, directory));
     } catch (error) {
       sendGitError(res, error, 'Failed to move commits');
     }
@@ -950,9 +950,9 @@ export function registerGitRoutes(app, {
   app.post('/api/git/integrate/conflict-details', async (req, res) => {
     try {
       const state = req.body?.state;
-      const { repoRoot } = await resolveIntegrationRequest(req, state);
+      const { directory, repoRoot } = await resolveIntegrationRequest(req, state);
       const { getIntegrateConflictDetails } = await getGitLibraries();
-      res.json(await getIntegrateConflictDetails(repoRoot, state));
+      res.json(await getIntegrateConflictDetails(repoRoot, state, directory));
     } catch (error) {
       sendGitError(res, error, 'Failed to inspect integration conflicts');
     }
@@ -972,9 +972,9 @@ export function registerGitRoutes(app, {
   app.post('/api/git/integrate/continue', async (req, res) => {
     try {
       const state = req.body?.state;
-      const { repoRoot } = await resolveIntegrationRequest(req, state);
+      const { directory, repoRoot } = await resolveIntegrationRequest(req, state);
       const { continueIntegrate } = await getGitLibraries();
-      res.json(await continueIntegrate(repoRoot, state));
+      res.json(await continueIntegrate(repoRoot, state, directory));
     } catch (error) {
       sendGitError(res, error, 'Failed to continue commit integration');
     }
@@ -1504,6 +1504,7 @@ export function registerGitRoutes(app, {
       const worktrees = await getWorktrees(directory, { strict: true });
       res.json(worktrees);
     } catch (error) {
+      if (error?.statusCode) return sendGitError(res, error, 'Worktree discovery unavailable');
       // Unavailable discovery must not look like an authoritative empty list.
       console.warn('Failed to discover worktrees:', error?.message || error);
       res.setHeader('X-DevRyan-Warning', 'git worktrees unavailable');
@@ -1525,7 +1526,7 @@ export function registerGitRoutes(app, {
       res.json({ root });
     } catch (error) {
       console.warn('Failed to resolve primary worktree root:', error?.message || error);
-      res.status(500).json({ error: error?.message || 'Failed to resolve primary worktree root' });
+      res.status(gitFailureStatus(error)).json({ error: error?.message || 'Failed to resolve primary worktree root' });
     }
   });
 

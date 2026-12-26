@@ -310,12 +310,20 @@ A project may be a folder of a larger repository. Somebody with limited access
   `projectPathspecs(directory)`. Both are empty for the owner and administrators,
   and the second also when the project is the whole repository, so nobody's history
   is simplified. Do the same for every new command that can cover more than one
-  named file. The pathspecs start at the repository's top, so they also hold in the
-  temporary worktree of an integration.
+  named file, with the folder of the request and not the repository's top; for the
+  top they name the projects inside it. The pathspecs start at the repository's top,
+  so they also hold in the temporary worktree of an integration.
+- `repositoryFolder` decides what a repository is as Git does: a `.git` file, or a
+  `.git` folder with a valid `HEAD`, `objects` and `refs`. Signing in writes the
+  project's id to `.git/opencode`, also in a project that is a plain folder.
 - `buildGitEnv` refuses a folder whose repository is not the project's own
   (`GIT_REPOSITORY_OUTSIDE_PROJECT`, HTTP 403): its work tree has to be the folder
   that holds `.git`, and its data has to lie inside the project or name that folder
-  itself, as the data of a linked worktree or a submodule does.
+  itself, as the data of a linked worktree or a submodule does. Everything a view
+  reads there has to stay inside too: no link (except in `hooks`), no
+  `objects/info/alternates` or `http-alternates`, also of a further store, and no
+  included configuration file may lead out. A clone made with `--shared` or
+  `--reference`, or with `--separate-git-dir`, is therefore refused for them.
 - A commit's name is only that: `assertCommitName` refuses `<commit>:<path>`.
 - Worktree operations are listed, shown and tried again only for assigned projects;
   any other is answered as one that does not exist (404). Trying again needs what
@@ -524,7 +532,9 @@ passes `read: true` to `createGit`, `runGitCommand` or `buildGitEnv`, which appl
   still do so; no hook runs then.
 - `GIT_NO_LAZY_FETCH=1`: in a partial clone, Git does not load a missing object
   from the remote. The view answers HTTP 409 with `GIT_PARTIAL_CLONE` and says
-  that opening the commit or file in a terminal loads it. Commands that change
+  that opening the commit or file in a terminal loads it. `routes.reading.test.js`
+  names every route as reading or changing, runs the reading ones and fails for a
+  Git command without this variable. Commands that change
   something, the worktrees they create and the skills catalog's own clones still
   load what they need. Git knows the variable from 2.45; an older Git ignores it
   and loads the object as before.
