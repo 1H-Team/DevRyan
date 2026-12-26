@@ -706,7 +706,7 @@ discard them when the call ends: measured on 2026-09-30 at 10 to 20 seconds and
 - Returned API:
   - `gracefulShutdown(options?)`
 - A refused native settlement is tried once more in the same shutdown, since the callers that end the process (the app's quit, `devryan serve`, one signal, `/api/system/shutdown`) do not ask again. Refused twice, `gracefulShutdown` rejects with the store owners still open, and the caller can retry.
-- Once native settlement is done, graceful shutdown ends every WebSocket upgrade that still arrives. The terminal and message stream runtimes no longer answer one, `closeAllConnections` does not cover upgraded sockets, and one unanswered reconnect of the renderer's event stream held the HTTP close for its whole 10 s bound.
+- Once native settlement is done, graceful shutdown ends every WebSocket upgrade that still arrives. The terminal and message stream runtimes no longer answer one, `closeAllConnections` does not cover upgraded sockets, and one unanswered reconnect of the renderer's event stream held the HTTP close for its whole 10 s bound. At the same moment it ends the sockets that preview pages opened before (`previewProxyRuntime.closeConnections()`), which held the close the same way. Neither happens before settlement: a server whose shutdown was refused goes on, with its connections.
 - Graceful shutdown first closes every active Electron browser lease before
   stopping managed orchestration/provider runtimes, ordinary OpenCode, and the
   HTTP server.

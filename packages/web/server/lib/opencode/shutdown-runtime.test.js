@@ -3,8 +3,12 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import net from 'node:net';
+import crypto from 'node:crypto';
+import express from 'express';
+import { createProxyMiddleware, responseInterceptor } from 'http-proxy-middleware';
 
 import { createMessageStreamWsRuntime } from '../event-stream/runtime.js';
+import { createPreviewProxyRuntime } from '../preview/proxy-runtime.js';
 import { createGracefulShutdownRuntime } from './shutdown-runtime.js';
 
 const createRuntime = (server, overrides = {}) => createGracefulShutdownRuntime({
@@ -74,6 +78,71 @@ describe('graceful shutdown runtime', () => {
     expect(order).toEqual(['native', 'native', 'stores', 'complete']);
     // Named by its code or class: the message can quote the controller's output.
     expect(JSON.stringify(warn.mock.calls)).not.toContain('text from the controller');
+  });
+
+  const upgrade = (port, path, cookie = '') => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.on('error', () => {});
+    socket.write([`GET ${path} HTTP/1.1`, `Host: 127.0.0.1:${port}`, ...(cookie ? [`Cookie: ${cookie}`] : []), 'Connection: Upgrade',
+      'Upgrade: websocket', 'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '', ''].join('\r\n'));
+    return socket;
+  };
+  const answer = (socket) => Promise.race([once(socket, 'data').then(([data]) => String(data)), once(socket, 'close').then(() => 'cut')]);
+  const switching = 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n';
+
+  it("ends a preview page's open WebSocket, but only once the native settlement is done", async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const devServer = createServer(), app = express(), server = createServer(app), devSockets = [];
+    devServer.on('upgrade', (_request, socket) => { devSockets.push(socket); socket.on('error', () => {}); socket.write(switching); });
+    let client;
+    try {
+      for (const each of [devServer, server]) { each.listen(0, '127.0.0.1'); await once(each, 'listening'); }
+      const previewProxyRuntime = createPreviewProxyRuntime({ crypto, URL, createProxyMiddleware, responseInterceptor });
+      previewProxyRuntime.attach(app, { server, express, isRequestOriginAllowed: async () => true,
+        rejectWebSocketUpgrade: (socket) => socket.destroy(), classifyRequestScope: () => 'local' });
+      const port = server.address().port;
+      const response = await fetch(`http://127.0.0.1:${port}/api/preview/targets`, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: `http://127.0.0.1:${devServer.address().port}/` }) });
+      const target = await response.json(), cookie = response.headers.get('set-cookie').split(';')[0];
+      client = upgrade(port, `${target.proxyBasePath}/hmr`, cookie);
+      expect(await answer(client)).toContain('101');
+
+      let refuse = true;
+      const runtime = createRuntime(server, { getPreviewProxyRuntime: () => previewProxyRuntime,
+        closeNativeRuntime: async () => { if (refuse) throw new Error('refused'); } });
+      await expect(runtime.gracefulShutdown({ exitProcess: false })).rejects.toThrow('refused');
+      // The server goes on, and so does the page.
+      devSockets[0].write('still here');
+      expect(await answer(client)).toBe('still here');
+
+      refuse = false;
+      await runtime.gracefulShutdown({ exitProcess: false });
+      expect(warn).not.toHaveBeenCalledWith('Server close timeout reached, forcing shutdown');
+    } finally {
+      client?.destroy();
+      for (const socket of devSockets) socket.destroy();
+      server.close(); devServer.close();
+    }
+  }, 10_000);
+
+  it('answers later upgrades as before when the shutdown was refused and the server goes on', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const server = createServer();
+    server.on('upgrade', (_request, socket) => { socket.on('error', () => {}); socket.on('data', (data) => socket.write(data)); socket.write(switching); });
+    server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    let client;
+    try {
+      const runtime = createRuntime(server, { closeNativeRuntime: async () => { throw new Error('refused'); } });
+      await expect(runtime.gracefulShutdown({ exitProcess: false })).rejects.toThrow('refused');
+      client = upgrade(server.address().port, '/api/global/event/ws');
+      expect(await answer(client)).toContain('101');
+      // A cut socket can still deliver its first answer, so ask once more.
+      client.write('still here');
+      expect(await answer(client)).toBe('still here');
+      expect(server.listening).toBe(true);
+    } finally { client?.destroy(); server.close(); }
   });
 
   it('naturally exits after stopping the real shared hub reconnect timer', async () => {

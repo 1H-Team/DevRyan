@@ -807,6 +807,7 @@ async function constructWebHost(options = {}) {
   let runtimeManagedRemoteTunnelToken = '';
   let runtimeManagedRemoteTunnelHostname = '';
   let terminalRuntime = null;
+  let previewProxyRuntime = null;
   let messageStreamRuntime = null;
   let managedOrchestrationRuntime = null;
   let nativeRuntime = null;
@@ -1901,6 +1902,7 @@ async function constructWebHost(options = {}) {
     getCursorSdkRuntime: () => cursorSdkRuntime,
     getSessionExecutionHost: () => sessionExecutionHost,
     closeSessionLedger: () => ledgerOwner.close(),
+    getPreviewProxyRuntime: () => previewProxyRuntime,
     closeNativeRuntime: nativeBundle ? () => nativeRuntime.close() : undefined,
     closeFeatureRoutes: () => featureRoutesRuntime.close(),
     getSessionTitleRuntime: () => standardSessionTitleRuntime,
@@ -2792,7 +2794,7 @@ async function constructWebHost(options = {}) {
         return result;
       },
     });
-    const previewProxyRuntime = createPreviewProxyRuntime({
+    previewProxyRuntime = createPreviewProxyRuntime({
       crypto,
       URL,
       createProxyMiddleware,

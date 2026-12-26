@@ -1555,6 +1555,7 @@ export const createPreviewProxyRuntime = ({
   now: nowFn = () => Date.now(),
 }) => {
   const targets = new Map();
+  const connections = new Set();
   let sweepTimer = null;
 
   const now = nowFn;
@@ -2224,6 +2225,10 @@ export const createPreviewProxyRuntime = ({
         return;
       }
 
+      // Before the checks below, so that a shutdown also ends one still being checked.
+      connections.add(socket);
+      socket.once('close', () => connections.delete(socket));
+
       const handleUpgrade = async () => {
         try {
           if (req.tunnelAccessDenied || socket.destroyed) return;
@@ -2251,6 +2256,7 @@ export const createPreviewProxyRuntime = ({
             return;
           }
 
+          if (socket.destroyed) return;
           const unregisterConnection = typeof uiAuthController?.registerConnection === 'function'
             ? uiAuthController.registerConnection(req.principal, () => socket.destroy())
             : () => {};
@@ -2303,6 +2309,10 @@ export const createPreviewProxyRuntime = ({
       createdAt: target.createdAt,
       expiresAt: target.expiresAt,
     })),
+    /** Ends every upgraded socket: `server.close` waits for them, and `closeAllConnections` does not cover them. */
+    closeConnections() {
+      for (const socket of [...connections]) socket.destroy();
+    },
     shutdown() {
       if (sweepTimer) clearInterval(sweepTimer);
       sweepTimer = null;

@@ -34,6 +34,7 @@ export const createGracefulShutdownRuntime = (dependencies) => {
     setActiveTunnelController,
     tunnelAuthController,
     getHarnessRuntime,
+    getPreviewProxyRuntime,
     closeNativeRuntime,
     closeFeatureRoutes,
     onShutdownComplete,
@@ -86,6 +87,9 @@ export const createGracefulShutdownRuntime = (dependencies) => {
     // an unanswered upgrade held server.close for the whole shutdown bound
     // (closeAllConnections does not cover upgraded sockets).
     getServer()?.on?.('upgrade', (_request, socket) => socket.destroy());
+    // The same for the sockets that preview pages opened before (a dev server's
+    // live reload). The terminal and message stream runtimes end their own below.
+    getPreviewProxyRuntime?.()?.closeConnections();
 
     const terminalRuntime = getTerminalRuntime();
     if (terminalRuntime) {
