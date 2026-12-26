@@ -6,6 +6,7 @@
 //! (DOCUMENTATION.md, "Look").
 
 pub mod controls;
+pub mod icons;
 pub mod logo;
 pub mod screens;
 pub mod sign_in;

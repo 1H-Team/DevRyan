@@ -57,6 +57,12 @@ pub struct Theme {
     pub border: Tone,
     pub hover: Tone,
     pub primary: Tone,
+    pub on_primary: Tone,
+    /// Behind a list at the side of a window.
+    pub sidebar: Tone,
+    pub info: Tone,
+    pub warning: Tone,
+    pub success: Tone,
     pub error: Tone,
     pub focus: Tone,
 }
@@ -82,6 +88,11 @@ impl Theme {
             border: tone("/colors/interactive/border")?,
             hover: tone("/colors/interactive/hover")?,
             primary: tone("/colors/primary/base")?,
+            on_primary: tone("/colors/primary/foreground")?,
+            sidebar: tone("/colors/surface/muted")?,
+            info: tone("/colors/status/info")?,
+            warning: tone("/colors/status/warning")?,
+            success: tone("/colors/status/success")?,
             error: tone("/colors/status/error")?,
             focus: tone("/colors/interactive/focus")?,
         })
