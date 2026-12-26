@@ -1,8 +1,8 @@
 {
  "format": "devryan-regex-census@1",
  "typescript": "5.8.3",
- "files": 223,
- "occurrences": 228,
+ "files": 224,
+ "occurrences": 230,
  "sites": [
   {"file":"components/chat/managedTaskDispatch.ts","kind":"literal","source":"\\s+","flags":"g","count":1},
   {"file":"components/chat/managedTaskDispatch.ts","kind":"literal","source":"\\s+Here are some of the relevant rules\\b","flags":"i","count":1},
@@ -179,6 +179,8 @@
   {"file":"sync/integration-ui-events.ts","kind":"literal","source":"^ses[A-Za-z0-9_-]{1,128}$","flags":"","count":1},
   {"file":"sync/message-pagination-store.ts","kind":"literal","source":"\\\\","flags":"g","count":1},
   {"file":"sync/message-pagination-store.ts","kind":"literal","source":"\\/+$","flags":"","count":1},
+  {"file":"sync/page-state-copy.ts","kind":"literal","source":"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$","flags":"","count":1},
+  {"file":"sync/page-state-copy.ts","kind":"literal","source":"^(.{8})(.{4})(.{4})(.{4})(.{12})$","flags":"","count":1},
   {"file":"sync/part-delta.ts","kind":"literal","source":"\\s*Tool \"[^\"]+\" has been temporarily blocked after \\d+ repeated validation failures\\. Do not retry this tool\\. Use a different approach to complete the task\\.","flags":"g","count":1},
   {"file":"sync/part-delta.ts","kind":"literal","source":"\\s*Tool loop guard stopped repeated schema-invalid calls to \"[^\"]+\" after \\d+ attempts \\(limit \\d+\\)\\. Adjust tool arguments and retry\\.","flags":"g","count":1},
   {"file":"sync/part-delta.ts","kind":"literal","source":"^The `?edit`? tool is blocked, so I['’]ll use `?Write`? and `?StrReplace`? to .*[.!?]$","flags":"","count":1},
