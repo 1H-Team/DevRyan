@@ -16,7 +16,8 @@ impl Awake {
         self.release();
         if on {
             let mut holder = Command::new("/usr/bin/caffeinate");
-            holder.args(["-d", "-w", &std::process::id().to_string()]);
+            // It needs none of this app's environment, which can hold secrets that `ps` would show.
+            holder.env_clear().args(["-d", "-w", &std::process::id().to_string()]);
             match holder.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
                 Ok(holder) => self.0 = Some(holder),
                 Err(error) => eprintln!("devryan-app: the display may sleep: {error}"),

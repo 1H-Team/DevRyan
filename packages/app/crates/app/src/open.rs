@@ -79,7 +79,12 @@ pub fn reveal(path: &str) -> Result<(), String> {
 
 fn run(arguments: &[&str]) -> Result<(), String> {
     let mut open = Command::new("/usr/bin/open");
-    open.args(arguments).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // It needs none of this app's environment, which can hold secrets that `ps` would show.
+    open.env_clear()
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     let mut open = open.spawn().map_err(|error| error.to_string())?;
     // It ends at once; somebody has to take its exit.
     std::thread::spawn(move || open.wait());

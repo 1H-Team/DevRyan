@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use devryan_app_backend::{Backend, Config, Connection, Report};
 use devryan_app_lifecycle::{Fact, Held, Loss, Progress};
 
+/// A launch secret of the server's: it has it, and no process shows it.
+const SECRET: &str = "made-up-launch-secret";
 const WAIT: Duration = Duration::from_secs(60);
 
 fn repository() -> PathBuf {
@@ -39,7 +41,7 @@ impl Home {
             program: "node".into(),
             arguments: arguments.split(' ').map(str::to_owned).collect(),
             directory: Some(self.0.clone()),
-            environment: vec![("HOME".into(), root.into())],
+            environment: vec![("HOME".into(), root.into()), ("ACME_TOKEN".into(), SECRET.into())],
         }
     }
     /// The processes started with this home: the edge, its watchdog and the server.
@@ -55,6 +57,18 @@ impl Home {
                     .map(|(pid, command)| (pid.parse().unwrap(), command.to_owned()))
             })
             .collect()
+    }
+    /// What each of them was started with, as any process of this user can read it.
+    fn assert_shows_no_secret(&self) {
+        let processes = self.processes();
+        assert!(processes.len() >= 3, "{processes:?}");
+        for (pid, _) in processes {
+            let shown = Command::new("/bin/ps")
+                .args(["-Eww", "-o", "command=", "-p", &pid.to_string()])
+                .output()
+                .unwrap();
+            assert!(!String::from_utf8_lossy(&shown.stdout).contains(SECRET), "process {pid} shows a secret");
+        }
     }
     /// Kills the process whose command line begins with this program.
     fn kill(&self, program: &str) {
@@ -130,6 +144,8 @@ fn a_start_signs_the_owner_in_and_a_stop_leaves_nothing() {
     assert!(connection.signed_in());
     let owner = connection.get("/api/system/info").unwrap();
     assert_eq!(owner.status, 200, "{}", owner.body);
+    home.assert_shows_no_secret();
+    assert_eq!(std::fs::read_to_string(home.0.join("received")).unwrap(), "ACME_TOKEN");
 
     run.backend.stop();
     assert_eq!(run.fact(), Fact::Ended);

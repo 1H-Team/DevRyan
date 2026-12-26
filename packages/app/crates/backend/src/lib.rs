@@ -10,6 +10,7 @@
 
 mod channel;
 mod connection;
+mod environment;
 mod notice;
 mod process;
 mod remote;
@@ -17,6 +18,7 @@ mod run;
 
 pub use channel::Channel;
 pub use connection::{Answer, Connection};
+pub use environment::is_launch_secret;
 pub use notice::Notice;
 pub use remote::{Address, Person, connect};
 pub use run::{Backend, Config, Report};

@@ -32,7 +32,7 @@ const RISK_ANSWER: Duration = Duration::from_secs(2);
 /// How long the wait for the last server passes for a normal start.
 const PREVIOUS_STAYS: Duration = Duration::from_secs(5);
 
-/// What to start. Paths and arguments only: secrets go by descriptor.
+/// What to start. No secret in the arguments: they are for every process to read.
 #[derive(Clone, Debug)]
 pub struct Config {
     /// `devryan-edge`.
@@ -43,7 +43,7 @@ pub struct Config {
     pub arguments: Vec<String>,
     /// The server's working directory; the app's own when `None`.
     pub directory: Option<PathBuf>,
-    /// Added to the app's own environment, for the edge and the server.
+    /// Added to the app's own environment, for the server. Secrets among all of them go by descriptor.
     pub environment: Vec<(String, String)>,
 }
 

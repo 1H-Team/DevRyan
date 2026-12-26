@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use devryan_edge::{crypto, shell, sys, util};
 use serde_json::json;
 
-use crate::Config;
+use crate::{Config, environment};
 
 const SECRETS_FD: i32 = 3;
 /// The last lines of the edge's log, kept to say why a start ended with no reason of its own.
@@ -79,7 +79,10 @@ pub fn start(config: &Config, home: &Home, key: &[u8], log: &Log) -> io::Result<
         .arg(SECRETS_FD.to_string())
         .arg("--upstream-dir")
         .arg(&home.dir);
-    command.envs(config.environment.iter().map(|(name, value)| (name, value)));
+    let added = config.environment.iter().map(|(name, value)| (name.into(), value.into()));
+    // The added ones come last: they win.
+    let environment = environment::split(std::env::vars_os().chain(added));
+    command.env_clear().envs(&environment.plain);
     if let Some(directory) = &config.directory {
         command.arg("--child-cwd").arg(directory);
     }
@@ -103,7 +106,7 @@ pub fn start(config: &Config, home: &Home, key: &[u8], log: &Log) -> io::Result<
     drop(secrets);
     // An edge that ended before it read them closes the pipe: its exit says why.
     let mut write = std::fs::File::from(write);
-    let _ = write.write_all(json!({ "key": crypto::base64(key) }).to_string().as_bytes());
+    let _ = write.write_all(json!({ "key": crypto::base64(key), "environment": environment.secret }).to_string().as_bytes());
     drop(write);
     let (Some(stdout), Some(stderr)) = (edge.stdout.take(), edge.stderr.take()) else {
         return Err(io::Error::other("the edge has no output"));
