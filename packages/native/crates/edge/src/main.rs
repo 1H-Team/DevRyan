@@ -210,8 +210,9 @@ impl Drop for PrivateDir {
     }
 }
 
-/// Removes this edge's sockets from the shell's directory. Made only once
-/// `e.sock` is bound there, so an edge refused beside a running one touches nothing.
+/// Removes this edge's sockets from the shell's directory, and the directory if the
+/// shell has nothing left in it (a shell that died cannot). Made only once `e.sock`
+/// is bound there, so an edge refused beside a running one touches nothing.
 struct ShellDirSockets(PathBuf);
 
 impl Drop for ShellDirSockets {
@@ -219,6 +220,7 @@ impl Drop for ShellDirSockets {
         for name in EDGE_SOCKETS {
             let _ = std::fs::remove_file(self.0.join(name));
         }
+        let _ = std::fs::remove_dir(&self.0);
     }
 }
 
