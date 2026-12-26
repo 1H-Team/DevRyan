@@ -1468,7 +1468,7 @@ conflicting ambient paths.
 Construction is timed as `web_host_construction`, inside Electron's `server_listen` phase. DevRyan never runs two hosts at once in one process, and a selection change still requires a restart or relaunch.
 
 A failed start releases what it acquired before its error surfaces. The lifecycle runs that construction's graceful shutdown, which handles admission, then native settlement, then dependent infrastructure. It rethrows the original error with a non-enumerable `error.startupCleanup` of `{state: released|retained|failed, code}`.
-- If native settlement is refused, the partial host keeps its owners (`retained`).
+- If native settlement is refused, and refused again when the shutdown tries it once more, the partial host keeps its owners (`retained`).
 - The next start settles that host first, and constructs only once it is released.
 - If it is refused again, that start fails with `web_host_start_cleanup_incomplete` (its `cause` is the refusal), so two native owners never coexist.
 

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createServerStartupRuntime } from './server-startup-runtime.js';
+import { createGracefulShutdownRuntime } from './shutdown-runtime.js';
 
 describe('server startup runtime', () => {
   let server;
@@ -17,6 +18,28 @@ describe('server startup runtime', () => {
     }
     server = null;
     vi.restoreAllMocks();
+  });
+
+  it('ends the process on one signal when the native settlement is refused once', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const order = [], process = Object.assign(new EventEmitter(), { env: {}, exit: (code) => order.push(`exit ${code}`) });
+    let shuttingDown = false, refusals = 1, signalsAttached = false;
+    const { gracefulShutdown } = createGracefulShutdownRuntime({
+      process, shutdownTimeoutMs: 1000, getExitOnShutdown: () => true,
+      getIsShuttingDown: () => shuttingDown, setIsShuttingDown: (value) => { shuttingDown = value; }, syncToHmrState: vi.fn(),
+      closeNativeRuntime: async () => { order.push('native'); if (refusals-- > 0) throw new Error('settlement refused'); },
+      getHarnessRuntime: () => ({ beginDrain() {}, drain: async () => { order.push('stores'); } }),
+      openCodeWatcherRuntime: { stop() {} }, sessionRuntime: { dispose() {} }, scheduledTasksRuntime: { stop() {} },
+      getHealthCheckInterval: () => null, getTerminalRuntime: () => null, getMessageStreamRuntime: () => null, setOpenCodeProcess() {},
+      getCursorSdkRuntime: () => null, getSessionTitleRuntime: () => null, shouldSkipOpenCodeStop: () => true, getServer: () => null,
+      getUiAuthController: () => null, getActiveTunnelController: () => null, tunnelAuthController: { clearActiveTunnel() {} },
+    });
+    createServerStartupRuntime({ process, gracefulShutdown, syncToHmrState: vi.fn(),
+      getSignalsAttached: () => signalsAttached, setSignalsAttached: (value) => { signalsAttached = value; } })
+      .attachProcessHandlers({ attachSignals: true });
+    process.emit('SIGTERM');
+    await vi.waitFor(() => expect(order).toEqual(['native', 'native', 'stores', 'exit 0']));
   });
 
   it('awaits cold OpenCode bootstrap before launching the startup tunnel', async () => {

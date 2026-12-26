@@ -55,10 +55,25 @@ describe('graceful shutdown runtime', () => {
       onShutdownComplete: () => order.push('complete'),
     });
     await expect(runtime.gracefulShutdown({ exitProcess: false })).rejects.toThrow('settlement pending');
-    expect(order).toEqual(['admission', 'native']); expect(shuttingDown).toBe(false);
+    expect(order).toEqual(['admission', 'native', 'native']); expect(shuttingDown).toBe(false);
     settled = true;
     await runtime.gracefulShutdown({ exitProcess: false });
-    expect(order).toEqual(['admission', 'native', 'admission', 'native', 'usage-connection', 'watcher', 'shared-hub', 'stores', 'complete']);
+    expect(order).toEqual(['admission', 'native', 'native', 'admission', 'native', 'usage-connection', 'watcher', 'shared-hub', 'stores', 'complete']);
+  });
+
+  it('closes the stores in the same shutdown when the native settlement is refused once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const order = [];
+    let refusals = 1;
+    const runtime = createRuntime(null, {
+      getHarnessRuntime: () => ({ beginDrain() {}, drain: async () => order.push('stores') }),
+      closeNativeRuntime: async () => { order.push('native'); if (refusals-- > 0) throw new SyntaxError('text from the controller'); },
+      onShutdownComplete: () => order.push('complete'),
+    });
+    await runtime.gracefulShutdown({ exitProcess: false });
+    expect(order).toEqual(['native', 'native', 'stores', 'complete']);
+    // Named by its code or class: the message can quote the controller's output.
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('text from the controller');
   });
 
   it('naturally exits after stopping the real shared hub reconnect timer', async () => {

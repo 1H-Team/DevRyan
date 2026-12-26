@@ -51,10 +51,19 @@ export const createGracefulShutdownRuntime = (dependencies) => {
     // Native close needs the journal, scheduler and private execution bridge
     // alive until its scope, supervisors and durable ACK barrier have settled.
     if (closeNativeRuntime || closeFeatureRoutes) {
-      try { await closeNativeRuntime?.(); await closeFeatureRoutes?.(); }
+      try {
+        // A refused close has already ended the controller, and most callers end
+        // the process next without asking again. So ask the owner once more here.
+        try { await closeNativeRuntime?.(); }
+        catch (cause) {
+          console.warn('Native settlement refused, trying once more:', cause?.code ?? cause?.name ?? 'unknown');
+          await closeNativeRuntime();
+        }
+        await closeFeatureRoutes?.();
+      }
       catch (cause) {
-        // Admission stays drained, but a refused native settlement must be
-        // retryable once its owner confirms exit and durable recovery.
+        // Admission stays drained, but a native settlement refused twice must be
+        // retryable by the caller once its owner confirms exit and durable recovery.
         setIsShuttingDown(false);
         syncToHmrState();
         throw cause;

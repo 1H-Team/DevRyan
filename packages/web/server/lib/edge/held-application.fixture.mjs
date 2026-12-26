@@ -64,7 +64,8 @@ const onGo = {
   edge_open_timeout: () => {},
 }[failure] ?? ((forward, line) => forward(line));
 if (failure === 'late') {
-  state.refuseClose = true;
+  // Both attempts of the failed start's own cleanup, so its owners are left to the next start.
+  state.refuseCloses = 2;
   state.onScheduled = async () => { if (state.failing) await kill(); };
 }
 // Another step of the start fails after the edge opened: OpenCode's, which is not deferred then.

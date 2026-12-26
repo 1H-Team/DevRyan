@@ -65,7 +65,7 @@ const wrapped = new Map([
       const owner = real.createNativeRuntimeOwner(options);
       return Object.create(owner, { start: { value: (...args) => { state.onNativeStart?.(); return state.holdNativeStart ? new Promise(() => {}) : owner.start(...args); } }, close: { value: async () => {
         state.closes += 1;
-        if (state.refuseClose) { state.refuseClose = false; throw Object.assign(new Error('refused'), { code: 'bundle_execution_unsettled' }); }
+        if (state.refuseCloses > 0) { state.refuseCloses -= 1; throw Object.assign(new Error('refused'), { code: 'bundle_execution_unsettled' }); }
         await state.onClose?.();
         await owner.close();
       } } });
