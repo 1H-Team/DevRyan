@@ -179,6 +179,13 @@
       ]
     },
     {
+      "file": "packages/web/server/lib/git/service.read-programs.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
+      ]
+    },
+    {
       "file": "packages/web/server/lib/git/service.test.js",
       "ciJobs": ["tests"],
       "guards": [
