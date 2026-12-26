@@ -9,7 +9,7 @@ all-features = false
 
 [advisories]
 # Every RustSec advisory that affects a crate in the graph fails the check.
-# No CI step runs it yet: this workspace joins the gates when it is packaged.
+# CI: .github/workflows/app.yml, on a fresh database.
 # An advisory is ignored only deliberately, here, one inline table each with
 # the reason it does not apply or why it must wait:
 #   { id = "RUSTSEC-YYYY-NNNN", reason = "..." },

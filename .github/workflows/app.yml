@@ -1,0 +1,108 @@
+name: App
+
+# The new desktop app (packages/app): its own workflow, not a job of ci.yml,
+# because a release waits for ci.yml as a whole (scripts/release-ci-wait.mjs)
+# and nothing of the app is in a release yet. It needs a Mac: the app is built
+# for Metal and AppKit. It runs only when something it is built from changes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/app.yml'
+      - 'packages/app/**'
+      # The edge the app starts, whose crate it also compiles in, and the server's side of it.
+      - 'packages/native/Cargo.*'
+      - 'packages/native/rust-toolchain.toml'
+      - 'packages/native/crates/edge/**'
+      - 'packages/web/server/index.js'
+      - 'packages/web/server/lib/edge/**'
+      - 'packages/shared-runtime/lib/launch-secret-names.js'
+      # The look is read from the web UI's files at build time; bun.lock pins the fonts.
+      - 'packages/ui/src/lib/theme/themes/devryan-default-*.json'
+      - 'packages/ui/src/lib/typography.ts'
+      - 'packages/ui/src/assets/DevRyanLoad.svg'
+      - 'bun.lock'
+  pull_request:
+    # The same list.
+    paths:
+      - '.github/workflows/app.yml'
+      - 'packages/app/**'
+      - 'packages/native/Cargo.*'
+      - 'packages/native/rust-toolchain.toml'
+      - 'packages/native/crates/edge/**'
+      - 'packages/web/server/index.js'
+      - 'packages/web/server/lib/edge/**'
+      - 'packages/shared-runtime/lib/launch-secret-names.js'
+      - 'packages/ui/src/lib/theme/themes/devryan-default-*.json'
+      - 'packages/ui/src/lib/typography.ts'
+      - 'packages/ui/src/assets/DevRyanLoad.svg'
+      - 'bun.lock'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Install dependencies
+        env:
+          DEVRYAN_SKIP_INSTALL_PREPARE: '1'
+        # A package's download fails now and then on a hosted runner: three tries.
+        run: |
+          bun install --frozen-lockfile || { sleep 20; bun install --frozen-lockfile; } || { sleep 60; bun install --frozen-lockfile; }
+      - name: Install Rust and build what the app starts (devryan-ledger, devryan-edge)
+        run: |
+          # The download fails now and then on a hosted runner: three tries.
+          install_rust() {
+            rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          }
+          install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
+          node scripts/build-ledger-native.mjs --package
+          node scripts/ensure-edge-native.mjs --package
+      - name: Fetch the locked crates
+        working-directory: packages/app
+        run: |
+          cargo fetch --locked || { sleep 20; cargo fetch --locked; } || { sleep 60; cargo fetch --locked; }
+      - name: Format, clippy, tests
+        working-directory: packages/app
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --offline --workspace --all-targets --all-features -- -D warnings
+          cargo test --locked --offline --workspace
+      # The cargo-deny that packages/native uses (CARGO_DENY_VERSION in
+      # scripts/check-native.mjs), kept in GitHub's cache as ci.yml keeps it.
+      - name: Cache cargo-deny 0.20.2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/devryan-cargo-deny
+          key: cargo-deny-0.20.2-rust-1.99.1-${{ runner.os }}-${{ runner.arch }}
+      - name: Licences, sources and RustSec advisories (packages/app/deny.toml)
+        working-directory: packages/app
+        run: |
+          root="$HOME/.cache/devryan-cargo-deny"
+          test -x "$root/bin/cargo-deny" || cargo install cargo-deny --version 0.20.2 --locked --root "$root"
+          "$root/bin/cargo-deny" --locked check bans licenses sources advisories
+      - name: Build the app with its test driver
+        working-directory: packages/app
+        run: cargo build --locked --offline -p devryan-app --features driver
+      # Not binding yet: it needs a display and Metal, and nobody has seen it
+      # pass on a hosted runner. Remove continue-on-error once it has.
+      - name: A real window (not binding)
+        continue-on-error: true
+        timeout-minutes: 15
+        run: node scripts/test-isolation-guard.mjs node --test packages/app/qa/window.test.mjs

@@ -76,4 +76,6 @@ Nothing is copied by hand where the web UI has a file for it: colours are `packa
 - `node packages/app/qa/measure.mjs`: start to first frame, start to signed in, memory and idle CPU, against a real server.
 - `cargo deny --offline check bans licenses sources`.
 
+The App workflow (`.github/workflows/app.yml`, one macOS job) runs all of these but the measurement when something the app is built from changes; the window test does not fail it yet. It is apart from `ci.yml` because a release waits for that one.
+
 Every test has a home of its own in the OS temp directory and leaves no process.
