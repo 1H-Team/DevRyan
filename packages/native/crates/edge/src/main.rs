@@ -47,7 +47,9 @@
 //!
 //! Output on stdout is one JSON object per line (`ready`, `open`,
 //! `open-refused`, `child-exited`, `server-unlinked`, `stopped`; before
-//! `ready`, for an app, `server-phase` and `start-failed`). No key, password or environment value is ever printed.
+//! `ready`, for an app, `server-phase` and `start-failed`). The edge puts no key, password or environment
+//! value in any of them. `start-failed` carries the server's own code and message, which the server
+//! redacts before it sends them (lib/edge/start-report.js); the edge cannot check them.
 //!
 //! Exit codes: 0 stopped cleanly, 2 refused (a bad option or address, a child
 //! that could not start or never got ready), 3 the child or its watchdog died,
@@ -210,8 +212,9 @@ impl Drop for PrivateDir {
     }
 }
 
-/// Removes this edge's sockets from the shell's directory, and the directory if the
-/// shell has nothing left in it (a shell that died cannot). Made only once `e.sock`
+/// Removes this edge's sockets from the shell's directory, and the directory if nothing of the
+/// shell's is left in it (a shell that died cannot): the shell removes `s.sock` once this edge is
+/// connected, and one that dies before that leaves both. Made only once `e.sock`
 /// is bound there, so an edge refused beside a running one touches nothing.
 struct ShellDirSockets(PathBuf);
 

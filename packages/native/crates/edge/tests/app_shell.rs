@@ -142,6 +142,20 @@ fn child_server(args: &[String]) -> ! {
         .expect("why");
         std::process::exit(1);
     }
+    if flag("--strange-lines") {
+        for line in [r#"{"event":"failed","code":"x","message":"\ud83d"}"#, "7", "no message", r#"{"event":"other"}"#] {
+            writeln!(ready, "{line}").expect("a line");
+        }
+        writeln!(ready, r#"{{"event":"phase","phase":"after"}}"#).expect("a phase");
+    }
+    if flag("--half-line") {
+        write!(ready, r#"{{"event":"failed","code":"x","mess"#).expect("half a line");
+        std::process::exit(1);
+    }
+    while flag("--phase-flood") {
+        writeln!(ready, r#"{{"event":"phase","phase":"again"}}"#).expect("a phase");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     if flag("--start-dies") {
         std::process::exit(7);
     }
@@ -238,6 +252,8 @@ struct App {
     edge: Child,
     stdout: BufReader<ChildStdout>,
     peer: Option<Peer>,
+    /// The phases `ready` went past.
+    phases: Vec<String>,
 }
 
 impl Drop for App {
@@ -323,6 +339,7 @@ impl App {
             edge,
             stdout,
             peer: None,
+            phases: Vec::new(),
         };
         match handshake(&app.home.listener) {
             Ok(peer) => app.peer = Some(peer),
@@ -344,12 +361,18 @@ impl App {
         self.stdout.read_line(&mut line).map_err(text)?;
         serde_json::from_str(&line).map_err(|error| format!("{error}: {line:?}"))
     }
+    /// The edge's exit, waited for no longer than `WAIT`.
+    fn end(&mut self) -> Result<std::process::ExitStatus, String> {
+        wait_until("the edge's end", WAIT, || self.edge.try_wait().is_ok_and(|status| status.is_some()))?;
+        self.edge.wait().map_err(text)
+    }
     fn ready(&mut self) -> Result<Value, String> {
         let ready = loop {
             let event = self.event()?;
             if event["event"] != "server-phase" {
                 break event;
             }
+            self.phases.push(event["phase"].as_str().unwrap_or_default().to_owned());
         };
         if ready["event"] != "ready" {
             return Err(format!("not ready: {ready}"));
@@ -467,6 +490,7 @@ fn a_start_reports_its_phase_and_why_it_failed() -> Result<(), String> {
     for (mode, code, message) in [
         ("--start-fails", "bundle_rebind_failed", "The bundle does not verify"),
         ("--start-dies", "server_not_ready", "the child exited before it was ready (exit code 7)"),
+        ("--half-line", "server_not_ready", "the child exited before it was ready (exit code 1)"),
     ] {
         let mut app = App::launch(&scripted(&[mode]))?;
         let (phase, failed) = (app.event()?, app.event()?);
@@ -476,6 +500,45 @@ fn a_start_reports_its_phase_and_why_it_failed() -> Result<(), String> {
             || status.code() != Some(2)
         {
             return Err(format!("{mode}: got {phase}, {failed} and {status}"));
+        }
+        gone(&app, &[])?;
+    }
+    Ok(())
+}
+
+/// Only the ready line says ready: not one that cannot be parsed, nor another event.
+fn a_line_that_is_not_the_ready_line_is_passed_over() -> Result<(), String> {
+    let mut app = App::launch(&scripted(&["--strange-lines"]))?;
+    app.ready()?;
+    if app.phases != ["application_import", "after"] {
+        return Err(format!("ready came before the ready line: {:?}", app.phases));
+    }
+    Ok(())
+}
+
+/// A server that reports phases without end is still given up in time, and still stopped.
+fn a_flood_of_phases_holds_up_no_limit_and_no_stop() -> Result<(), String> {
+    for (options, reason) in [
+        (&["--shell", "--ready-timeout-ms", "500"][..], "the child was not ready within 500 ms"),
+        (&["--shell"][..], "stopped by a signal before the child was ready"),
+    ] {
+        let mut app = App::launch_with(options, None, &scripted(&["--phase-flood"]))?;
+        app.event()?;
+        if options.len() == 1 {
+            signal("-TERM", i64::from(app.edge.id()));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let end = loop {
+            let event = app.event()?;
+            if event["event"] != "server-phase" {
+                break event;
+            }
+            if Instant::now() > deadline {
+                return Err(format!("still waiting, not ended by {reason:?}"));
+            }
+        };
+        if end != json!({ "event": "start-failed", "code": "server_not_ready", "message": reason }) || app.end()?.code() != Some(2) {
+            return Err(format!("expected {reason:?}, got {end}"));
         }
         gone(&app, &[])?;
     }
@@ -579,6 +642,19 @@ fn an_app_that_dies_takes_the_edge_and_the_server_with_it() -> Result<(), String
         return Err(format!("expected shell-closed and stopped, got {closed}, {stopped} and {status}"));
     }
     gone(&app, &pids(&ready))
+}
+
+/// An app removes `s.sock` once its edge is connected; then nothing keeps the directory of one that died.
+fn an_app_that_dies_leaves_no_directory() -> Result<(), String> {
+    let mut app = App::launch(&scripted(&[]))?;
+    app.ready()?;
+    std::fs::remove_file(app.home.dir.join(shell::SOCKET_NAME)).map_err(text)?;
+    app.peer.take().unwrap().close();
+    app.end()?;
+    if app.home.dir.exists() {
+        return Err(format!("the directory stayed with {:?}", app.home.names()));
+    }
+    Ok(())
 }
 
 /// SIGSTOP stands in for a server whose event loop is blocked.
@@ -825,6 +901,12 @@ fn the_real_server_starts_answers_restarts_and_quits_without_electron() -> Resul
             return Err(format!("the server started with {received:?}"));
         }
         shown(pids(&first)[0], true)?;
+        if !["bundle_preparation", "application_import"]
+            .iter()
+            .all(|phase| app.phases.iter().any(|seen| seen == phase))
+        {
+            return Err(format!("the app heard of the start only {:?}", app.phases));
+        }
         serves(&first, &mut desk)?;
         if !user.0.join("shell-data/edge-server.v1.json").is_file() || user.0.join(".config/devryan").exists() {
             return Err("the server did not start on the login shell's data root".into());
@@ -846,6 +928,9 @@ fn the_real_server_starts_answers_restarts_and_quits_without_electron() -> Resul
         // The first server closed its owners before the second took them.
         if alive(pids(&first)[0]) {
             return Err("the second server is ready while the first still runs".into());
+        }
+        if again.phases.first().is_none_or(|phase| phase != "previous_server") {
+            return Err(format!("the app did not hear of the wait: {:?}", again.phases));
         }
         serves(&second, &mut desk)?;
 
@@ -893,9 +978,13 @@ fn a_data_root_another_devryan_has_is_refused_with_its_code() -> Result<(), Stri
         }
         let mut app = App::launch_in(Some(&user.0), &real_server(&user))?;
         let failed = app.event()?;
-        let status = app.edge.wait().map_err(text)?;
-        if failed["event"] != "start-failed" || failed["code"] != "runtime_service_owner_exists" || status.code() != Some(2) {
-            return Err(format!("expected runtime_service_owner_exists, got {failed} and {status}\n{}", user.stderr()));
+        // First: without the refusal the server runs on.
+        if failed["event"] != "start-failed" || failed["code"] != "runtime_service_owner_exists" {
+            return Err(format!("expected runtime_service_owner_exists, got {failed}\n{}", user.stderr()));
+        }
+        let status = app.end()?;
+        if status.code() != Some(2) {
+            return Err(format!("expected exit code 2, got {status}"));
         }
         gone(&app, &[])
     };
@@ -1057,6 +1146,15 @@ fn main() {
         ),
         ("refused_combinations_start_nothing", refused_combinations_start_nothing),
         ("a_start_reports_its_phase_and_why_it_failed", a_start_reports_its_phase_and_why_it_failed),
+        (
+            "a_line_that_is_not_the_ready_line_is_passed_over",
+            a_line_that_is_not_the_ready_line_is_passed_over,
+        ),
+        (
+            "a_flood_of_phases_holds_up_no_limit_and_no_stop",
+            a_flood_of_phases_holds_up_no_limit_and_no_stop,
+        ),
+        ("an_app_that_dies_leaves_no_directory", an_app_that_dies_leaves_no_directory),
         (
             "a_data_root_another_devryan_has_is_refused_with_its_code",
             a_data_root_another_devryan_has_is_refused_with_its_code,

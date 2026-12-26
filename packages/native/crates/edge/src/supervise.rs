@@ -53,6 +53,13 @@ pub fn describe(status: ExitStatus) -> String {
     }
 }
 
+/// A line of the child's ready descriptor that means something, with its event's name.
+fn event(line: &str) -> Option<(String, Value)> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    let name = value["event"].as_str().filter(|name| ["ready", "phase", "failed"].contains(name))?;
+    Some((name.to_owned(), value))
+}
+
 /// A pipe whose two ends are close-on-exec and numbered 10 or higher, so
 /// that moving them onto descriptors 3 and 4 in the child never collides.
 fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
@@ -168,16 +175,16 @@ impl Supervised {
     /// exits, a stop signal arrives, `abandoned` gives a reason or `timeout`
     /// (if any) passes. Returns the line. The lines before it say how the
     /// start goes (`phase`) or why it ended (`failed`); each goes to `report`.
+    /// Any other line, one that cannot be parsed included, is passed over.
     pub fn wait_ready(&mut self, timeout: Option<Duration>, abandoned: impl Fn() -> Option<String>, mut report: impl FnMut(&Value)) -> Result<String, String> {
         let started = Instant::now();
         loop {
             match self.ready.recv_timeout(Duration::from_millis(50)) {
-                Ok(line) => match serde_json::from_str::<Value>(&line) {
-                    Ok(value) if value["event"] == "phase" || value["event"] == "failed" => {
-                        report(&value);
-                        continue;
-                    }
-                    _ => return Ok(line),
+                // The checks below follow every line: lines without end hold up none of them.
+                Ok(line) => match event(&line) {
+                    Some((name, _)) if name == "ready" => return Ok(line),
+                    Some((_, value)) => report(&value),
+                    None => {}
                 },
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     // The channel closed with no line: report how the child ended.
@@ -193,9 +200,14 @@ impl Supervised {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if let Some(status) = self.try_exit() {
-                // What it wrote last may still be on its way.
-                while let Ok(line) = self.ready.recv_timeout(Duration::from_millis(200)) {
-                    if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                // What it wrote last may still be on its way; a process it left may write on.
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline
+                    && let Ok(line) = self.ready.recv_timeout(Duration::from_millis(200))
+                {
+                    if let Some((name, value)) = event(&line)
+                        && name != "ready"
+                    {
                         report(&value);
                     }
                 }
