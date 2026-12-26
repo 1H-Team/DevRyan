@@ -6,7 +6,7 @@
 #   https://github.com/anomalyco/rune  d1bc8097ac0fc9231a1e20c6ba032f9107046232  (MIT)
 [workspace]
 resolver = "3"
-members = ["crates/lifecycle", "crates/backend", "crates/ui", "crates/app"]
+members = ["crates/lifecycle", "crates/backend", "crates/client", "crates/ui", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,8 +17,10 @@ publish = false
 
 [workspace.dependencies]
 devryan-app-backend = { path = "crates/backend" }
+devryan-app-client = { path = "crates/client" }
 devryan-app-lifecycle = { path = "crates/lifecycle" }
 devryan-app-ui = { path = "crates/ui" }
+devryan-client-engine = { path = "../native/crates/client-engine" }
 devryan-edge = { path = "../native/crates/edge" }
 libc = { version = "=0.2.191", default-features = false, features = ["std"] }
 rune = { version = "0.0.1", git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", default-features = false, features = ["accessibility", "metal-backend", "svg", "woff2"] }

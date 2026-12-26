@@ -1,7 +1,8 @@
 //! The client state engine of `packages/ui/src/sync`, ported to Rust family
 //! by family (refactor program plan file 29, packages C1 to C16a and CT1b), behind the
 //! client conformance harness (`scripts/client-conformance/`,
-//! docs/TESTING.md). **Nothing in the product calls, bundles or ships it.**
+//! docs/TESTING.md). The app in `packages/app` calls it
+//! (`crates/client`); nothing that is released does.
 //!
 //! Sans-IO: no thread, no clock, no system call, no randomness. A family is
 //! a step function: its arguments in (and the state it keeps, for the

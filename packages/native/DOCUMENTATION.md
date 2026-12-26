@@ -535,7 +535,7 @@ The conformance command with `--candidate=rust` on the group's four scenarios (R
 
 ## devryan-client-engine and its runner
 
-`crates/client-engine` (`devryan-client-engine`) is the start of the client state engine of `packages/ui/src/sync` in Rust (refactor plan file 29, packages C1 to C14), and `crates/client-engine-runner` (`devryan-client-engine-runner`, binary `client-engine-runner`) is the process the client conformance harness judges it through (package C0i and its fix round; docs/TESTING.md, "The Rust runner"). **Nothing in the product calls, bundles or ships either.** The packaging rules already refuse every Rust source and Cargo file (`scripts/packaged-app.config.mjs`, `rust-source`), and this folder is no workspace package.
+`crates/client-engine` (`devryan-client-engine`) is the start of the client state engine of `packages/ui/src/sync` in Rust (refactor plan file 29, packages C1 to C14), and `crates/client-engine-runner` (`devryan-client-engine-runner`, binary `client-engine-runner`) is the process the client conformance harness judges it through (package C0i and its fix round; docs/TESTING.md, "The Rust runner"). The app in `packages/app` calls the engine (`crates/client`); **nothing that is released calls, bundles or ships either.** The packaging rules already refuse every Rust source and Cargo file (`scripts/packaged-app.config.mjs`, `rust-source`), and this folder is no workspace package.
 
 ### What is ported
 
