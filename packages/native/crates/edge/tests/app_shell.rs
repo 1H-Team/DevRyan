@@ -867,6 +867,44 @@ fn the_real_server_starts_answers_restarts_and_quits_without_electron() -> Resul
     run().map_err(|error| format!("{error}\n{}", user.stderr()))
 }
 
+/// Another DevRyan (an Electron app, here a plain process with its lock) has the data root:
+/// the server starts nothing on it and the app hears why.
+fn a_data_root_another_devryan_has_is_refused_with_its_code() -> Result<(), String> {
+    let user = UserHome::new();
+    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../web/server/lib/edge/data-root-owner.js");
+    let module = module.canonicalize().map_err(text)?;
+    let script = format!(
+        "const {{ createRuntimeServiceCoordinator }} = await import({:?});
+         await (await createRuntimeServiceCoordinator({{ dataDirectory: {:?} }})).acquire();
+         console.log('owned'); setTimeout(() => {{}}, 600000);",
+        module.to_str().unwrap(),
+        user.0.join("shell-data").to_str().unwrap()
+    );
+    let mut owner = Command::new("node")
+        .args(["--input-type=module", "-e", &script])
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(text)?;
+    let run = |owner: &mut Child| -> Result<(), String> {
+        let mut line = String::new();
+        BufReader::new(owner.stdout.take().unwrap()).read_line(&mut line).map_err(text)?;
+        if line != "owned\n" {
+            return Err("the other DevRyan did not take the data root".into());
+        }
+        let mut app = App::launch_in(Some(&user.0), &real_server(&user))?;
+        let failed = app.event()?;
+        let status = app.edge.wait().map_err(text)?;
+        if failed["event"] != "start-failed" || failed["code"] != "runtime_service_owner_exists" || status.code() != Some(2) {
+            return Err(format!("expected runtime_service_owner_exists, got {failed} and {status}\n{}", user.stderr()));
+        }
+        gone(&app, &[])
+    };
+    let result = run(&mut owner);
+    let _ = owner.kill();
+    let _ = owner.wait();
+    result
+}
+
 /// Both directions, through the real application.
 fn serves(ready: &Value, desk: &mut Desk) -> Result<(), String> {
     let listen = ready["listen"].as_str().unwrap();
@@ -1019,6 +1057,10 @@ fn main() {
         ),
         ("refused_combinations_start_nothing", refused_combinations_start_nothing),
         ("a_start_reports_its_phase_and_why_it_failed", a_start_reports_its_phase_and_why_it_failed),
+        (
+            "a_data_root_another_devryan_has_is_refused_with_its_code",
+            a_data_root_another_devryan_has_is_refused_with_its_code,
+        ),
         ("a_stop_the_server_grants_ends_the_edge_cleanly", a_stop_the_server_grants_ends_the_edge_cleanly),
         (
             "a_stop_whose_answer_the_app_does_not_get_is_still_clean",

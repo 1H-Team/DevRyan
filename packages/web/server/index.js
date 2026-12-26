@@ -30,7 +30,13 @@ if (!process.versions.electron) {
   const { migrateDataRootAtStartup } = await import('./lib/opencode/runtime-host/data-root-startup.js');
   await migrateDataRootAtStartup();
 }
-if (hasShell()) recordServer();
+if (hasShell()) {
+  // One runtime per data root. Electron main claims it for the server it hosts; here the server does, for as long as it lives.
+  const { createRuntimeServiceCoordinator } = await import('./lib/edge/data-root-owner.js');
+  const { resolveDevRyanDataRoot } = await import('@devryan/shared-runtime/node/data-root.js');
+  await (await createRuntimeServiceCoordinator({ dataDirectory: resolveDevRyanDataRoot() })).acquire({ timeoutMs: 45_000 });
+  recordServer();
+}
 
 if (process.env.DEVRYAN_RUNTIME_MODE && process.env.DEVRYAN_RUNTIME_MODE !== 'native') {
   throw Object.assign(new Error('Unsupported DevRyan runtime mode'), { code: 'runtime_mode_invalid' });
