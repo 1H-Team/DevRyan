@@ -151,16 +151,16 @@ const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mil
 // Boot-session IDs, unlike wall-clock/mtime comparisons, prove that processes
 // from the recorded observation cannot still be running. Unsupported hosts fail
 // closed; this is not a TTL-based stale-lock heuristic.
-const readBootSessionId = async () => {
+export const readBootSessionId = async ({ platform = process.platform, execute = execFile } = {}) => {
   try {
     let value;
-    if (process.platform === 'darwin') {
+    if (platform === 'darwin') {
       value = await new Promise((resolve, reject) => {
-        execFile('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], {
+        execute('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], {
           encoding: 'utf8', timeout: 2_000, maxBuffer: 256, env: withoutLaunchSecrets(process.env),
         }, (error, stdout) => error ? reject(error) : resolve(stdout));
       });
-    } else if (process.platform === 'linux') {
+    } else if (platform === 'linux') {
       value = await fs.readFile('/proc/sys/kernel/random/boot_id', 'utf8');
     }
     const id = typeof value === 'string' ? value.trim().toLowerCase() : '';

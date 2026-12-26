@@ -34,7 +34,11 @@ if (hasShell()) {
   // One runtime per data root. Electron main claims it for the server it hosts; here the server does, for as long as it lives.
   const { createRuntimeServiceCoordinator } = await import('./lib/edge/data-root-owner.js');
   const { resolveDevRyanDataRoot } = await import('@devryan/shared-runtime/node/data-root.js');
-  await (await createRuntimeServiceCoordinator({ dataDirectory: resolveDevRyanDataRoot() })).acquire({ timeoutMs: 45_000 });
+  const owner = await createRuntimeServiceCoordinator({
+    dataDirectory: resolveDevRyanDataRoot(),
+    onDiagnostic: (detail) => console.warn('[runtime-service] owner recovery', JSON.stringify(detail)),
+  });
+  await owner.acquire({ timeoutMs: 45_000 });
   recordServer();
 }
 

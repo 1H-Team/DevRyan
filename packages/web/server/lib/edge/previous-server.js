@@ -31,8 +31,13 @@ const readRecord = (dataRoot) => {
   } catch { return null; }
 };
 
-/** Whether this process was started for an app by its edge (child.js reads and removes the variable). */
-export const hasShell = (env = process.env) => env.DEVRYAN_EDGE_SHELL === '1';
+/**
+ * Whether this process was started for an app by its edge (child.js reads and removes both variables).
+ * The edge always sets the directory too; one name alone may come from a login shell. Electron hosts
+ * the server in its own process, which no edge starts.
+ */
+export const hasShell = (env = process.env, versions = process.versions) => env.DEVRYAN_EDGE_SHELL === '1'
+  && Boolean(env.DEVRYAN_EDGE_DIR) && !versions.electron;
 
 /** Whether the recorded server still runs. Its pid may be another process's by now; a start time that cannot be read is no proof of that. */
 const stillRuns = (record) => {

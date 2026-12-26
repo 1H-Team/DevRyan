@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PREVIOUS_SERVER_FILE, recordServer, waitForPreviousServer } from './previous-server.js';
+import { hasShell, PREVIOUS_SERVER_FILE, recordServer, waitForPreviousServer } from './previous-server.js';
 
 let dataRoot;
 const children = [];
@@ -21,6 +21,17 @@ const old = () => {
   children.push(child);
   return child;
 };
+
+describe('a server started for an app', () => {
+  it('is one its edge started, and never Electron', () => {
+    const env = { DEVRYAN_EDGE_SHELL: '1', DEVRYAN_EDGE_DIR: '/edge' };
+    expect(hasShell(env, {})).toBe(true);
+    expect(hasShell({ DEVRYAN_EDGE_DIR: '/edge' }, {})).toBe(false);
+    // Set by hand or by a login shell: no edge started this process.
+    expect(hasShell({ DEVRYAN_EDGE_SHELL: '1' }, {})).toBe(false);
+    expect(hasShell(env, { electron: '44.0.0' })).toBe(false);
+  });
+});
 
 describe('the previous server of an app', () => {
   it('is waited for until its process is gone', async () => {
