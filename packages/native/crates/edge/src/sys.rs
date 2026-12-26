@@ -228,7 +228,7 @@ pub fn peer_pid(fd: RawFd) -> io::Result<i32> {
         let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
         // SAFETY: getsockopt writes at most `length` bytes into a live ucred and updates `length`.
         let result = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut peer as *mut libc::ucred).cast(), &mut length) };
-        return if result == 0 { Ok(peer.pid) } else { Err(io::Error::last_os_error()) };
+        if result == 0 { Ok(peer.pid) } else { Err(io::Error::last_os_error()) }
     }
     #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
     {
