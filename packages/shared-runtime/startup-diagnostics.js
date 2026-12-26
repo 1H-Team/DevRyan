@@ -61,6 +61,24 @@ export function describeReferenceFailure(error) {
   return `DevRyan found a saved record that refers to a deleted session or message, so it did not start.${record} Install the latest DevRyan update. Your existing data has not been reset.`;
 }
 
+// A start that a person's own files or project list prevents: the cause and the way out.
+const KEPT = 'Your existing data has not been reset.';
+const SKILL_FOLDERS = 'the skills folders (~/.config/opencode/skills, ~/.agents/skills, and .opencode/skills in a project)';
+const ownSettings = {
+  native_configuration_snapshot_too_large: `Your agents, skills and instructions are together too large for OpenCode to load. Make them smaller or remove some from ${SKILL_FOLDERS}, then try again.`,
+  native_skill_catalog_too_large: `There are more than 256 skills for one project. Remove some from ${SKILL_FOLDERS}, then try again.`,
+  native_skill_too_large: `A SKILL.md file is larger than 4 MB. Make it smaller or remove it from ${SKILL_FOLDERS}, then try again.`,
+  native_skill_resources_too_large: `The files of one skill are too large or too many (more than 4 MB each, 64 MB together, or 512 files). Remove some from ${SKILL_FOLDERS}, then try again.`,
+  native_text_source_too_large: 'An instruction or prompt file named in your OpenCode settings is larger than 1 MB. Make it smaller, then try again.',
+  native_text_sources_too_large: 'The instruction and prompt files named in your OpenCode settings are together larger than 4 MB, or more than 256. Remove some, then try again.',
+  native_configuration_sources_too_large: `There are more than 8192 files in your OpenCode settings and ${SKILL_FOLDERS}. Remove what you do not use, then try again.`,
+  native_mcp_configuration_unqualified: 'An MCP server in your OpenCode settings cannot be used: only remote servers (http or https) are supported. Turn off or remove local MCP servers in opencode.json, then try again.',
+  native_process_boot_timeout: 'OpenCode did not start in time. Close other programs that keep this computer busy, then try again.',
+};
+
+/** The sentence for a startup code that a person can act on, or undefined. */
+export const describeStartupCode = code => typeof code === 'string' && Object.hasOwn(ownSettings, code) ? `${ownSettings[code]} ${KEPT}` : undefined;
+
 export function describeArtifactFailure(value) {
   const diagnostic = parseArtifactDiagnostic(value);
   return diagnostic ? `${explanations[diagnostic.reason]}${diagnostic.artifact ? ` File: ${diagnostic.artifact}.` : ''} Your existing data has not been reset.`

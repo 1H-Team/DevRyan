@@ -1,4 +1,4 @@
-import { parseArtifactDiagnostic, describeArtifactFailure, type ArtifactDiagnostic } from '@devryan/shared-runtime/startup-diagnostics.js';
+import { parseArtifactDiagnostic, describeArtifactFailure, describeStartupCode, type ArtifactDiagnostic } from '@devryan/shared-runtime/startup-diagnostics.js';
 
 export interface StartupHealthSnapshot {
   ready: boolean;
@@ -108,7 +108,7 @@ const pollStartupHealth = async (
         if (health.startup?.state === 'failed') {
           const { code, diagnostic } = health.startup;
           throw Object.assign(new Error(code === 'native_runtime_artifacts_unverified'
-            ? describeArtifactFailure(diagnostic) : code || 'OpenCode could not start.'),
+            ? describeArtifactFailure(diagnostic) : describeStartupCode(code) || code || 'OpenCode could not start.'),
           { code, attempt: health.startup.attempt, ...(diagnostic ? { diagnostic } : {}) });
         }
         if (health.ready) return;

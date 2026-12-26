@@ -1,3 +1,4 @@
+import { describeStartupCode } from '@devryan/shared-runtime/startup-diagnostics.js';
 import { readEdgeChild } from '../edge/child.js';
 import { startBehindEdge } from '../edge/held.js';
 import { startUnderShell } from '../edge/shell-server.js';
@@ -66,7 +67,7 @@ export const runCliEntryIfMain = (dependencies) => {
     return edgeChild.shell ? startShell(startServer, options, edgeChild.shell) : startServer(options);
   };
   start().catch((error) => {
-    console.error('Failed to start server:', error);
+    console.error('Failed to start server:', describeStartupCode(error?.code) ?? error);
     process.exit(1);
   });
 };

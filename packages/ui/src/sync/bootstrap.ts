@@ -1,6 +1,7 @@
 import type { OpencodeClient, PermissionRequest, Project, QuestionRequest, SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { filterSessionStatusSnapshotThroughAbortGuard } from "./abort-retry-guard"
 import { isTransientError, retry } from "./retry"
+import { describeStartupCode } from "@devryan/shared-runtime/startup-diagnostics.js"
 import { parseStartupHealth } from "@/lib/startup/health"
 import { directoryBootstrapRequest } from "./directory-bootstrap-request"
 import { requestSignature } from "./request-signature"
@@ -151,7 +152,7 @@ export async function bootstrapGlobal(
         const health = await healthRes.json()
         const startup = parseStartupHealth(health)?.startup
         if (startup?.state === "failed") {
-          message = startup.code || "OpenCode could not start"
+          message = describeStartupCode(startup.code) || startup.code || "OpenCode could not start"
           hasAuthoritativeHealthFailure = true
         } else if (!startup && health.lastOpenCodeError) {
           message = health.lastOpenCodeError

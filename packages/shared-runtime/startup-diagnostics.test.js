@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { artifactDiagnostic, parseArtifactDiagnostic, startupDiagnosticSummary, describeArtifactFailure, describeReferenceFailure } from './startup-diagnostics.js';
+import { artifactDiagnostic, parseArtifactDiagnostic, startupDiagnosticSummary, describeArtifactFailure, describeReferenceFailure, describeStartupCode } from './startup-diagnostics.js';
 
 const diagnostic = { stage: 'payload', reason: 'digest_mismatch', artifact: 'DevRyan-native-controller', purpose: 'current' };
 test('startup diagnostics retain only bounded labels and packaged basenames', () => {
@@ -46,4 +46,10 @@ test('edge and ledger codes reach the copied diagnostics, and only their codes',
   expect(JSON.parse(startupDiagnosticSummary({ code: 'mutation_runtime_unavailable', cause }))).toEqual({ code: 'ledger_native_hash' });
   for (const code of ['worker_exit', 'ledger_/private/token', 'native_other'])
     expect(JSON.parse(startupDiagnosticSummary({ code: 'mutation_runtime_unavailable', cause: { code } }))).toEqual({ code: 'opencode_startup_failed' });
+});
+
+test('a start that a person can repair is explained without its internal code', () => {
+  for (const code of ['native_configuration_snapshot_too_large', 'native_skill_catalog_too_large', 'native_text_sources_too_large', 'native_configuration_sources_too_large'])
+    expect(describeStartupCode(code)).toMatch(/^(?!.*native_)[A-Z].*then try again\. Your existing data has not been reset\.$/);
+  for (const other of ['native_process_failed', 'toString', undefined, 7]) expect(describeStartupCode(other)).toBeUndefined();
 });
