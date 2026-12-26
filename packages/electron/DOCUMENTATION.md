@@ -47,7 +47,8 @@ settings and writes the marker. Failure is logged and retried next launch.
 `runtime-service-registration.mjs` only reads (`status`, also behind
 `--runtime-service-control=status`) and withdraws (`unregister`) a registration;
 nothing registers the service.
-`runtime-service.mjs` keeps only the app-bound owner lock and reclaims a stopped
+`runtime-service.mjs` re-exports the app-bound owner lock
+(`@devryan/web/server/lib/edge/data-root-owner.js`), which reclaims a stopped
 legacy `service` owner; acquisition deletes the old sealed `handshake.v1.json`.
 
 The repository's `bun run build` builds the web UI through `build:web-assets`, which stages the same assets into `resources/web-dist`, then bundles Electron's main process. Full validation uses this explicit build before tests; it does not rely on install-time preparation for packaged web assets.

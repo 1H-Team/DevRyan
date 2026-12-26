@@ -51,6 +51,11 @@ test('source and packaged ESM capture the shell root before bundle binding chang
     assert.equal(build.status, 0, build.stderr || build.error?.message);
     assert.equal(build.signal, null);
     const bundledSource = await fs.readFile(path.join(outdir, 'main.mjs'), 'utf8');
+    // Bun turns `export * from` an external module into a use of a name it never declares: a packaged app would end at its first line of code.
+    for (const [call, name] of bundledSource.matchAll(/__reExport\([\w$]+, ([\w$]+)/g)) {
+      assert.match(bundledSource, new RegExp(`(?:import \\* as|var|const|let) ${name.replaceAll('$', '\\$')}\\b`), `${call}): not declared in the bundle`);
+    }
+    assert.match(bundledSource, /import \{[^}]*\bcreateRuntimeServiceCoordinator\b[^}]*\} from "@devryan\/web\/server\/lib\/edge\/data-root-owner\.js"/);
     const binding = path.join(fixture, 'binding.mjs');
     await fs.writeFile(binding, `process.env.DEVRYAN_DATA_DIR = process.env.DEVRYAN_TEST_SELECTED_DATA_ROOT;
 export const readRuntimeBundleBinding = () => null;

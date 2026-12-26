@@ -188,6 +188,7 @@ export const FEATURE_TEST_MATRIX = Object.freeze([
     id: 'retired-runtime-service',
     sourcePaths: [
       'packages/electron/runtime-service.mjs',
+      'packages/web/server/lib/edge/data-root-owner.js',
       'packages/electron/runtime-service-native.mjs',
       'packages/electron/runtime-service-registration.mjs',
       'packages/electron/runtime-service-startup.mjs',
