@@ -91,6 +91,17 @@ test('native account and config grants retain the exact settings action through 
     .rejects.toMatchObject({ code: 'native_settings_scope_invalid' });
 }));
 
+test('a project left out of the launch is refused by name, to another user like any other directory', () => fixture(async directory => {
+  let enabled = false, principal = { id: 'local-admin', scope: 'local-admin' };
+  const leftOut = path.join(directory, 'left-out');
+  const authorization = createNativeAuthorization({ locations: [{ directory }], manifest, getRequestPrincipal: () => principal,
+    getMultiUserRuntime: () => ({ enabled, connection: { configured: enabled } }), getProjectsLeftOut: () => ({ directories: [leftOut], registered: 2 }) });
+  await expect(authorization.captureWebAuthorization({ directory: leftOut })).rejects.toMatchObject({ code: 'native_project_left_out', status: 409,
+    message: expect.stringContaining('This project is not open') });
+  enabled = true; principal = { id: 'member', role: 'member' };
+  await expect(authorization.captureWebAuthorization({ directory: leftOut })).rejects.toMatchObject({ code: 'native_session_directory_mismatch' });
+}));
+
 test('missing principals never become local administrators and selected locations stay exact', () => fixture(async directory => {
   let current, configured = false;
   const authorization = createNativeAuthorization({ locations: [{ directory }], manifest, getRequestPrincipal: () => current,

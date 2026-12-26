@@ -26,7 +26,7 @@ it('refuses malformed/symlink/protected locations without turning paths into a g
  for(const directory of ['relative',f.second+'/..',alias,f.privateRoot]){
   f.set([{path:directory}]);await expect(f.read()).rejects.toMatchObject({code:directory===f.privateRoot?'native_project_directory_protected':'native_project_directory_invalid'});
  }
- f.set(Array.from({length:129},()=>({path:f.second})));await expect(f.read()).rejects.toMatchObject({code:'native_project_directory_invalid'});
+ f.set({length:1});await expect(f.read()).rejects.toMatchObject({code:'native_project_directory_invalid'});
 });
 
 it('keeps a removed saved project inspectable without granting its missing location',async()=>{
@@ -78,4 +78,10 @@ it('admits listed worktrees of a location and skips unsafe ones without failing 
  expect(listed).toEqual([f.base,f.second]);
  expect(locations.map(location=>location.directory)).toEqual([f.base,f.second,worktree]);
  expect(locations[2].readRoots[0]).toBe(worktree);expect(locations[2].protectedRoots).toContain(f.privateRoot);
+});
+
+it('lists every one of 200 registered projects',async()=>{
+ const f=await fixture();const directories=Array.from({length:200},(_,index)=>path.join(f.second,`project-${index}`));
+ await Promise.all(directories.map(directory=>fs.mkdir(directory)));f.set(directories.map(directory=>({path:directory})));
+ expect((await f.read()).map(location=>location.directory)).toEqual([f.base,...directories]);
 });

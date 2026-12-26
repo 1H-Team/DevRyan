@@ -97,6 +97,7 @@ const startupFailureCode = cause => {
   // Any finite code is journaled; collapsing it hid which step refused.
   return typeof code === 'string' && (startupFailureCodes.has(code) || catalogStartupCode.test(code) || /^[a-z][a-z0-9_]{1,100}$/.test(code)) ? code : 'native_startup_failed';
 };
+const snapshotForBoot = ({ wire, leftOut: _leftOut, ...snapshot }) => wire ?? snapshot;
 export const collectionContinuationDiagnostic = (input, locations) => {
   if(!locations.some(location=>location.directory===input.directory))return null;
   return {type:'lifecycle',event:'native_collection_continuation_failed',directory:input.directory,
@@ -154,7 +155,7 @@ export async function loadNativeRuntimeBundle({ binding, launcher, verify = crea
   const deriveLocations=typeof getRegisteredProjects==='function'?createNativeProjectLocations({baseLocations:reviewed.locations,launch,getRegisteredProjects,listProjectWorktrees}):undefined;
   const refreshLocations=async()=>{if(deriveLocations)locations.splice(0,locations.length,...await deriveLocations());};
   await refreshLocations();
-  const resolveConfiguration=createNativeConfigurationSnapshotResolver({opencodeVersion:artifacts.manifest?.opencodeVersion,resolveSlimAgents:reviewedConfiguration?.resolveSlimAgents,
+  const resolveConfiguration=createNativeConfigurationSnapshotResolver({opencodeVersion:artifacts.manifest?.opencodeVersion,compiledContracts:artifacts.manifest?.compiledContracts,resolveSlimAgents:reviewedConfiguration?.resolveSlimAgents,
     ...(deriveLocations?{getRuntimeLocations:()=>deriveLocations()}:{} )});
   return { descriptor, artifacts, controlRoot: binding.controlRoot, artifactPurpose: binding.selection.transition === 'rollback' ? 'bundle-rollback' : undefined,
     preparedManifestSha256: binding.selection.preparedManifestSha256, configuration: reviewed.configuration, locations,
@@ -215,7 +216,7 @@ export function createNativeRuntimeOwner(options) {
   let claudeAgentHost, copilotCatalog;
   const claudeAgentUsageFile = path.join(descriptor.launch.webDataDirectory, 'runtime', 'claude-agent-usage.json');
   const claudeAgentChoiceFile = path.join(descriptor.launch.webDataDirectory, 'runtime', 'claude-agent-connection.json');
-  let httpToken, lastExit, unsettledLaunch, configurationSnapshot, integrations, interviews, sessionContext, slim, slimContext, documents, images, cursor, nativeInstanceID, reviewedBrowser, observationOwner, hostOperations;
+  let httpToken, lastExit, unsettledLaunch, configurationSnapshot, integrations, interviews, sessionContext, slim, slimContext, documents, images, cursor, nativeInstanceID, reviewedBrowser, observationOwner, hostOperations, projectsLeftOut = { directories: [], registered: 0 };
   const imageNotices=new Map();
   const imageGeneration=bundle.reviewedConfiguration?.reviewedImagegenOriginals?createNativeImageGeneration({
     originals:bundle.reviewedConfiguration.reviewedImagegenOriginals,
@@ -635,6 +636,10 @@ export function createNativeRuntimeOwner(options) {
       const recoveredSessionIDs=await recoveredInputs.install(instanceID);
       await timeStartupPhase('native_configuration_locations', async () => bundle.refreshLocations?.());
       configurationSnapshot = await timeStartupPhase('native_configuration_snapshot', async () => bundle.resolveConfiguration?.(++configurationRevision));
+      // Projects that did not fit stay registered; this launch grants them no location.
+      const leftOut=new Set(configurationSnapshot?.leftOut??[]);
+      projectsLeftOut={directories:[...leftOut],registered:bundle.locations.length};
+      if(leftOut.size)bundle.locations.splice(0,bundle.locations.length,...bundle.locations.filter(location=>!leftOut.has(location.directory)));
       if(configurationSnapshot&&JSON.stringify(configurationSnapshot.locations.map(location=>location.directory))!==JSON.stringify(bundle.locations.map(location=>location.directory)))throw fail('native_configuration_sources_changed');
       slim=configurationSnapshot&&bundle.reviewedConfiguration?createNativeSlimOwner({admissionOwner:nativeOwner,openCodeClient,
         configurationSnapshot,locations:bundle.locations}):undefined;
@@ -764,7 +769,7 @@ export function createNativeRuntimeOwner(options) {
         directory: bundle.locations[0].directory, locations: bundle.locations,
         bridge: { url: privateEnvironment.DEVRYAN_ORCHESTRATION_URL, token: privateEnvironment.DEVRYAN_ORCHESTRATION_TOKEN }, httpToken,
         configuration: bundle.configuration, reviewedPlugins: bundle.reviewedPlugins.filter(origin => origin.id !== 'devryan.browser' || reviewedBrowser),
-        ...(configurationSnapshot ? { configurationSnapshot } : {}),
+        ...(configurationSnapshot ? { configurationSnapshot: snapshotForBoot(configurationSnapshot) } : {}),
         ...(cursorCatalog ? { cursorCatalog } : {}),
         ...(recoveredSessionIDs.length?{recoveredSessionIDs}:{}),
         migrationEvidence: { path: descriptor.migrationReceiptPath, sha256: hash(receipt),
@@ -1040,7 +1045,7 @@ export function createNativeRuntimeOwner(options) {
       return nativeOwner.withPrimaryRecoveryDispatch(scope,()=>openCodeClient.prompts.prompt(scope.sessionID,prompt,{directory:scope.directory,origin:'provider-recovery'}));
     },
     getConfigurationSnapshot: () => configurationSnapshot,
-    getCatalogAvailability: () => child?.bound.catalog.availability ?? { selections: [] },
+    getProjectsLeftOut: () => projectsLeftOut,
     withProviderConfigurationAuthorization: createNativeProviderConfigurationOperation({
       descriptor, getSnapshot: () => configurationSnapshot,
       isReady: () => phase === 'ready' && Boolean(child && !child.hasExited()) && !stopping,

@@ -3,9 +3,12 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isCatalogProviderIntegration, isProviderFormAnswer } from './native-provider-integrations.js';
 import {nativeManagedJobInput,NATIVE_MANAGED_JOB_PHASES} from './native-managed-job-input.js';
+import { hasNativeSharedConfiguration, readSharedConfiguration } from './native-shared-configuration.js';
 
 export const NATIVE_PROCESS_PROTOCOL = 1;
-export const NATIVE_PROCESS_LIMITS = Object.freeze({ bootBytes: 4 * 1024 * 1024, messageBytes: 64 * 1024, recordBytes:32*1024*1024, inFlight: 32 });
+export const NATIVE_PROCESS_LIMITS = Object.freeze({ bootBytes: 32 * 1024 * 1024, locations: 512, migrationBytes: 4 * 1024 * 1024, messageBytes: 64 * 1024, recordBytes:32*1024*1024, inFlight: 32 });
+/** The boot message that a verified runtime accepts: 4 MiB before the shared form. */
+export const nativeBootBytes = manifest => hasNativeSharedConfiguration(manifest) ? NATIVE_PROCESS_LIMITS.bootBytes : 4 * 1024 * 1024;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const invalid = () => Object.assign(new Error('Invalid native process protocol'), { code: 'native_process_protocol_invalid' });
 const keys = (value, allowed) => { if (!record(value) || Object.keys(value).some(key => !allowed.includes(key))) throw invalid(); };
@@ -94,6 +97,12 @@ export function parseNativeBoot(value) {
   for (const token of [value.bridge.token, value.httpToken]) if (!/^[a-zA-Z0-9_-]{32,256}$/.test(string(token))) throw invalid();
   if (!record(value.configuration)) throw invalid();
   if (value.configurationSnapshot !== undefined) {
+    const { digest: expected, ...body } = value.configurationSnapshot;
+    if (createHash('sha256').update(JSON.stringify(body)).digest('hex') !== expected) throw invalid();
+    if (body.schema === 2) {
+      const { shared, ...rest } = body;
+      try { value = { ...value, configurationSnapshot: { ...rest, schema: 1, digest: expected, locations: readSharedConfiguration(shared, body.locations) } }; } catch { throw invalid(); }
+    }
     const snapshot = value.configurationSnapshot;
     keys(snapshot, ['schema', 'revision', 'digest', 'sourceStamp', 'registrationManifestDigest', 'locations']);
     if (snapshot.schema !== 1 || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 1) throw invalid();
@@ -107,8 +116,6 @@ export function parseNativeBoot(value) {
     });
     if (snapshot.locations.length !== value.locations.length || new Set(snapshot.locations.map(location => location.directory)).size !== value.locations.length
       || snapshot.locations.some(location => !value.locations.some(allowed => allowed.directory === location.directory))) throw invalid();
-    const { digest: expected, ...body } = snapshot;
-    if (createHash('sha256').update(JSON.stringify(body)).digest('hex') !== expected) throw invalid();
   }
   array(value.reviewedPlugins, origin => { keys(origin, ['id', 'manifestDigest', 'capabilities']); string(origin.id); digest(origin.manifestDigest); array(origin.capabilities, capability => { if (!['read', 'write', 'process', 'network', 'managed-task', 'control', 'provider'].includes(capability)) throw invalid(); return capability; }); return origin; });
   keys(value.migrationEvidence, ['path', 'sha256', 'clone']); absolute(value.migrationEvidence.path); digest(value.migrationEvidence.sha256);
@@ -236,13 +243,18 @@ export function parseNativeReply(value) {
   return structuredClone(value);
 }
 
+/** What the controller answers once it listens. The availability of every selection in every project stays
+ * behind the authenticated `/devryan/ready`: it grows with the projects and this frame has a fixed bound. */
+export const nativeBoundMessage = (boot, host, v1) => ({ protocol: 1, type: 'bound', bundleID: boot.bundleID, instanceID: boot.instanceID, url: host.url, port: host.port,
+  buildId: boot.buildId, catalog: { asserted: host.catalog.asserted, missing: host.catalog.missing }, migration: { v1 } });
+
 export function encodeNativeProcessMessage(value) {
   bounded(value, value?.type === 'boot' ? NATIVE_PROCESS_LIMITS.bootBytes : value?.action==='cursor-record-owned'?NATIVE_PROCESS_LIMITS.recordBytes:NATIVE_PROCESS_LIMITS.messageBytes);
   return `${JSON.stringify(value)}\n`;
 }
 
 export function parseNativeMigrationRequest(value) {
-  bounded(value, NATIVE_PROCESS_LIMITS.bootBytes);
+  bounded(value, NATIVE_PROCESS_LIMITS.migrationBytes);
   keys(value, ['protocol', 'requestID', 'bundleID', 'candidateDatabasePath', 'isolatedRoot', 'receiptPath', 'auxiliary', 'projectMap']);
   if (value.protocol !== 'devryan-native-migration/1') throw invalid();
   string(value.requestID); string(value.bundleID);

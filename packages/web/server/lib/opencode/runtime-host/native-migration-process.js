@@ -81,7 +81,7 @@ async function runPosixMigration({binary,cwd,environment,request,timeoutMs,migra
     });
     child.stderr.on('data', bytes => {
       stderrBytes += bytes.length;
-      if (stderrBytes > NATIVE_PROCESS_LIMITS.bootBytes) terminate(fail('native_migration_stderr_bound'));
+      if (stderrBytes > NATIVE_PROCESS_LIMITS.migrationBytes) terminate(fail('native_migration_stderr_bound'));
     });
     child.once('close', (code, signalName) => {
       clearTimeout(timer); clearTimeout(killTimer); clearTimeout(exitTimer); watchdog.dispose();

@@ -11,6 +11,7 @@ import {rewriteNativeCompactionObservation} from './native-compaction-observatio
 import {findNativeCoreSources,isNativePhotonWorkerSource,nativeCoreSourceFilter} from './native-core-sources.mjs';
 import {NATIVE_BUNDLE_CREDENTIAL_CONTRACT} from '../packages/web/server/lib/opencode/runtime-host/native-bundle-credential-contract.js';
 import {NATIVE_MANAGED_SUBAGENT_JOB_CONTRACT} from '../packages/web/server/lib/opencode/runtime-host/native-managed-job-contract.js';
+import {NATIVE_SHARED_CONFIGURATION_CONTRACT} from '../packages/web/server/lib/opencode/runtime-host/native-shared-configuration.js';
 
 const repository=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const {parse:parseJsonc}=createRequire(path.join(repository,'packages/web/package.json'))('jsonc-parser');
@@ -135,7 +136,7 @@ try {
   const inputs={buildSources,lockSha256:hash(lockBytes),coreDigest,hostDigest,sourceFiles,resolvedPackages,
     reviewedInputProvenance:reviewed.provenance,
     nativeRegistrations:[...createReviewedNativePluginRegistry(coreDigest,{hostDigest}).values()].map(({id,manifestDigest,capabilities})=>({id,manifestDigest,capabilities})),reviewedPlugins,transforms};
-  const identity={bunVersion:Bun.version,bunRevision:Bun.revision,opencodeVersion:'2.6.6',target:`bun-${target}`,compiledContracts:[NATIVE_BUNDLE_CREDENTIAL_CONTRACT,NATIVE_MANAGED_SUBAGENT_JOB_CONTRACT,'devryan-v2-clone/1','devryan.primary-step-stop/1','devryan.bundle.credential-owners/2'],inputs};
+  const identity={bunVersion:Bun.version,bunRevision:Bun.revision,opencodeVersion:'2.6.6',target:`bun-${target}`,compiledContracts:[NATIVE_BUNDLE_CREDENTIAL_CONTRACT,NATIVE_MANAGED_SUBAGENT_JOB_CONTRACT,NATIVE_SHARED_CONFIGURATION_CONTRACT,'devryan-v2-clone/1','devryan.primary-step-stop/1','devryan.bundle.credential-owners/2'],inputs};
   const buildId=hash(JSON.stringify(identity));
   const files=[];
   const configurationFilename='DevRyan-native-configuration.mjs';

@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createNativeConfigurationSnapshotResolver, nativeCatalogModels, nativeCatalogSelections } from './native-configuration-snapshot.js';
 import { buildRuntimeHelperAgents } from '../runtime-helper-agents.js';
 import { readReviewedSkillResource, resolveReviewedSkillAlias, resolveReviewedSkillRequest, reviewedSkillNames, lookupReviewedSkillResourcePath } from './reviewed-skills.js';
+import { NATIVE_SHARED_CONFIGURATION_CONTRACT, readSharedConfiguration } from './native-shared-configuration.js';
 import {parseMdFile} from '../shared.js';
 import {getAgentConfig} from '../agents.js';
 
@@ -416,3 +417,47 @@ it('activates the built-in browser without a legacy plugin entry only when its o
     expectedRegistrationDigest: createHash('sha256').update(bytes).digest('hex') });
   expect(required.locations[0].requiredCatalogs.plugins).toContain('devryan.browser');
 });
+
+// A person with many projects: every project has the same settings, and those are large.
+async function manyProjects(count, { compiledContracts, skillBytes = 10_000 } = {}) {
+  const f = await fixture(), body = `${'A rule of a skill of their own. '.repeat(Math.ceil(skillBytes / 32))}\n`;
+  f.loaded.agents = Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`own-${index}`, { model: 'openai/model', prompt: `${index} ${'An instruction. '.repeat(500)}` }]));
+  f.loaded.skills = await Promise.all(Array.from({ length: 40 }, async (_, index) => {
+    const folder = path.join(f.root, 'config/skills', `own-${index}`); await fs.mkdir(folder);
+    await fs.writeFile(path.join(folder, 'SKILL.md'), body);
+    return { name: `own-${index}`, path: path.join(folder, 'SKILL.md'), source: 'opencode' };
+  }));
+  const locations = await Promise.all(Array.from({ length: count }, async (_, index) => {
+    const directory = path.join(f.root, 'projects', `project-${index}`); await fs.mkdir(directory, { recursive: true });
+    return { directory, readRoots: [directory], protectedRoots: [f.root] };
+  }));
+  const resolver = createNativeConfigurationSnapshotResolver({ opencodeVersion: TARGET_OPENCODE_VERSION, compiledContracts, getRuntimeLocations: async () => locations,
+    loadLocation: async () => ({ ...structuredClone({ ...f.loaded, parseMarkdown: undefined }), parseMarkdown: () => ({ body, frontmatter: {} }) }) });
+  return { locations, snapshot: await resolver(f.input) };
+}
+
+it('carries 200 projects with 40 large skills, each part of the settings once', async () => {
+  const { locations, snapshot } = await manyProjects(200, { compiledContracts: [NATIVE_SHARED_CONFIGURATION_CONTRACT] });
+  expect(snapshot.leftOut).toEqual([]);
+  expect(snapshot.locations.map(location => location.directory)).toEqual(locations.map(location => location.directory));
+  expect(Buffer.byteLength(JSON.stringify(snapshot.wire))).toBeLessThan(8 * 1024 * 1024);
+  expect(snapshot.wire.digest).toBe(snapshot.digest);
+  expect(snapshot.locations[199].skills[39].content).toContain('A rule of a skill');
+  expect(readSharedConfiguration(snapshot.wire.shared, snapshot.wire.locations)).toEqual(snapshot.locations);
+}, 60_000);
+
+it('gives a retained controller the form and the amount it can read, and says which projects it left out', async () => {
+  const { locations, snapshot } = await manyProjects(12);
+  expect(snapshot.wire).toBeUndefined();
+  expect(snapshot.leftOut.length).toBeGreaterThan(0);
+  expect([...snapshot.locations.map(location => location.directory), ...snapshot.leftOut]).toEqual(locations.map(location => location.directory));
+  const { digest, leftOut: _, ...body } = snapshot;
+  expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(4 * 1024 * 1024);
+  expect(digest).toBe(createHash('sha256').update(JSON.stringify(body)).digest('hex'));
+  // Its answer has one row for every selection of every project and must fit in 64 KiB; nobody reads the rows.
+  expect(snapshot.locations.every(location => location.requiredCatalogs.selections.length === 0)).toBe(true);
+}, 60_000);
+
+it('refuses settings that are too large for a single project', async () => {
+  await expect(manyProjects(1, { skillBytes: 120_000 })).rejects.toMatchObject({ code: 'native_configuration_snapshot_too_large' });
+}, 60_000);

@@ -34,6 +34,7 @@ Each section names its owner. Resolve every `action`; decide every `review`.
 | Git reads outside the controller policy | Only read-only commands that reach the controller helper belong in `execution-helper-policy.js`; keep the previous forms for retained bundles. |
 | Built-in instruction text | `bootstrap.test.ts` checks that core still ships its `global.tmp` advice as the `core/temp-dir` instruction, which `configuration.ts` drops for DevRyan's own line in `core/environment`. If it fails, find where core moved the advice (or drop the override if core no longer points the model at a protected folder). |
 | Configuration keys | A key that a release adds, moves or drops goes into `translateNativeConfiguration` for exactly the versions that know it. A retained controller refuses an unknown key and then does not start; pin the earlier output in `native-configuration-data.test.js` and start a held-back profile of the previous release once. |
+| Boot message | A change to its form or limits needs a compiled contract (as `devryan.shared-configuration/1`): the host asks the selected manifest and writes the older form for a retained controller. |
 | Literal version occurrences | Retained-version lists (provider recovery, clone tables, migration receipts) keep the old version and add the new one; current-pin fixtures move to the candidate. |
 
 Then set `TARGET_OPENCODE_VERSION` (`version-policy.js`) and the compiled pins in

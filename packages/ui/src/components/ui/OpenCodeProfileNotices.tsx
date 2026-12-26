@@ -39,6 +39,7 @@ const readNotices = async (): Promise<{ profile: ProfileNotice[]; startup: Start
 const STARTUP_NOTICE_TITLES: Record<string, string> = {
   startup_upgrade_not_applied: 'Runtime upgrade not applied',
   startup_records_isolated: 'Startup set records aside',
+  startup_projects_left_out: 'Some projects are not open',
 };
 
 const retireLegacyCursorPlugin = async (): Promise<void> => {

@@ -2,10 +2,11 @@ import { expect, test } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createNativeControllerProcess, prepareSupervisedController } from './native-process.js';
-import {parseNativeBoot,parseNativeCommand,parseNativeReply} from './native-process-protocol.js';
+import {encodeNativeProcessMessage,nativeBoundMessage,parseNativeBoot,parseNativeCommand,parseNativeReply} from './native-process-protocol.js';
+import { createSharedConfiguration } from './native-shared-configuration.js';
 
 const fixture = async (action, bootReply, stderr = '') => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-native-process-')));
@@ -229,4 +230,29 @@ test('usage renewal control has exact identity, fingerprint and caller grant fie
   const command={protocol:1,id:'cmd',action:'provider-refresh-selected-owned',directory:'/tmp/project',controllerInstanceID:'controller-one',credentialID:'selected',expectedFingerprint:'a'.repeat(64),requestAuthorization:'b'.repeat(64)};
   expect(parseNativeCommand(command)).toEqual(command);
   for(const patch of [{integrationID:'openai'},{expectedFingerprint:'bad'},{requestAuthorization:undefined},{refresh:'secret'}])expect(()=>parseNativeCommand({...command,...patch})).toThrow();
+});
+
+test('the answer to a boot stays small with 200 projects', async () => {
+  await fixture(async ({ boot }) => {
+    const selections = Array.from({ length: 200 }, (_, project) => Array.from({ length: 20 }, (_unused, index) => ({ directory: `${boot.directory}/project-${project}`,
+      source: { kind: 'agent', id: `agent-${index}` }, providerID: 'openai', modelID: 'gpt-6.1-sol', variant: 'high', status: 'available', reason: null }))).flat();
+    const missing = { agents: [], plugins: [], tools: [], models: [] };
+    const bound = nativeBoundMessage(boot, { url: 'http://127.0.0.1:54321', port: 54321, catalog: { asserted: true, missing, availability: { selections } } }, 'not-needed');
+    expect(parseNativeReply(JSON.parse(encodeNativeProcessMessage(bound))).catalog).toEqual({ asserted: true, missing });
+  });
+});
+
+test('a boot restores the shared configuration of its projects and refuses a changed one', async () => {
+  await fixture(async ({ boot }) => {
+    const store = createSharedConfiguration(), text = 'x'.repeat(100_000), directories = Array.from({ length: 200 }, (_, index) => `${boot.directory}/project-${index}`);
+    const locations = directories.map(directory => store.add({ directory, configuration: { text }, skills: [{ id: directory, text }], aliases: [], activePlugins: [], compatibility: {},
+      requiredCatalogs: { agents: [], plugins: [], tools: [], models: [], skills: [], commands: [], mcp: [] } }));
+    const body = { schema: 2, revision: 1, sourceStamp: 'a'.repeat(64), registrationManifestDigest: 'b'.repeat(64), shared: store.shared, locations: locations.map(entry => entry.written) };
+    const wire = { ...body, digest: createHash('sha256').update(JSON.stringify(body)).digest('hex') };
+    const many = { ...boot, directory: directories[0], locations: directories.map(directory => ({ directory, readRoots: [directory], protectedRoots: [] })) };
+    const read = parseNativeBoot(JSON.parse(encodeNativeProcessMessage({ ...many, configurationSnapshot: wire }))).configurationSnapshot;
+    expect(read).toEqual({ schema: 1, revision: 1, sourceStamp: body.sourceStamp, registrationManifestDigest: body.registrationManifestDigest, digest: wire.digest, locations: locations.map(entry => entry.value) });
+    for (const changed of [{ digest: 'c'.repeat(64) }, { shared: [...store.shared, 'more'] }, { locations: wire.locations.slice(1) }])
+      expect(() => parseNativeBoot({ ...many, configurationSnapshot: { ...wire, ...changed } })).toThrow('Invalid native process protocol');
+  });
 });

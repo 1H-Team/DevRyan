@@ -10,11 +10,15 @@ import {configuredNativeSkillDirectories,discoverConfiguredNativeSkills} from '.
 import { isRetiredDevRyanPluginSpec } from '../managed-plugins.js';
 import { buildRuntimeHelperAgents } from '../runtime-helper-agents.js';
 import { NATIVE_CORE_REGISTRATION_IDS } from './native-core-registrations.js';
+import { NATIVE_PROCESS_LIMITS, nativeBootBytes } from './native-process-protocol.js';
+import { createSharedConfiguration, hasNativeSharedConfiguration } from './native-shared-configuration.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const fail = code => Object.assign(new Error(code), { code, status: 503 });
 const within = (root, file) => { const relative = path.relative(root, file); return relative === '' || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative); };
-const freeze = value => { if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); } return value; };
+const freeze = (value, seen = new Set()) => { if (value && typeof value === 'object' && !seen.has(value)) { seen.add(value); Object.values(value).forEach(item => freeze(item, seen)); Object.freeze(value); } return value; };
+// What a boot message carries besides the projects: the base configuration, plugins, host operations and model lists.
+const BOOT_RESERVE_BYTES = 256 * 1024;
 const pluginSpec = value => typeof value === 'string' ? value : Array.isArray(value) && typeof value[0] === 'string' ? value[0] : undefined;
 
 /** Effective routes retain every source even when several roles share a tuple. */
@@ -96,8 +100,11 @@ async function loadCurrentLocation({ directory, launch }) {
 }
 
 /** Constructor-only loader seam permits deterministic fixtures; production uses the existing settings owners.
- * `opencodeVersion` comes from the verified manifest of the selected runtime, never from the host pin. */
-export function createNativeConfigurationSnapshotResolver({ loadLocation = loadCurrentLocation, resolveSlimAgents, getRuntimeLocations, opencodeVersion } = {}) {
+ * `opencodeVersion` and `compiledContracts` come from the verified manifest of the selected runtime, never from the host pin.
+ * A project that does not fit the boot message of that runtime is named in `leftOut` instead of stopping the start of all others. */
+export function createNativeConfigurationSnapshotResolver({ loadLocation = loadCurrentLocation, resolveSlimAgents, getRuntimeLocations, opencodeVersion, compiledContracts } = {}) {
+  const sharedForm = hasNativeSharedConfiguration({ compiledContracts });
+  const capacity = nativeBootBytes({ compiledContracts }) - BOOT_RESERVE_BYTES;
   return async function resolveNativeConfigurationSnapshot({ binding, revision, expectedRegistrationDigest }) {
     const descriptor = binding?.descriptor, launch = descriptor?.launch;
     if (descriptor?.generation !== 2 || !Number.isSafeInteger(revision) || revision < 1 || !/^[a-f0-9]{64}$/.test(expectedRegistrationDigest)) throw fail('native_snapshot_identity_invalid');
@@ -112,13 +119,15 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
       || explicitAgents !== undefined && (!Array.isArray(explicitAgents) || explicitAgents.some(id => typeof id !== 'string' || !id))) throw fail('native_snapshot_policy_invalid');
     const requiredAgents = explicitAgents ?? [];
     const runtimeLocations=typeof getRuntimeLocations==='function'?await getRuntimeLocations():policy.locations;
-    if(!Array.isArray(runtimeLocations)||!runtimeLocations.length||runtimeLocations.length>128)throw fail('native_snapshot_location_unreviewed');
+    if(!Array.isArray(runtimeLocations)||!runtimeLocations.length)throw fail('native_snapshot_location_unreviewed');
     const sources = { launch, directories: runtimeLocations.map(location => location.directory), skillSources: policy.skillSources };
     for (let attempt = 0; attempt < 3; attempt++) {
     const sourceStamp = await captureConfigurationSourceStamp(sources);
     const additionalStamps = [];
-    const locations = [];
+    const locations = [], written = [], leftOut = [], textReferences = [], sharedParts = sharedForm ? createSharedConfiguration() : undefined;
+    let rowBytes = 0, plainBytes = 0;
     for (const location of runtimeLocations) {
+      if (locations.length >= NATIVE_PROCESS_LIMITS.locations) { leftOut.push(location.directory); continue; }
       const directory = await fs.realpath(location.directory);
       if (directory !== location.directory || (typeof getRuntimeLocations!=='function'&&!descriptor.projectMap.some(value => value.targetDirectory === directory))
         || locations.some(value => value.directory === directory)) throw fail('native_snapshot_location_unreviewed');
@@ -171,19 +180,31 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
       const requiredMCPs = Object.entries(mcp).filter(([, value]) => value?.enabled !== false).map(([id]) => id);
       const configuration = translateNativeSkillPermissions(translateNativeConfiguration({...loaded,opencodeVersion,agents:textSettings.agents,commands:textSettings.commands}),directory,skills);
       const compatibility = { legacy: loaded.legacy, agents: activeSlim?textSettings.agents:{...loaded.agents,...buildRuntimeHelperAgents()}, commands: loaded.commands, slim: loaded.slim, mcp };
-      locations.push({ directory, configuration, skills, aliases,
+      const row = { directory, configuration, skills, aliases,
         instructions:textSettings.instructions,textReferences:textSettings.textReferences,
         activePlugins,activeRegistrationIDs, compatibility,
         requiredCatalogs: { ...structuredClone(policy.catalogRequirements),models:nativeCatalogModels(configuration,compatibility,policy.catalogRequirements.models),
           // The host admits the browser only when managed assets are available.
           // Its built-in activation must not make browser-disabled startups fail.
-          selections:nativeCatalogSelections(configuration,compatibility,policy.catalogRequirements.models),
+          // A runtime without the shared form answers the boot with one row for each of these and project, in
+          // 64 KiB; the rows have no reader, so it is asked for none.
+          selections:sharedForm?nativeCatalogSelections(configuration,compatibility,policy.catalogRequirements.models):[],
           plugins:activeRegistrationIDs.filter(id=>id!=='devryan.browser'||policy.catalogRequirements.plugins?.includes(id)),
           agents:[...new Set([...requiredAgents,...Object.entries(configuration.agents).filter(([,agent])=>agent.disabled!==true).map(([name])=>name)])],
-          skills: skills.map(value => value.id), commands: Object.keys(loaded.commands), mcp: requiredMCPs } });
+          skills: skills.map(value => value.id), commands: Object.keys(loaded.commands), mcp: requiredMCPs } };
+      const entry = sharedParts?.add(row), ownRowBytes = Buffer.byteLength(JSON.stringify(location)) + 1;
+      const ownPlainBytes = entry ? 0 : Buffer.byteLength(JSON.stringify(row)) + 1;
+      if (rowBytes + ownRowBytes + (sharedParts?.bytes() ?? plainBytes + ownPlainBytes) > capacity) {
+        // Without the first project there is nothing to start with: the settings themselves are too large.
+        if (!locations.length) throw fail('native_configuration_snapshot_too_large');
+        entry?.undo(); leftOut.push(directory); continue;
+      }
+      rowBytes += ownRowBytes; plainBytes += ownPlainBytes;
+      locations.push(entry ? entry.value : row); if (entry) written.push(entry.written);
+      textReferences.push(row.textReferences);
     }
-    if (!locations.length || locations.length !== runtimeLocations.length) throw fail('native_snapshot_location_unreviewed');
-    try { await Promise.all(locations.map(location => verifyNativeTextSettings(location.textReferences))); }
+    if (!locations.length || locations.length + leftOut.length !== runtimeLocations.length) throw fail('native_snapshot_location_unreviewed');
+    try { await Promise.all(textReferences.map(verifyNativeTextSettings)); }
     catch(error) { if(error.code==='native_configuration_sources_changed') continue; throw error; }
     if (typeof getRuntimeLocations==='function'&&JSON.stringify(runtimeLocations)!==JSON.stringify(await getRuntimeLocations()))continue;
     if (sourceStamp !== await captureConfigurationSourceStamp(sources)) continue;
@@ -191,9 +212,9 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
     if (hash(await fs.readFile(launch.reviewedNativeConfigPath)) !== hash(policyBytes)) throw fail('native_configuration_policy_changed');
     if (hash(await fs.readFile(launch.reviewedPluginManifestPath)) !== expectedRegistrationDigest) throw fail('native_registration_revision_mismatch');
     const body = { schema: 1, revision, sourceStamp:hash(JSON.stringify([sourceStamp,...additionalStamps.map(value=>value.stamp)])), registrationManifestDigest: expectedRegistrationDigest, locations };
-    const digest = hash(JSON.stringify(body));
-    if (Buffer.byteLength(JSON.stringify(body)) > 4 * 1024 * 1024) throw fail('native_configuration_snapshot_too_large');
-    return freeze({ ...body, digest });
+    if (!sharedParts) return freeze({ ...body, digest: hash(JSON.stringify(body)), leftOut });
+    const wire = { ...body, schema: 2, shared: sharedParts.shared, locations: written }, digest = hash(JSON.stringify(wire));
+    return freeze({ ...body, digest, leftOut, wire: { ...wire, digest } });
     }
     throw fail('native_configuration_sources_changed');
   };

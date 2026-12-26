@@ -1,5 +1,6 @@
 import { DEFAULT_HELPER_MODEL_SELECTION, parseHelperModelSelection } from '@devryan/shared-runtime';
 import fs from 'node:fs/promises';
+import { projectLeftOutMessage } from './startup-notices.js';
 
 const fail = (code, status = 403) => Object.assign(new Error(code), { code, status, statusCode: status });
 const stable = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
@@ -7,12 +8,17 @@ const stable = value => JSON.stringify(value, (_key, item) => item && typeof ite
 const DETACHED = new Set(['runner.drain','store.claim','store.countResume','execution.resume']);
 
 /** Original web callers and detached native work have separate, fresh grant checks. */
-export function createNativeAuthorization({ locations, manifest, getRequestPrincipal, getMultiUserRuntime, captureLocalAuthorization, readHelperSettings }) {
+export function createNativeAuthorization({ locations, manifest, getRequestPrincipal, getMultiUserRuntime, captureLocalAuthorization, readHelperSettings,
+  getProjectsLeftOut }) {
   if (!Array.isArray(locations) || !locations.length || !Array.isArray(manifest.inputs?.nativeRegistrations)
     || typeof getRequestPrincipal !== 'function' || typeof getMultiUserRuntime !== 'function') throw fail('native_authorization_configuration_invalid');
   const origins = new Map([...manifest.inputs.nativeRegistrations.map(origin => [{ kind: 'native', ...origin }, origin.id]),
     ...manifest.inputs.reviewedPlugins.map(origin => [{ kind: 'plugin', ...origin }, origin.id])].map(([origin, id]) => [id, stable(origin)]));
   const directoryAllowed = async directory => {
+    // Registered, but not in this launch. Another user learns no more than for any other directory.
+    if (getProjectsLeftOut?.()?.directories.includes(directory)
+      && (!getMultiUserRuntime()?.enabled || getRequestPrincipal()?.role === 'admin'))
+      throw Object.assign(fail('native_project_left_out', 409), { message: projectLeftOutMessage });
     if (!locations.some(location=>location.directory===directory) || await fs.realpath(directory) !== directory) throw fail('native_session_directory_mismatch');
   };
   const detached = async session => {

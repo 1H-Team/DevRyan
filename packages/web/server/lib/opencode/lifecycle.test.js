@@ -254,6 +254,7 @@ it('forwards the native lifecycle version into original application health and H
     state: openCodeLifecycleState, syncToHmrState, getHealthSnapshot,
   })`, {
     ...bindings,
+    nativeRuntime: null,
     hmrState,
     hmrStateRuntime: createHmrStateRuntime({}),
     invalidateOpenCodeRuntime: () => {},

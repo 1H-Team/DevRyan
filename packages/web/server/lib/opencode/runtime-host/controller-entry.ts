@@ -2,7 +2,7 @@ import './controller-console.js';
 import {verifyNativeBootMigration} from './native-boot-migration.js';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { parseNativeAssetRequest,parseNativeBoot,parseNativeCommand,parseNativeMigrationRequest,encodeNativeProcessMessage,NATIVE_PROCESS_LIMITS } from './native-process-protocol.js';
+import { parseNativeAssetRequest,parseNativeBoot,parseNativeCommand,parseNativeMigrationRequest,encodeNativeProcessMessage,nativeBoundMessage,NATIVE_PROCESS_LIMITS } from './native-process-protocol.js';
 import { createNativeCommandDispatcher } from './controller-dispatch.js';
 import type { RegistrationOrigin } from './registration-origin.js';
 import type { NativeBundleCredentialBoot } from './native-bundle-credential-contract.js';
@@ -14,9 +14,12 @@ declare const DEVRYAN_CORE_DIGEST:string;
 const hash=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex');
 const write=(value:unknown)=>process.stdout.write(encodeNativeProcessMessage(value));
 async function* inputLines() {
-  let pending=Buffer.alloc(0),first=true;
+  let pending=Buffer.alloc(0),first=true,parts:Buffer[]=[],size=0;
   for await(const chunk of process.stdin) {
-    pending=Buffer.concat([pending,Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk)]);
+    // A boot of many MiB arrives in 64 KiB parts; they are joined once, at its newline.
+    const part=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);parts.push(part);size+=part.length;
+    if(part.indexOf(10)<0) {if(size>(first?NATIVE_PROCESS_LIMITS.bootBytes:NATIVE_PROCESS_LIMITS.recordBytes)) throw new Error('native_input_limit');continue;}
+    pending=Buffer.concat(parts);
     for(;;) {
       const newline=pending.indexOf(10),limit=first?NATIVE_PROCESS_LIMITS.bootBytes:NATIVE_PROCESS_LIMITS.recordBytes;
       if(newline<0) {if(pending.length>limit) throw new Error('native_input_limit');break;}
@@ -24,8 +27,9 @@ async function* inputLines() {
       const line=pending.subarray(0,newline).toString('utf8');pending=pending.subarray(newline+1);first=false;
       if(!line) throw new Error('native_input_invalid');yield JSON.parse(line) as unknown;
     }
+    parts=pending.length?[pending]:[];size=pending.length;
   }
-  if(pending.length) throw new Error('native_input_truncated');
+  if(size) throw new Error('native_input_truncated');
 }
 const args=process.argv.slice(2);
 const lines=inputLines();
@@ -66,7 +70,7 @@ try {
     const claudeAgent=createClaudeAgentChannel(write);
     const host=await startNativeController(boot,{coreDigest:DEVRYAN_CORE_DIGEST,hostDigest:DEVRYAN_HOST_DIGEST,reviewedPlugins:DEVRYAN_REVIEWED_PLUGIN_ORIGINS,migration:migration.marker,claudeAgentIO:claudeAgent.io});
     close=async()=>{claudeAgent.close();await host.close();};
-    write({protocol:1,type:'bound',bundleID:boot.bundleID,instanceID:boot.instanceID,url:host.url,port:host.port,buildId:boot.buildId,catalog:host.catalog,migration:{v1:migration.marker}});
+    write(nativeBoundMessage(boot,host,migration.marker));
     const dispatcher=createNativeCommandDispatcher({run:host.command,closeStartup:host.closeStartup,respond:(id,result)=>write({protocol:1,id,...result})});
     for await(const value of lines){
       if(value&&typeof value==='object'&&'type'in value&&value.type==='claude-agent-reply'){claudeAgent.accept(value);continue;}

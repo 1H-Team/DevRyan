@@ -715,3 +715,31 @@ test('recovering and checkpoint phases are pending readiness, not missing capabi
  await expect(owner.nativeManagedJobs.awaitReady({timeoutMs:20})).resolves.toBe('timeout');
  await owner.close();
 }));
+
+test('projects that do not fit are left out of the launch and named, and the boot carries the form its runtime reads', async () => {
+  for (const shared of [true, false]) await fixture(async ({ owner, root }) => {
+    let launch, exited = false;
+    transport.create.mockImplementation(async options => {
+      launch = options;
+      return { bound: { catalog: { asserted: true } }, hasExited: () => exited, call: async () => null,
+        close: async () => { exited = true; await launch.afterExit({}); }, killForRecovery: async () => {} };
+    });
+    try {
+      await owner.start();
+      expect(launch.boot.locations.map(location => location.directory)).toEqual([root]);
+      expect(owner.getProjectsLeftOut()).toEqual({ directories: [path.join(root, 'left-out')], registered: 2 });
+      expect(launch.boot.configurationSnapshot).not.toHaveProperty('leftOut');
+      expect(launch.boot.configurationSnapshot).not.toHaveProperty('wire');
+      expect(launch.boot.configurationSnapshot.schema).toBe(shared ? 2 : 1);
+    } finally { await owner.close(); }
+  }, undefined, (options, root) => {
+    options.withCredentialMutationQueue = async action => action();
+    options.bundle.descriptor.launch.global = { log: root, state: root, cache: root, tmp: root };
+    const first = options.bundle.locations[0], leftOut = path.join(root, 'left-out');
+    const body = { schema: 1, revision: 1, sourceStamp: 'a'.repeat(64), digest: 'b'.repeat(64), registrationManifestDigest: 'c'.repeat(64),
+      locations: [{ directory: root, configuration: {}, skills: [], aliases: [], instructions: [], textReferences: [], activePlugins: [], activeRegistrationIDs: [],
+        compatibility: { legacy: {}, agents: {}, commands: {}, slim: {}, mcp: {} }, requiredCatalogs: { agents: [], plugins: [], tools: [], models: [], skills: [], commands: [], mcp: [] } }] };
+    options.bundle.refreshLocations = async () => { options.bundle.locations.splice(0, options.bundle.locations.length, first, { ...first, directory: leftOut }); };
+    options.bundle.resolveConfiguration = async () => ({ ...body, leftOut: [leftOut], ...(shared ? { wire: { ...body, schema: 2, shared: [] } } : {}) });
+  });
+});

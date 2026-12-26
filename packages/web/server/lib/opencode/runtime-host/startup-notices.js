@@ -29,12 +29,17 @@ const UPGRADE_ACTIONS = {
   queued_prompt: 'A prompt is still waiting in a session. Open that session, run or discard the prompt, then restart DevRyan.',
 };
 
-/** What the open app tells its owner about a startup that continued. */
-export function startupNotices() {
+const LEFT_OUT = 'there are more projects, or larger settings in them, than this runtime can load. Remove projects you no longer need from the project list, or remove large skills and agents, then restart DevRyan.';
+export const projectLeftOutMessage = `This project is not open: ${LEFT_OUT}`;
+
+/** What the open app tells its owner about a startup that continued. `projectsLeftOut` is the running launch's own count. */
+export function startupNotices({ projectsLeftOut = 0 } = {}) {
   const rows = readStartupFindings(), upgrade = rows.find(row => row.source === 'bundle_upgrade');
   const dataRoot = rows.find(row => row.source === 'data_root');
   const isolated = rows.filter(row => row.source !== 'bundle_upgrade' && row.source !== 'data_root' && !QUIET_FINDINGS.has(row.code));
   return [
+    ...(projectsLeftOut ? [{ code: 'startup_projects_left_out', count: projectsLeftOut,
+      message: `${projectsLeftOut} ${projectsLeftOut === 1 ? 'project is' : 'projects are'} not open: ${LEFT_OUT}` }] : []),
     ...(dataRoot?.code === 'data_root_merged' ? [{ code: 'data_root_merged', count: 1,
       message: 'DevRyan moved its data from ~/.config/openchamber to ~/.config/devryan. Older files whose names already existed there were kept in a legacy-openchamber folder inside it.' }] : []),
     ...(dataRoot && dataRoot.code !== 'data_root_merged' ? [{ code: 'data_root_kept_in_place', count: 1,

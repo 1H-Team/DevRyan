@@ -126,7 +126,7 @@ const registeredIdentityDirectories=async(readJSON,webDataDirectory,sourceWebDat
   try {settings=await readJSON(path.join(webDataDirectory,'settings.json'));}
   catch(error){if(error.code==='ENOENT')return new Set();throw error;}
   const projects=settings?.projects??[];
-  if(!Array.isArray(projects)||projects.length>128)throw bundleFailure('bundle_harness_registered_project_invalid');
+  if(!Array.isArray(projects))throw bundleFailure('bundle_harness_registered_project_invalid');
   const protectedRoots=[webDataDirectory,sourceWebDataDirectory,
     ...[webDataDirectory,sourceWebDataDirectory].filter(directory=>path.basename(directory)==='web-data').map(directory=>path.dirname(directory))];
   const registered=new Set();

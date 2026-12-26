@@ -216,8 +216,10 @@ export async function createNativeControllerProcess(options) {
     if (watchdog.error) throw failure(watchdog.error.code);
     if (child.pid) registerManagedOpenCodeProcess({ childPid: child.pid, binary, nativeInstanceID: boot.instanceID,
       ownerPid: process.pid, hostRuntime: 'web', hostname: '127.0.0.1', startedAt, workingDirectory: cwd }, registryOptions);
-    child.stdin.write(encodeNativeProcessMessage(boot), cause => { if (cause) fail(cause); });
-    await deadline(binding, timeoutMs, 'native_process_boot_timeout');
+    // As given: the parsed boot has its shared configuration restored.
+    child.stdin.write(encodeNativeProcessMessage(options.boot), cause => { if (cause) fail(cause); });
+    // The controller loads every project before it answers.
+    await deadline(binding, Math.min(300_000, timeoutMs + 500 * (boot.locations.length - 1)), 'native_process_boot_timeout');
   } catch (cause) {
     try { await killForRecovery(); }
     catch (cleanup) { throw Object.assign(cleanup, { nativeProcessUnsettled: true }); }

@@ -90,6 +90,12 @@ test('cold resume and clone preserve a removed registered project history withou
   await fs.writeFile(path.join(f.web,'settings.json'),JSON.stringify({projects}));await fs.symlink(baseline,f.member.directory);
   await expect(f.verify({projectMap,preservedRefs})).rejects.toMatchObject({code:'bundle_harness_registered_project_invalid'});
 });
+test('a profile with 200 registered projects is verified',async()=>{
+  const f=await fixture(),root=path.dirname(f.web),baseline=path.join(root,'baseline');await fs.mkdir(baseline);
+  const projects=[{path:f.member.directory},...Array.from({length:199},(_,index)=>({path:path.join(root,`project-${index}`)}))];
+  await fs.writeFile(path.join(f.web,'settings.json'),JSON.stringify({projects}));
+  await expect(f.verify({projectMap:[{sourceDirectory:baseline,targetDirectory:baseline,mode:'identity'}]})).resolves.toBeDefined();
+});
 test.each(['sibling','parent','protected','symlink'])('registered project identity cannot authorize an unmapped %s scope',async kind=>{
   const f=await fixture(),root=path.dirname(f.web),baseline=path.join(root,'baseline');await fs.mkdir(baseline);
   let registered=f.member.directory;

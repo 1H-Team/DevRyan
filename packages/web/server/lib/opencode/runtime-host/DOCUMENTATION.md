@@ -2183,3 +2183,30 @@ Disconnect record the choice in `<webDataDirectory>/runtime/claude-agent-connect
 credentials and accepts only an external `claude-login` value without metadata.
 
 Matched required-check advice uses only the finite `required_check_command_exit_ambiguous` and `required_check_evidence_incomplete` codes. The host adds notices only after receipt commit, including failed settlements. Shell result/error composition preserves actual exit, termination receipt, error code and deadline metadata; advice never upgrades a failed or incomplete check.
+
+## Many projects
+
+Every registered project is a location of the runtime, and the boot message carries the
+configuration of each: agents, skills with their text, commands and MCP servers. The
+projects of one person differ in little more than their directory and skill IDs.
+`native-shared-configuration.js` therefore stores equal parts once (`shared`), and the
+controller restores one object for each of them. The resolver returns that form as
+`wire`, beside the plain `locations` that the host itself reads.
+
+A controller announces that it reads this form with the compiled contract
+`devryan.shared-configuration/1`, and then takes a boot of 32 MiB and 512 projects. A
+retained controller without it has 4 MiB compiled in and gets the plain form. It also
+answers the boot with one availability row for every selection in every project, in at
+most 64 KiB; nothing read those rows, so it is asked for none. A current controller
+keeps them behind `/devryan/ready`.
+
+A project that does not fit is left out of that launch instead of stopping the start:
+`leftOut` in the snapshot, `getProjectsLeftOut()` on the owner, the startup notice
+`startup_projects_left_out`, and `native_project_left_out` (409) when it is opened. It
+stays registered and is tried again at every start. Projects are taken in the order of
+the project list, worktrees last. Only settings that do not fit for the first project
+alone refuse the start, with `native_configuration_snapshot_too_large`.
+
+The controller loads every project before it answers, so its start deadline grows by
+half a second for each. `describeStartupCode` in `@devryan/shared-runtime` holds the
+sentences for the limits a person's own files can reach.

@@ -1,7 +1,7 @@
 import { selectedRuntimeBundle, getRuntimeHome } from './lib/opencode/runtime-host/runtime-bundle-binding.js';
 import { loadNativeRuntimeBundle, createNativeRuntimeOwner, createRuntimeBundleVerifier } from './lib/opencode/runtime-host/native-runtime-owner.js';
 import { startupUpgradeFailureOver } from './lib/opencode/runtime-host/bundle-startup-upgrade-status.js';
-import { startupNotices } from './lib/opencode/runtime-host/startup-notices.js';
+import { projectLeftOutMessage, startupNotices } from './lib/opencode/runtime-host/startup-notices.js';
 import { createRuntimeBundleLifecycle, createRuntimeBundleWorkFence, registerRuntimeBundleLifecycleRoutes } from './lib/opencode/runtime-host/runtime-bundle-lifecycle.js';
 import { createNativeAuthorization } from './lib/opencode/runtime-host/native-authorization.js';
 import { writeOpenCodeRuntimeSelection } from './lib/opencode/runtime-selection.js';
@@ -1477,6 +1477,9 @@ async function constructWebHost(options = {}) {
     if(!locations.some(location=>location.directory===directory))throw Object.assign(new Error('native_project_directory_unregistered'),{code:'native_project_directory_unregistered',statusCode:403});
     await openCodeLifecycleRuntime.waitForPendingStartup();
     if(nativeRuntime?.isReady()&&nativeRuntime.getConfigurationSnapshot()?.locations.some(location=>location.directory===directory))return;
+    // It did not fit at the last start; without a shorter list another start cannot take it either.
+    const leftOut=nativeRuntime?.isReady()?nativeRuntime.getProjectsLeftOut?.():undefined;
+    if(leftOut?.directories.includes(directory)&&locations.length>=leftOut.registered)throw Object.assign(new Error(projectLeftOutMessage),{code:'native_project_left_out',statusCode:409});
     if(await getAuthoritativeActiveSessionCount()>0)throw Object.assign(new Error('Native project preparation requires idle sessions'),{code:'config_runtime_busy',statusCode:409});
     await restartOpenCode();
     if(!nativeRuntime?.isReady()||!nativeRuntime.getConfigurationSnapshot()?.locations.some(location=>location.directory===directory))throw Object.assign(new Error('native_runtime_not_ready'),{code:'native_runtime_not_ready',statusCode:503});
@@ -1739,6 +1742,7 @@ async function constructWebHost(options = {}) {
       getManagedRuntime: () => managedOrchestrationRuntime,
       authorization: createNativeAuthorization({ locations: nativeBundle.locations, manifest: nativeBundle.artifacts.manifest,
         getRequestPrincipal, getMultiUserRuntime: () => multiUserRuntime, readHelperSettings: readSettingsFromDiskMigrated,
+        getProjectsLeftOut: () => nativeRuntime?.getProjectsLeftOut?.(),
         captureLocalAuthorization: principal => tunnelAuthController.captureAuthorization(principal)
           ?? uiAuthController?.captureAuthorization?.(principal) }),
       onBound: child => {
@@ -2273,7 +2277,7 @@ async function constructWebHost(options = {}) {
           lastOpenCodeError,
           openCodeStartup: openCodeLifecycleState.openCodeStartup,
           openCodeProfileNotices,
-          startupNotices: startupNotices(),
+          startupNotices: startupNotices({ projectsLeftOut: nativeRuntime?.getProjectsLeftOut?.().directories.length }),
           openCodeProbe: openCodeLifecycleState.openCodeProbe ?? null,
           lastOpenCodeLaunchDiagnostics,
           executionRuntime: { state: executionReadiness.state, code: executionReadiness.diagnostic?.code ?? null },

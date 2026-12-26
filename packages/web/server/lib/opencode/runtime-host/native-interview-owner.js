@@ -1,3 +1,4 @@
+import {NATIVE_PROCESS_LIMITS} from './native-process-protocol.js';
 import fs from 'node:fs/promises';import {constants} from 'node:fs';import path from 'node:path';import {AsyncLocalStorage} from 'node:async_hooks';
 import {Readable} from 'node:stream';
 import {allowOwnFramesOnly} from '../../security/request-security.js';
@@ -16,7 +17,7 @@ const scopeFields=scope=>({directory:scope.directory,sessionID:scope.sessionID,m
 /** One original state machine per reviewed location; its IO has no ambient authority. */
 export function createNativeInterviewOwner(options){
  const {originals}=options;
- if(!Array.isArray(options.locations)||!options.locations.length||options.locations.length>128
+ if(!Array.isArray(options.locations)||!options.locations.length||options.locations.length>NATIVE_PROCESS_LIMITS.locations
   ||!['createInterviewService','createInterviewHandler','resolveExistingInterviewPath','InterviewDocumentOwnershipError','InterviewPatchApplyError','InterviewPatchRequiredError'].every(key=>typeof originals?.[key]==='function')
   ||!['captureInterviewAuthorization','captureInterviewUIAuthorization','captureInterviewEventAuthorization','executeDocument','baseURL','openBrowser'].every(key=>typeof options[key]==='function')
   ||!['messages','continue','notify','rename'].every(key=>typeof options.runtime?.[key]==='function'))throw fail('native_interview_owner_required');
