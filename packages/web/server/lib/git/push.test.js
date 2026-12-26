@@ -127,6 +127,22 @@ describe('push against a real bare remote', () => {
     expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(before);
   });
 
+  it('publishes a new branch, and refuses one whose name Git would read as an option', async () => {
+    const { remote, work } = await createRemoteFixture();
+    git(work, 'checkout', '-q', '-b', 'fresh');
+    expect(await push(work, {})).toMatchObject({ success: true });
+    expect(git(work, 'config', 'branch.fresh.remote')).toBe('origin');
+
+    const refs = git(remote, 'for-each-ref');
+    const head = git(work, 'rev-parse', 'HEAD');
+    for (const name of ['-made-up', '--made-up=x']) {
+      git(work, 'update-ref', `refs/heads/${name}`, head);
+      git(work, 'symbolic-ref', 'HEAD', `refs/heads/${name}`);
+      await expect(push(work, {})).rejects.toMatchObject({ code: 'GIT_INVALID_ARGUMENT', statusCode: 400 });
+    }
+    expect(git(remote, 'for-each-ref')).toBe(refs);
+  });
+
   it('reports the rejected ref of a multi-ref push while the accepted ref lands', async () => {
     const { remote, work } = await createRemoteFixture();
     git(work, 'commit', '-q', '--allow-empty', '-m', 'local change');
