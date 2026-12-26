@@ -13,6 +13,7 @@ it.each(['ready','held-A','pending-B'])('actual thin entry awaits bootstrap and 
    .replace("'./be-bun.js'",`'${new URL('../../../be-bun.js',import.meta.url).href}'`)
    .replace("'./lib/edge/child-secrets.js'",`'${new URL('../../edge/child-secrets.js',import.meta.url).href}'`)
    .replace("'./lib/edge/previous-server.js'",`'${new URL('../../edge/previous-server.js',import.meta.url).href}'`)
+   .replace("'./lib/edge/start-report.js'",`'${new URL('../../edge/start-report.js',import.meta.url).href}'`)
    .replace("'./lib/opencode/runtime-host/data-root-startup.js'","'./data-root-startup.mjs'")
    .replace("'./lib/launch-secrets.js'",`'${new URL('../../launch-secrets.js',import.meta.url).href}'`)
    .replace("'./lib/opencode/login-shell-env.js'",`'${new URL('../login-shell-env.js',import.meta.url).href}'`)
