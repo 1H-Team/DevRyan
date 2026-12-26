@@ -18,12 +18,7 @@ const isStillAt = async (handle, file, platform) => {
   return real === file && now.dev === opened.dev && now.ino === opened.ino;
 };
 
-/** `file` is what `realpath` gave for it, or for its folder. Answers an open handle, for the caller to close. */
-export const openRealFile = async (file, platform = process.platform) => {
-  if (platform === 'darwin') {
-    return fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK | O_NOFOLLOW_ANY)
-      .catch((error) => { throw error.code === 'ELOOP' ? denied() : error; });
-  }
+const openOnce = async (file, platform) => {
   const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
     .catch((error) => { throw error.code === 'ELOOP' ? denied() : error; });
   try {
@@ -33,6 +28,20 @@ export const openRealFile = async (file, platform = process.platform) => {
     await handle.close();
     throw error;
   }
+};
+
+/** `file` is what `realpath` gave for it, or for its folder. Answers an open handle, for the caller to close. */
+export const openRealFile = async (file, platform = process.platform) => {
+  if (platform === 'darwin') {
+    return fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK | O_NOFOLLOW_ANY)
+      .catch((error) => { throw error.code === 'ELOOP' ? denied() : error; });
+  }
+  // An editor saves by putting a new file in the old one's place, and then the
+  // file that was opened has lost its name. The new one passes the same check.
+  return openOnce(file, platform).catch((error) => {
+    if (error.code !== 'EACCES' || error.status !== 403) throw error;
+    return openOnce(file, platform);
+  });
 };
 
 export const readRealFile = async (file, platform) => {

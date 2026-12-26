@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readVersionedFile } from './file-versions.js';
 import { openRealFile, readRealFile } from './real-file.js';
 
@@ -32,4 +32,17 @@ it.each(PLATFORMS)('refuses a path that a link was put into (%s)', async (platfo
   await symlink(path.join(root, 'elsewhere'), path.join(root, 'project', 'folder'));
   await expect(readRealFile(file, platform)).rejects.toMatchObject({ code: 'EACCES', statusCode: 403 });
   await expect(readVersionedFile(file, { open: (name) => openRealFile(name, platform) })).rejects.toMatchObject({ code: 'EACCES' });
+});
+
+// An editor's save, just after the file was opened. macOS opens in one step.
+it.each(PLATFORMS.filter((name) => name !== 'darwin'))('reads the new file when one takes its place meanwhile (%s)', async (platform) => {
+  const open = fs.open;
+  const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    spy.mockRestore();
+    await writeFile(`${file}.new`, 'saved\n');
+    await rename(`${file}.new`, file);
+    return handle;
+  });
+  expect(String(await readRealFile(file, platform))).toBe('saved\n');
 });
