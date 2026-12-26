@@ -10,7 +10,9 @@ Managed callers are additionally constrained by the multi-user layer: worktree c
   - `index.js`: Public API entry point imported by `packages/web/server/index.js`.
   - `routes.js`: Express route registration for `/api/git/*` endpoints.
   - `arguments.js`: The rule for values that reach a Git command line (see [Values on a Git command line](#values-on-a-git-command-line)).
-  - `project-path.js`: The rule for a path that a request names (see [Paths from a request](#paths-from-a-request)).
+  - `project-path.js`: The rule for a path that a request names (see [Paths from a request](#paths-from-a-request)), and which part of a repository belongs to a project.
+  - `project-repository.js`: The rule for the repository that Git finds in a folder of somebody with limited access.
+  - `partial-clone.js`: The answer for a view whose objects a partial clone lacks.
   - `operation-state.js`: Shared per-worktree Git operation and HEAD state reader, plus remote-operation preconditions.
   - `service.js`: Core Git operations (repository, branch, worktree, commit, merge/rebase, status/diff, log).
   - `@devryan/harness-runtime/lib/git-post-checkout-hook.js`: Shared bounded post-checkout hook execution used by web/Electron.
@@ -287,15 +289,40 @@ or lie below a folder called `.git`, anywhere up its real path. A deleted file w
 folders are gone. The last part may be a symbolic link: Git handles the link
 itself, and `getFileDiff` shows the path it names, as Git stores it.
 
-Use what it returns: `pathspec` for Git's arguments, `relative` for
-`diff --no-index`, `absolute` for the disk. Read a file's content only from `real`,
+Use what it returns: `pathspec` for Git's arguments, `relative` for its name,
+`absolute` for the disk. Read a file's content only from `real`,
 with `openRealFile` or `readRealFile` (`../fs/real-file.js`). `pathspec` starts with `:(literal)`,
 so a name never works as a pattern. `GIT_LITERAL_PATHSPECS` is not set, because
 hooks inherit it and may use patterns of their own.
 
-A diff or status of a folder adds `hiddenPathspecs()` after `--`: for a managed
-developer it leaves `.env` and `.env.*` out, for everyone else it is empty. Do the
-same for every new command whose text can cover more than one named file.
+Git never opens a file that it does not track yet by its name: `getDiff` reads it
+from `real` and gives Git the content, through the file's own filters and
+attributes, in an index and object store of that one diff.
+
+### The part of a repository that a project covers
+
+A project may be a folder of a larger repository. Somebody with limited access
+(every managed role but the administrator's) then sees that folder only:
+
+- Every diff and status takes `diffPathspecs(directory, selected)` after `--`: the
+  selected paths, or the project's folder, without `.env` and `.env.*` for the roles
+  that must not see them. The log and the files of a commit take
+  `projectPathspecs(directory)`. Both are empty for the owner and administrators,
+  and the second also when the project is the whole repository, so nobody's history
+  is simplified. Do the same for every new command that can cover more than one
+  named file. The pathspecs start at the repository's top, so they also hold in the
+  temporary worktree of an integration.
+- `buildGitEnv` refuses a folder whose repository is not the project's own
+  (`GIT_REPOSITORY_OUTSIDE_PROJECT`, HTTP 403): its work tree has to be the folder
+  that holds `.git`, and its data has to lie inside the project or name that folder
+  itself, as the data of a linked worktree or a submodule does.
+- A commit's name is only that: `assertCommitName` refuses `<commit>:<path>`.
+- Worktree operations are listed, shown and tried again only for assigned projects;
+  any other is answered as one that does not exist (404). Trying again needs what
+  starting it needs: the policy, the assigned branch, and no remote or command that
+  only an administrator may give.
+
+`service.project-repository.test.js` runs these for every role.
 
 `revertFile` refuses the project's folder itself and leaves deleting to
 `git clean`, which keeps a repository inside the project. `routes.paths.test.js`
@@ -495,6 +522,12 @@ passes `read: true` to `createGit`, `runGitCommand` or `buildGitEnv`, which appl
   by event and by the name of each hook defined in configuration.
 - `GIT_OPTIONAL_LOCKS=0`: `git status` does not rewrite the index. `git diff` may
   still do so; no hook runs then.
+- `GIT_NO_LAZY_FETCH=1`: in a partial clone, Git does not load a missing object
+  from the remote. The view answers HTTP 409 with `GIT_PARTIAL_CLONE` and says
+  that opening the commit or file in a terminal loads it. Commands that change
+  something, the worktrees they create and the skills catalog's own clones still
+  load what they need. Git knows the variable from 2.45; an older Git ignores it
+  and loads the object as before.
 
 There is no setting for external diffs and text conversions, so every `diff`,
 `show` and `log` of these functions also passes `GIT_READ_DIFF_FLAGS`. Turn

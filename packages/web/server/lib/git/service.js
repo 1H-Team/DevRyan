@@ -1,8 +1,10 @@
 import { simpleGit } from 'simple-git';
 import { backgroundGitSignal, createGitReadCoordinator } from './read-coordinator.js';
-import { assertGitValue, assertOptionalGitValue, assertWorktreeAddArgs, gitFlags, invalidArgument } from './arguments.js';
+import { assertCommitName, assertGitValue, assertOptionalCommitName, assertOptionalGitValue, assertWorktreeAddArgs, gitFlags, invalidArgument } from './arguments.js';
 import { openRealFile, readRealFile } from '../fs/real-file.js';
-import { hiddenPathspecs, resolveProjectPath } from './project-path.js';
+import { createPartialCloneError, explainMissingObject, isPartialCloneError } from './partial-clone.js';
+import { diffPathspecs, hasLimitedAccess, projectPathspecs, resolveProjectPath } from './project-path.js';
+import { assertProjectRepository } from './project-repository.js';
 import { withoutAddressUser, withoutAddressUsers } from './remote-address.js';
 import { parsePushResult, pushHookFailureDetails, pushHookFailureSummary, pushRejectedMessage, scrubGitOutput } from './push-result.js';
 import { currentHunkPatch } from './hunk-validation.js';
@@ -24,10 +26,12 @@ import {
   gitReadEnv,
   createPostCheckoutHookRunner,
   createWorktreeBootstrapRuntime,
+  UNKNOWN_WORKTREE_OWNER,
 } from '@devryan/harness-runtime';
 import { populateWorktreeWithLockRecovery } from './worktree-lock-recovery.js';
 import { withIndexLockRetry, withIndexLockRetryResult } from './index-lock-retry.js';
 import { managedGitProcessEnv } from '../managed-process-env.js';
+import { normalizeLogicalBranchName } from '../multi-user/branch-target.js';
 import { getRequestPrincipal } from '../multi-user/request-context.js';
 import { getGitHubAuthById } from '../github/auth.js';
 import { resolveDevRyanDataRoot } from '@devryan/shared-runtime/node/data-root.js';
@@ -463,6 +467,11 @@ const TOKEN_COMMAND_CONFIG = [
   ...(process.platform === 'win32' ? ['fetch.recurseSubmodules=false', 'push.recurseSubmodules=no'] : []),
 ].map((setting) => `'${setting}'`).join(' ');
 
+// A command's output, also when it fails, while the environment is still being built.
+const readGitOutput = (directory, args, env) => execFileAsync(getGitBinary(), args, { cwd: directory, env, windowsHide: true })
+  .then(({ stdout }) => stdout, (error) => String(error?.stdout || ''))
+  .then((stdout) => stdout.trimEnd());
+
 // Reads a repository's settings while its environment is still being built.
 const readGitSettings = async (directory, args, env) => {
   const cwd = normalizeDirectoryPath(directory);
@@ -549,6 +558,7 @@ export const buildGitEnv = async (
   const env = managed || token ? managedGitProcessEnv(process.env) : { ...process.env };
   // Git sees an askpass token only when this call attaches one below.
   delete env.DEVRYAN_GIT_ASKPASS_TOKEN;
+  await assertProjectRepository(directory, (args) => readGitOutput(directory, args, env));
   if (principal) {
     const authorName = auth?.user?.name || auth?.user?.login || principal.displayName || principal.email;
     const authorEmail = auth?.user?.email
@@ -667,7 +677,7 @@ const createGit = async (directory, options = {}) => {
   };
   // simple-git ignores an `env` option. Only `.env()` reaches the child, and it
   // replaces the child's environment, so it is given the complete set.
-  return simpleGit({
+  const git = simpleGit({
     baseDir: directoryPath,
     spawnOptions,
     binary,
@@ -676,7 +686,20 @@ const createGit = async (directory, options = {}) => {
     allowEnvironment: [...Object.keys(env), 'GIT_EDITOR'],
     ...(signal ? { abort: signal } : {}),
   }).env(withRedactedInspection(env));
+  if (options.read) {
+    const raw = git.raw.bind(git);
+    git.raw = (args) => raw(args).catch(async (error) => {
+      throw await explainReadFailure(directoryPath, error?.message, env) ?? error;
+    });
+  }
+  return git;
 };
+
+// The error for a read that failed because a partial clone lacks what it needs;
+// null for any other failure.
+const explainReadFailure = (directory, message, env) => explainMissingObject(
+  message, (args) => readGitOutput(directory, args, env),
+);
 
 const globalGitDirectory = [os.homedir(), os.tmpdir(), process.cwd()]
   .find((candidate) => candidate && fs.existsSync(candidate));
@@ -1038,6 +1061,12 @@ export const runGitCommand = async (cwd, args, options = {}) => withIndexLockRet
       stderr: String(stderr || ''),
     };
   } catch (error) {
+    const missing = options.read
+      ? await explainReadFailure(cwd, parseGitErrorText(error), await buildGitEnv(cwd, options).catch(() => process.env))
+      : null;
+    if (missing) {
+      return { success: false, exitCode: 128, stdout: '', stderr: missing.message, message: missing.message, code: missing.code };
+    }
     return {
       success: false,
       exitCode: typeof error?.code === 'number' ? error.code : 1,
@@ -1051,6 +1080,7 @@ export const runGitCommand = async (cwd, args, options = {}) => withIndexLockRet
 export const runGitCommandOrThrow = async (cwd, args, fallbackMessage, options = {}) => {
   const result = await runGitCommand(cwd, args, options);
   if (!result.success) {
+    if (isPartialCloneError(result)) throw createPartialCloneError();
     throw new Error(withoutAddressUsers(result.message) || fallbackMessage || 'Git command failed');
   }
   return result;
@@ -1356,7 +1386,7 @@ const requireWorktreeBootstrapRuntime = async () => {
 // have any id. A receipt without the field is the owner's.
 const withReceiptOwner = (effects) => Object.fromEntries(Object.entries(effects).map(([name, effect]) => [
   name,
-  (receipt, ...rest) => (receipt?.metadata?.managedOwner === true
+  (receipt, ...rest) => (receipt?.metadata?.managedOwner === true || receipt?.ownerId === UNKNOWN_WORKTREE_OWNER
     ? managedOwnerWork.run(true, () => effect(receipt, ...rest))
     : effect(receipt, ...rest)),
 ]));
@@ -1554,8 +1584,8 @@ const ensureRemoteWithUrl = async (primaryWorktree, remoteName, remoteUrl, optio
 };
 
 // A stored operation runs without its request, so the record says whose rule
-// applies. A record from before the fields existed is restricted, unless it is
-// the local administrator's.
+// applies. A record from before the fields existed is restricted, unless it says
+// that it is the local administrator's.
 const recordedRemoteRule = ({ metadata, ownerId }) => ({
   projectRemoteOnly: (metadata?.managedOwner ?? ownerId !== 'local-admin') && metadata?.projectRemoteOnly !== false,
 });
@@ -2071,6 +2101,38 @@ export async function getStatus(directory, options = {}) {
   }
 }
 
+// The diff of a file that Git does not track yet. Git gets the content that was
+// read at the checked path, and never opens the file by its name. It goes through
+// the file's own filters and attributes, into an index and an object store of
+// this diff's own.
+const diffNewFile = async (directoryPath, { relative, real }, flags) => {
+  const entry = await fsp.lstat(real);
+  const isLink = entry.isSymbolicLink();
+  if (!isLink && !entry.isFile()) throw new Error('This folder has no file that Git tracks');
+  const content = isLink ? await fsp.readlink(real, { encoding: 'buffer' }) : await readRealFile(real);
+  let mode = '100644';
+  if (isLink) mode = '120000';
+  else if (entry.mode & 0o100) mode = '100755';
+  const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'devryan-new-file-'));
+  try {
+    const env = {
+      ...await buildGitEnv(directoryPath, { read: true }),
+      GIT_INDEX_FILE: path.join(folder, 'index'),
+      GIT_OBJECT_DIRECTORY: folder,
+    };
+    const run = (args, input = '') => gitWithInput(
+      directoryPath, ['-c', 'core.splitIndex=false', '-c', 'core.safecrlf=false', ...args], input, env,
+    );
+    const prefix = (await run(['rev-parse', '--show-prefix'])).replace(/\n$/, '');
+    const blob = (await run(['hash-object', '-w', '--stdin', ...(isLink ? [] : ['--path', relative])], content)).trim();
+    const emptyTree = (await run(['hash-object', '-t', 'tree', '--stdin'])).trim();
+    await run(['update-index', '--add', '-z', '--index-info'], `${mode} ${blob}\t${prefix}${relative.split(path.sep).join('/')}\0`);
+    return await run(['diff', ...GIT_READ_DIFF_FLAGS, ...flags, '--cached', '--relative', emptyTree]);
+  } finally {
+    await fsp.rm(folder, { recursive: true, force: true });
+  }
+};
+
 export async function getDiff(directory, { path, paths, staged = false, contextLines = 3 } = {}) {
   const git = await createGit(directory, { read: true });
 
@@ -2090,7 +2152,7 @@ export async function getDiff(directory, { path, paths, staged = false, contextL
       : path ? [path] : [];
     const selectedPaths = [];
     for (const value of requestedPaths) selectedPaths.push(await resolveProjectPath(normalizeDirectoryPath(directory), value));
-    args.push('--', ...selectedPaths.map(({ pathspec }) => pathspec), ...hiddenPathspecs());
+    args.push('--', ...await diffPathspecs(normalizeDirectoryPath(directory), selectedPaths.map(({ pathspec }) => pathspec)));
 
     const diff = await git.raw(args);
     if (diff && diff.trim().length > 0) {
@@ -2107,21 +2169,10 @@ export async function getDiff(directory, { path, paths, staged = false, contextL
       await git.raw(['ls-files', '--error-unmatch', '--', singlePath.pathspec]);
       return diff;
     } catch {
-      const noIndexArgs = ['diff', '--no-color', ...GIT_READ_DIFF_FLAGS];
-      if (typeof contextLines === 'number' && !Number.isNaN(contextLines)) {
-        noIndexArgs.push(`-U${Math.max(0, contextLines)}`);
-      }
-      noIndexArgs.push('--no-index', '--', '/dev/null', singlePath.relative);
-      try {
-        const noIndexDiff = await git.raw(noIndexArgs);
-        return noIndexDiff;
-      } catch (noIndexError) {
-        // git diff --no-index returns exit code 1 when differences exist (not a real error)
-        if (noIndexError.exitCode === 1 && noIndexError.message) {
-          return noIndexError.message;
-        }
-        throw noIndexError;
-      }
+      return await diffNewFile(normalizeDirectoryPath(directory), singlePath, [
+        '--no-color',
+        ...(typeof contextLines === 'number' && !Number.isNaN(contextLines) ? [`-U${Math.max(0, contextLines)}`] : []),
+      ]);
     }
   } catch (error) {
     console.error('Failed to get Git diff:', error);
@@ -2136,8 +2187,8 @@ export async function getRangeDiff(directory, { base, head, path, contextLines =
   if (!baseRef || !headRef) {
     throw new Error('base and head are required');
   }
-  assertGitValue(baseRef, 'Base');
-  assertGitValue(headRef, 'Head');
+  assertCommitName(baseRef, 'Base');
+  assertCommitName(headRef, 'Head');
 
   // Prefer remote-tracking base ref so merged commits don't reappear
   // when local base branch is stale (common when user stays on feature branch).
@@ -2159,8 +2210,10 @@ export async function getRangeDiff(directory, { base, head, path, contextLines =
   args.push('--end-of-options', `${resolvedBase}...${headRef}`);
   args.push(
     '--',
-    ...(path ? [(await resolveProjectPath(normalizeDirectoryPath(directory), path)).pathspec] : []),
-    ...hiddenPathspecs(),
+    ...await diffPathspecs(
+      normalizeDirectoryPath(directory),
+      path ? [(await resolveProjectPath(normalizeDirectoryPath(directory), path)).pathspec] : [],
+    ),
   );
   const diff = await git.raw(args);
   return diff;
@@ -2221,7 +2274,8 @@ const looksBinaryBySniff = async (realPath) => {
   }
 };
 
-const isBinaryDiff = async (directoryPath, { relative, pathspec }, staged) => {
+const isBinaryDiff = async (directoryPath, target, staged) => {
+  const { pathspec } = target;
   // Fast path: ask git for numstat. For binary, it returns "-\t-\t<path>".
   const args = ['diff', ...GIT_READ_DIFF_FLAGS, '--numstat', '-z'];
   if (staged) {
@@ -2234,18 +2288,12 @@ const isBinaryDiff = async (directoryPath, { relative, pathspec }, staged) => {
     return true;
   }
 
-  // Fallback for untracked files (diff output is empty): use --no-index against /dev/null
+  // Fallback for untracked files (diff output is empty)
   if (!staged) {
     const tracked = await runGitCommand(directoryPath, ['ls-files', '--error-unmatch', '--', pathspec], { read: true }).then((r) => r.success);
     if (!tracked) {
-      const noIndex = await runGitCommand(directoryPath, ['diff', ...GIT_READ_DIFF_FLAGS, '--no-index', '--numstat', '--', '/dev/null', relative], { read: true });
-      if (parseIsBinaryFromNumstat(noIndex.stdout) || parseIsBinaryFromNumstat(noIndex.stderr) || parseIsBinaryFromNumstat(noIndex.message)) {
-        return true;
-      }
-      const text = `${noIndex.stdout || ''}\n${noIndex.stderr || ''}\n${noIndex.message || ''}`.toLowerCase();
-      if (text.includes('binary files') || text.includes('git binary patch')) {
-        return true;
-      }
+      const added = await diffNewFile(directoryPath, target, ['--numstat']).catch(() => '');
+      if (parseIsBinaryFromNumstat(added)) return true;
     }
   }
 
@@ -2295,13 +2343,18 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
         if (stdout && stdout.length > 0) {
           original = `data:${mimeType};base64,${stdout.toString('base64')}`;
         }
-      } catch {
+      } catch (error) {
+        const env = await buildGitEnv(directoryPath, { read: true });
+        const missing = await explainReadFailure(directoryPath, parseGitErrorText(error), env);
+        if (missing) throw missing;
         original = '';
       }
     } else {
-      original = await git.show([headFile]);
+      original = await git.raw(['show', headFile]);
     }
-  } catch {
+  } catch (error) {
+    // A file that is not in the last commit has no earlier side.
+    if (isPartialCloneError(error)) throw error;
     original = '';
   }
 
@@ -2470,9 +2523,9 @@ const runGitDiscardingOutput = async (directory, args, input) => {
   });
 };
 
-const gitWithInput = async (directory, args, input) => {
+const gitWithInput = async (directory, args, input, env) => {
   const command = execFileAsync(getGitBinary(), args, {
-    cwd: directory, env: await buildGitEnv(directory), windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    cwd: directory, env: env ?? await buildGitEnv(directory), windowsHide: true, maxBuffer: 64 * 1024 * 1024,
   });
   command.child.stdin.on('error', () => {});
   command.child.stdin.end(input);
@@ -3532,7 +3585,7 @@ export async function createWorktree(directory, input = {}) {
   const begun = await bootstrapRuntime.beginOperation({
     idempotencyKey,
     fingerprint,
-    ownerId: String(input?.ownerId || getRequestPrincipal()?.id || 'local-admin'),
+    ownerId: String((!hasLimitedAccess() && input?.ownerId) || getRequestPrincipal()?.id || 'local-admin'),
     directory: existingReceipt?.directory ?? candidate?.directory,
     ...(metadata ? { metadata } : {}),
   });
@@ -3599,20 +3652,61 @@ export async function getWorktreeBootstrapStatus(directory) {
   return withoutAddressUsers(await runtime.getByDirectory(directory));
 }
 
+// Somebody with limited access knows the operations of assigned projects only,
+// and their own in a project that is a folder of a larger repository.
+const canReachOperation = async ({ directory, ownerId, metadata }) => {
+  if (!hasLimitedAccess()) return true;
+  if (resolveManagedGitAssignment(directory).assignment) return true;
+  const { id, assignments = [] } = getRequestPrincipal();
+  if (!id || ownerId !== id || !metadata?.primaryWorktree) return false;
+  const primary = await canonicalPath(metadata.primaryWorktree);
+  const projects = await Promise.all(assignments.map((entry) => canonicalPath(entry.repositoryPath)));
+  return projects.some((project) => isInsideOrSameDirectory(primary, project));
+};
+
+const readOperation = async (runtime, operationId) => {
+  const receipt = await runtime.getReceipt(operationId);
+  if (await canReachOperation(receipt)) return receipt;
+  // The same answer as for an operation that does not exist.
+  throw Object.assign(new Error('Worktree bootstrap operation not found'), {
+    code: 'WORKTREE_OPERATION_NOT_FOUND', statusCode: 404,
+  });
+};
+
+// Trying again is starting it: the same branch, remotes and commands have to be
+// open to whoever asks now, not only to whoever asked first.
+const assertOperationAllowed = async (receipt) => {
+  if (receipt.metadata?.mode === 'new') assertBranchCreationAllowed();
+  if (!hasLimitedAccess()) return;
+  const metadata = receipt.metadata ?? {};
+  const [first, second, , start] = (metadata.worktreeAddArgs ?? []).slice(3);
+  const base = normalizeLogicalBranchName(metadata.inferredUpstream?.branch || (first === '-b' ? start : second));
+  const branches = (getRequestPrincipal().assignments ?? []).map((entry) => normalizeLogicalBranchName(entry.branchName));
+  if (base && base !== 'HEAD' && !branches.includes(base)) {
+    throw Object.assign(new Error('Worktrees can only be created from an assigned branch'), { statusCode: 403 });
+  }
+  if (recordedRemoteRule(receipt).projectRemoteOnly) return;
+  if (metadata.startCommand || metadata.ensureRemoteUrl) {
+    throw Object.assign(new Error('An administrator started this operation. Ask them to try it again.'), { statusCode: 403 });
+  }
+  assertProjectRemote(metadata.fetchRemote, metadata.setUpstream && metadata.upstreamRemote);
+};
+
 export async function getWorktreeBootstrapOperation(operationId) {
   const runtime = await requireWorktreeBootstrapRuntime();
-  return withoutAddressUsers(await runtime.getReceipt(operationId));
+  return withoutAddressUsers(await readOperation(runtime, operationId));
 }
 
 export async function listActiveWorktreeBootstrapOperations() {
   const runtime = await requireWorktreeBootstrapRuntime();
-  return withoutAddressUsers(await runtime.listActive());
+  const operations = await runtime.listActive();
+  const reachable = await Promise.all(operations.map(canReachOperation));
+  return withoutAddressUsers(operations.filter((_, index) => reachable[index]));
 }
 
 export async function retryWorktreeBootstrapOperation(operationId) {
   const runtime = await requireWorktreeBootstrapRuntime();
-  const receipt = await runtime.getReceipt(operationId);
-  if (receipt.metadata?.mode === 'new') assertBranchCreationAllowed();
+  await assertOperationAllowed(await readOperation(runtime, operationId));
   return withoutAddressUsers(await runtime.retry(operationId));
 }
 
@@ -3757,10 +3851,10 @@ export async function resolveBaseRefForLog(from, checkRef) {
 }
 
 export async function getLog(directory, options = {}) {
-  for (const name of ['from', 'to']) assertOptionalGitValue(options[name], name);
-  const file = options.file
-    ? (await resolveProjectPath(normalizeDirectoryPath(directory), options.file)).pathspec
-    : null;
+  for (const name of ['from', 'to']) assertOptionalCommitName(options[name], name);
+  const pathspecs = options.file
+    ? [(await resolveProjectPath(normalizeDirectoryPath(directory), options.file)).pathspec]
+    : await projectPathspecs(normalizeDirectoryPath(directory));
   const git = await createGit(directory, { read: true });
 
   try {
@@ -3852,8 +3946,8 @@ export async function getLog(directory, options = {}) {
       ...revisionArgs
     ];
 
-    if (options.file) {
-      logArgs.push('--', file);
+    if (pathspecs.length) {
+      logArgs.push('--', ...pathspecs);
     }
 
     const rawLog = await git.raw(logArgs);
@@ -3907,12 +4001,12 @@ export async function getLog(directory, options = {}) {
 	          maxCount,
 	          from: resolvedFrom || options.from,
 	          to: options.to,
-	          file
+	          file: pathspecs[0]
 	        });
         return baseLog.total;
       }
 
-      const countArgs = ['rev-list', '--count', '--end-of-options', ...(revisionArgs.length ? revisionArgs : ['HEAD'])];
+      const countArgs = ['rev-list', '--count', '--end-of-options', ...(revisionArgs.length ? revisionArgs : ['HEAD']), '--', ...pathspecs];
 
       const rawCount = await git.raw(countArgs);
       const parsedCount = parseInt(rawCount.trim(), 10);
@@ -4082,10 +4176,12 @@ export async function canonicalizeWorktreeState(directory) {
 }
 
 export async function getCommitFiles(directory, commitHash) {
-  assertGitValue(commitHash, 'Commit');
+  assertCommitName(commitHash, 'Commit');
   const git = await createGit(directory, { read: true });
 
   try {
+    const commit = (await git.raw(['rev-parse', '--verify', `${commitHash}^{commit}`])).trim();
+    const pathspecs = await projectPathspecs(normalizeDirectoryPath(directory));
 
     const numstatRaw = await git.raw([
       'show',
@@ -4093,7 +4189,9 @@ export async function getCommitFiles(directory, commitHash) {
       ...GIT_READ_DIFF_FLAGS,
       '--format=',
       '--end-of-options',
-      commitHash
+      commit,
+      '--',
+      ...pathspecs,
     ]);
 
     const files = [];
@@ -4138,7 +4236,9 @@ export async function getCommitFiles(directory, commitHash) {
       ...GIT_READ_DIFF_FLAGS,
       '--format=',
       '--end-of-options',
-      commitHash
+      commit,
+      '--',
+      ...pathspecs,
     ]).catch(() => '');
 
     const statusMap = new Map();
@@ -4416,18 +4516,20 @@ export async function getConflictDetails(directory) {
 
   try {
     // Get git status --porcelain
-    const hidden = ['--', ...hiddenPathspecs()];
-    const statusPorcelain = await git.raw(['status', '--porcelain', ...hidden]).catch(() => '');
+    const scope = ['--', ...await diffPathspecs(directoryPath)];
+    // An empty answer would read as "nothing to resolve".
+    const orEmpty = (error) => { if (isPartialCloneError(error)) throw error; return ''; };
+    const statusPorcelain = await git.raw(['status', '--porcelain', ...scope]).catch(orEmpty);
 
     // Get unmerged files
-    const unmergedFilesRaw = await git.raw(['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U', ...hidden]).catch(() => '');
+    const unmergedFilesRaw = await git.raw(['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U', ...scope]).catch(orEmpty);
     const unmergedFiles = unmergedFilesRaw
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);
 
     // Get current diff
-    const diff = await git.raw(['diff', ...GIT_READ_DIFF_FLAGS, ...hidden]).catch(() => '');
+    const diff = await git.raw(['diff', ...GIT_READ_DIFF_FLAGS, ...scope]).catch(orEmpty);
 
     const state = await readGitOperationState(git);
     const operation = state.rebaseInProgress ? 'rebase' : 'merge';
@@ -4437,7 +4539,11 @@ export async function getConflictDetails(directory) {
         ? `REBASE_HEAD: ${state.rebaseHead}`
         : `Rebasing ${state.rebaseInProgress.headName} onto ${state.rebaseInProgress.onto}`;
     } else if (state.mergeInProgress) {
-      headInfo = `MERGE_HEAD: ${state.mergeHead}\n${state.mergeMessage}`;
+      // Git lists every conflict of the repository in the message's comments.
+      const message = scope.length > 1
+        ? state.mergeMessage.split('\n').filter((line) => !line.startsWith('#')).join('\n')
+        : state.mergeMessage;
+      headInfo = `MERGE_HEAD: ${state.mergeHead}\n${message}`;
     }
 
     return {

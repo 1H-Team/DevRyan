@@ -30,6 +30,8 @@ const NON_REPLAY_SAFE_STAGES = new Set([
 const WARNING_STAGES = new Set(['sync_project_metadata', 'configure_upstream']);
 const DEFAULT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_OPERATIONS = 2_000;
+/** The owner of a record from version 1, which did not say. */
+export const UNKNOWN_WORKTREE_OWNER = 'unknown';
 const RECEIPT_MIGRATED = Symbol('worktreeReceiptMigrated');
 
 const asString = (value) => (
@@ -69,7 +71,7 @@ const emptyStageState = () => ({
 
 const migrateLegacyReceipt = (value) => {
   let receipt = value.version === 1
-    ? { ...value, version: 2, ownerId: 'local-admin' }
+    ? { ...value, version: 2, ownerId: UNKNOWN_WORKTREE_OWNER }
     : value;
   if (receipt.version === 3) return receipt;
 

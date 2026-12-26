@@ -31,7 +31,7 @@ describe('the environment of devryan-ledger', () => {
   });
 
   it.each([['managed users', true], ['a mode not known', undefined]])("holds managed Git's list and the ledger's settings for %s", (_, managed) => {
-    expect(Object.keys(ledgerProcessEnv(managed, env)).sort()).toEqual(['DEVRYAN_LEDGER_PACK', 'GIT_CONFIG_PARAMETERS', 'GIT_OPTIONAL_LOCKS', 'HOME', 'HTTPS_PROXY', 'PATH']);
+    expect(Object.keys(ledgerProcessEnv(managed, env)).sort()).toEqual(['DEVRYAN_LEDGER_PACK', 'GIT_CONFIG_PARAMETERS', 'GIT_NO_LAZY_FETCH', 'GIT_OPTIONAL_LOCKS', 'HOME', 'HTTPS_PROXY', 'PATH']);
   });
 
   it('follows the configured mode before the multi-user runtime is up', async () => {

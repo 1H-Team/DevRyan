@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { createRecordStore } from '@devryan/harness-runtime';
+import { UNKNOWN_WORKTREE_OWNER, createRecordStore } from '@devryan/harness-runtime';
 import express from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -336,6 +336,7 @@ describe.skipIf(process.platform === 'win32')('managed Git environment', () => {
     ['of a managed user from before the field existed', 'someone', {}, false],
     ['of a managed user', 'someone', { managedOwner: true, projectRemoteOnly: true }, false],
     ['of the local administrator from before the field existed', 'local-admin', {}, true],
+    ['of a user the record does not name', UNKNOWN_WORKTREE_OWNER, {}, false],
     ['of a local owner with another id', 'someone', { managedOwner: false, projectRemoteOnly: false }, true],
   ])('a receipt %s may name a further remote: %s %o %s', async (_, ownerId, metadata, allowed) => {
     const directory = await createRepository();

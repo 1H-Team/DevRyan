@@ -5,8 +5,9 @@ import { collectCommitMessageContext, validateCommitMessageSelectedFiles } from 
 import { generatePullRequestDescriptionDirect } from './pr-description.js';
 import { BRANCH_NAME_MAX_OUTPUT_TOKENS, BRANCH_NAME_PROMPT_MAX_LENGTH, BRANCH_NAME_TIMEOUT_MS, buildBranchNamePrompt, normalizeBranchSlug } from './branch-name.js';
 import { createGitZenTextTransport } from './zen-text.js';
-import { assertGitValue } from './arguments.js';
-import { hiddenPathspecs } from './project-path.js';
+import { assertCommitName } from './arguments.js';
+import { isPartialCloneError } from './partial-clone.js';
+import { diffPathspecs } from './project-path.js';
 import { withoutAddressUser, withoutAddressUsers } from './remote-address.js';
 import { sshCommandKeyPath } from './ssh-command.js';
 import { requireManagedAssignedBranch } from '../multi-user/branch-authorization.js';
@@ -57,7 +58,8 @@ const sendGitError = (res, error, fallback) => res.status(error?.statusCode || 5
 });
 
 // A refused value is the request's fault; other failures keep 500.
-const gitFailureStatus = (error) => (error?.code === 'GIT_INVALID_ARGUMENT' ? error.statusCode : 500);
+const gitFailureStatus = (error) => (['GIT_INVALID_ARGUMENT', 'GIT_PARTIAL_CLONE', 'GIT_REPOSITORY_OUTSIDE_PROJECT'].includes(error?.code)
+  ? error.statusCode : 500);
 
 const COMMIT_CONTEXT_DEADLINE_MS = 1_500;
 // Commit and PR drafts always use the pinned Zen model; the journal records
@@ -1169,13 +1171,14 @@ export function registerGitRoutes(app, {
   });
 
   const collectPullRequestDiffContext = async (directory, base, head) => {
+    const orEmpty = (error) => { if (isPartialCloneError(error)) throw error; return ''; };
     try {
       const libraries = await getGitLibraries();
       const diffPromise = typeof libraries.getRangeDiff === 'function'
-        ? (async () => libraries.getRangeDiff(directory, { base, head, contextLines: 2 }))().catch(() => '')
+        ? (async () => libraries.getRangeDiff(directory, { base, head, contextLines: 2 }))().catch(orEmpty)
         : Promise.resolve('');
       const statPromise = typeof libraries.runGitCommand === 'function'
-        ? (async () => libraries.runGitCommand(directory, ['diff', ...GIT_READ_DIFF_FLAGS, '--stat=120', '--no-color', '--end-of-options', `${base}...${head}`, '--', ...hiddenPathspecs()], { read: true }))()
+        ? (async () => libraries.runGitCommand(directory, ['diff', ...GIT_READ_DIFF_FLAGS, '--stat=120', '--no-color', '--end-of-options', `${base}...${head}`, '--', ...await diffPathspecs(directory)], { read: true }))()
           .then((result) => (result?.success ? result.stdout : ''))
           .catch(() => '')
         : Promise.resolve('');
@@ -1189,6 +1192,7 @@ export function registerGitRoutes(app, {
         maxChars: PULL_REQUEST_DIFF_MAX_CHARS,
       });
     } catch (error) {
+      if (isPartialCloneError(error)) throw error;
       console.warn('[git] Failed to collect PR diff context:', error?.message || error);
       return emptyPullRequestDiffContext();
     }
@@ -1223,8 +1227,8 @@ export function registerGitRoutes(app, {
       if (!directory) return res.status(400).json({ error: 'directory parameter is required' });
       if (!base || !head) return res.status(400).json({ error: 'base and head are required' });
       try {
-        assertGitValue(base, 'Base');
-        assertGitValue(head, 'Head');
+        assertCommitName(base, 'Base');
+        assertCommitName(head, 'Head');
       } catch (error) {
         return sendGitError(res, error, 'Invalid Git reference');
       }

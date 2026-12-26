@@ -21,6 +21,14 @@ export function assertGitValue(value, label) {
 /** `assertGitValue` for a value that may be left out. */
 export const assertOptionalGitValue = (value, label) => (value ? assertGitValue(value, label) : value);
 
+/** `assertGitValue` for the name of a commit. `name:path` would be a file in it. */
+export const assertCommitName = (value, label) => {
+  if (assertGitValue(value, label).includes(':')) throw invalidArgument(`${label} must be a commit`);
+  return value;
+};
+
+export const assertOptionalCommitName = (value, label) => (value ? assertCommitName(value, label) : value);
+
 // The flags a caller may add. None takes a value.
 const FLAGS = {
   pull: new Set(['--rebase', '--no-rebase', '--ff', '--no-ff', '--ff-only', '--autostash', '--no-autostash', '--tags', '--no-tags', '--prune']),

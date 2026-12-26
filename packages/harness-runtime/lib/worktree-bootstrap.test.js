@@ -84,7 +84,7 @@ describe('durable worktree bootstrap state machine', () => {
     const migratedV2 = validateWorktreeBootstrapReceipt({ ...base, version: 2, ownerId: 'owner-2' });
     expect(migratedV1).toMatchObject({
       version: 3,
-      ownerId: 'local-admin',
+      ownerId: 'unknown',
       stages: { run_post_checkout_hook: { status: 'skipped' } },
     });
     expect(migratedV2).toMatchObject({

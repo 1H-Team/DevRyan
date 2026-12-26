@@ -102,6 +102,27 @@ describe('Git turn evidence', () => {
     }
   });
 
+  test('captures a turn in a sparse, partial clone without loading the rest of it', async () => {
+    const source = await fixture();
+    await git(source, ['config', 'uploadpack.allowFilter', 'true']);
+    await fs.mkdir(path.join(source, 'other'));
+    await fs.writeFile(path.join(source, 'other', 'large.txt'), 'large\n');
+    await git(source, ['add', '.']);
+    await git(source, ['commit', '-qm', 'other']);
+    const directory = path.join(source, 'clone');
+    await git(source, ['clone', '-q', '--filter=blob:none', '--sparse', `file://${source}`, directory]);
+    const missing = async () => (await exec('git', ['rev-list', '--objects', '--missing=print', 'HEAD'], { cwd: directory })).stdout.match(/^\?.*$/gm);
+    const before = await missing();
+    expect(before).toHaveLength(1);
+    const runtime = createEvidenceGitRuntime({ directory: path.join(source, 'harness') });
+    const input = { directory, sessionID: 'ses_1', turnID: 'turn_1' };
+    const first = await runtime.captureBefore(input);
+    await fs.writeFile(path.join(directory, 'tracked.txt'), 'changed\n');
+    const second = await runtime.captureAfter({ ...input, beforeCommit: first.commit, beforeTree: first.tree, beforeHead: first.head });
+    expect(await runtime.diffFile({ directory, beforeCommit: first.commit, afterCommit: second.commit, file: 'tracked.txt' })).toContain('+changed');
+    expect(await missing()).toEqual(before);
+  });
+
   test('captures tracked and non-ignored untracked changes without touching index, HEAD, or status', async () => {
     const directory = await fixture();
     const harness = path.join(directory, '.harness');

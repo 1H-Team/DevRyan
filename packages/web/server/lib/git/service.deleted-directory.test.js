@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const statusMock = vi.hoisted(() => vi.fn());
 
 vi.mock('simple-git', () => ({
-  simpleGit: vi.fn(() => ({ status: statusMock, env() { return this; } })),
+  simpleGit: vi.fn(() => ({ status: statusMock, raw: vi.fn(), env() { return this; } })),
 }));
 
 import { getStatus } from './service.js';

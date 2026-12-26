@@ -5,7 +5,8 @@ import path from 'node:path';
 import { GIT_READ_DIFF_FLAGS } from '@devryan/harness-runtime';
 
 import { assertGitValue } from './arguments.js';
-import { hiddenPathspecs } from './project-path.js';
+import { diffPathspecs } from './project-path.js';
+import { createPartialCloneError, isPartialCloneError } from './partial-clone.js';
 import { runGitCommand as runGitCommandUnqueued, runGitCommandOrThrow as runGitCommandOrThrowUnqueued } from './service.js';
 import { withGitIndexQueue } from './index-queue.js';
 const runGitCommandOrThrow = (directory, args, message, options) => withGitIndexQueue(directory, () => runGitCommandOrThrowUnqueued(directory, args, message, options));
@@ -158,15 +159,16 @@ const removeTempWorktree = async (repoRoot, tempWorktreePath) => {
   await fs.rm(tempWorktreePath, { recursive: true, force: true }).catch(() => {});
 };
 
-const collectConflictDetails = async (tempWorktreePath) => {
-  const hidden = ['--', ...hiddenPathspecs()];
+const collectConflictDetails = async (repoRoot, tempWorktreePath) => {
+  const scope = ['--', ...await diffPathspecs(repoRoot)];
   const [status, unmerged, diff, meta, patch] = await Promise.all([
-    runGitCommand(tempWorktreePath, ['status', '--porcelain', ...hidden], { read: true }),
-    runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U', ...hidden], { read: true }),
-    runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS, ...hidden], { read: true }),
+    runGitCommand(tempWorktreePath, ['status', '--porcelain', ...scope], { read: true }),
+    runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS, '--name-only', '--diff-filter=U', ...scope], { read: true }),
+    runGitCommand(tempWorktreePath, ['diff', ...GIT_READ_DIFF_FLAGS, ...scope], { read: true }),
     runGitCommand(tempWorktreePath, ['show', '--no-patch', '--pretty=fuller', 'CHERRY_PICK_HEAD'], { read: true }),
-    runGitCommand(tempWorktreePath, ['show', ...GIT_READ_DIFF_FLAGS, 'CHERRY_PICK_HEAD', ...hidden], { read: true }),
+    runGitCommand(tempWorktreePath, ['show', ...GIT_READ_DIFF_FLAGS, 'CHERRY_PICK_HEAD', ...scope], { read: true }),
   ]);
+  if ([status, unmerged, diff, meta, patch].some(isPartialCloneError)) throw createPartialCloneError();
   return {
     statusPorcelain: status.stdout || '',
     unmergedFiles: lines(unmerged.stdout),
@@ -196,7 +198,9 @@ const assertIntegrationState = (repoRoot, state) => {
   return { ...remembered, repoRoot, tempWorktreePath };
 };
 
-export async function computeIntegratePlan(repoRoot, input) {
+// To show the plan is a read. To carry it out is not, so a partial clone then
+// loads what the comparison needs.
+export async function computeIntegratePlan(repoRoot, input, { read = true } = {}) {
   const sourceBranch = await assertBranchName(repoRoot, input?.sourceBranch, 'Source');
   const requestedTarget = await assertBranchName(repoRoot, input?.targetBranch, 'Target');
   if (sourceBranch === requestedTarget) {
@@ -207,6 +211,7 @@ export async function computeIntegratePlan(repoRoot, input) {
     repoRoot,
     ['cherry', targetBranch, sourceBranch],
     'Failed to compare source and target branches',
+    { read },
   );
   const unique = new Set(lines(cherry.stdout)
     .map((line) => line.match(/^\+\s+([0-9a-f]{7,40})\b/i)?.[1])
@@ -215,6 +220,7 @@ export async function computeIntegratePlan(repoRoot, input) {
     repoRoot,
     ['rev-list', '--reverse', '--end-of-options', `${targetBranch}..${sourceBranch}`],
     'Failed to list commits for integration',
+    { read },
   );
   return {
     repoRoot,
@@ -225,7 +231,7 @@ export async function computeIntegratePlan(repoRoot, input) {
 }
 
 export async function integrateCommits(repoRoot, input) {
-  const plan = await computeIntegratePlan(repoRoot, input);
+  const plan = await computeIntegratePlan(repoRoot, input, { read: false });
   if (plan.commits.length === 0) return { kind: 'noop', reason: 'No commits to move' };
 
   const tempWorktreePath = await fs.mkdtemp(path.join(os.tmpdir(), INTEGRATE_TMP_PREFIX));
@@ -253,7 +259,7 @@ export async function integrateCommits(repoRoot, input) {
         remaining.shift();
         continue;
       }
-      const details = await collectConflictDetails(tempWorktreePath);
+      const details = await collectConflictDetails(repoRoot, tempWorktreePath);
       if (details.unmergedFiles.length > 0) {
         return {
           kind: 'conflict',
@@ -289,7 +295,7 @@ export async function isIntegrateInProgress(repoRoot, inputState) {
 
 export async function getIntegrateConflictDetails(repoRoot, inputState) {
   const state = assertIntegrationState(repoRoot, inputState);
-  return collectConflictDetails(state.tempWorktreePath);
+  return collectConflictDetails(repoRoot, state.tempWorktreePath);
 }
 
 export async function abortIntegrate(repoRoot, inputState) {
@@ -304,7 +310,7 @@ export async function continueIntegrate(repoRoot, inputState) {
   const state = assertIntegrationState(repoRoot, inputState);
   const continued = await runGitCommand(state.tempWorktreePath, ['cherry-pick', '--continue']);
   if (!continued.success) {
-    const details = await collectConflictDetails(state.tempWorktreePath);
+    const details = await collectConflictDetails(repoRoot, state.tempWorktreePath);
     if (details.unmergedFiles.length > 0) return { kind: 'conflict', state, details };
     throw new Error(continued.message || 'Cherry-pick continue failed');
   }
@@ -318,7 +324,7 @@ export async function continueIntegrate(repoRoot, inputState) {
       remaining.shift();
       continue;
     }
-    const details = await collectConflictDetails(state.tempWorktreePath);
+    const details = await collectConflictDetails(repoRoot, state.tempWorktreePath);
     if (details.unmergedFiles.length > 0) {
       return {
         kind: 'conflict',

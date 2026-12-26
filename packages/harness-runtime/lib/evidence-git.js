@@ -221,7 +221,8 @@ export const createEvidenceGitRuntime = (options = {}) => {
           await run(repository.root, ['read-tree', '--empty'], { env, signal: input.signal });
         }
         await run(repository.root, ['add', '-A', '--', '.'], { env, signal: input.signal });
-        const tree = (await run(repository.root, ['write-tree'], { env, signal: input.signal })).stdout.trim();
+        // A sparse, partial clone lacks files outside its checkout; their names are in HEAD.
+        const tree = (await run(repository.root, ['write-tree', '--missing-ok'], { env, signal: input.signal })).stdout.trim();
         const parent = phase === 'after'
           ? asString(input.beforeCommit)
           : repository.head;

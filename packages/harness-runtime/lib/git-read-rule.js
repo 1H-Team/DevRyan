@@ -38,6 +38,9 @@ export const disabledConfiguredHooks = (listed) => {
 export const gitReadEnv = (env, listedHooks = '') => ({
   ...env,
   GIT_OPTIONAL_LOCKS: '0',
+  // In a partial clone Git would load a missing object from the remote, through
+  // whatever the repository's configuration names for that. Git 2.45 and later.
+  GIT_NO_LAZY_FETCH: '1',
   GIT_CONFIG_PARAMETERS: [env.GIT_CONFIG_PARAMETERS, ...settings(READ_SETTINGS), ...disabledConfiguredHooks(listedHooks)]
     .filter(Boolean).join(' '),
 });

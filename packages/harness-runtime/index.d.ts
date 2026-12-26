@@ -383,6 +383,9 @@ export interface WorktreeBootstrapRuntime {
   fingerprint(value: unknown): string;
 }
 
+/** The owner of a record from version 1, which did not say. */
+export const UNKNOWN_WORKTREE_OWNER: string;
+
 export function createWorktreeBootstrapRuntime(options: {
   store: RecordStore<WorktreeBootstrapReceipt>;
   effects?: Partial<Record<WorktreeBootstrapStage, (receipt: WorktreeBootstrapReceipt) => Promise<unknown> | unknown>> & {

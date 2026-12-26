@@ -937,6 +937,49 @@ describe('Git routes behind the access gate', () => {
     }
   }, 30_000);
 
+  it.each(['developer', 'senior_developer', 'admin'])('shows a %s the worktree operations of assigned projects', async (role) => {
+    const { root, repositoryPath, send } = await createGitHarness(role, { capabilities: { createWorktrees: true, createBranches: true } });
+    const runtime = configureWorktreeBootstrapRuntime({ store: createRecordStore({ directory: path.join(root, 'operations') }) });
+    const begin = async (name, values) => {
+      const { receipt } = await runtime.beginOperation({
+        idempotencyKey: name, fingerprint: name, ownerId: 'someone-else', ...values,
+        metadata: { mode: 'existing', managedOwner: true, projectRemoteOnly: true, ...values.metadata },
+      });
+      return receipt.operationId;
+    };
+    const add = (name, branch) => ({
+      directory: path.join(repositoryPath, name),
+      metadata: { primaryWorktree: repositoryPath, worktreeAddArgs: ['worktree', 'add', '--no-checkout', path.join(repositoryPath, name), branch] },
+    });
+    const outside = await begin('elsewhere', { directory: path.join(root, 'elsewhere', 'worktree'), metadata: { primaryWorktree: path.join(root, 'elsewhere') } });
+    const granted = await begin('granted', add('granted', 'topic'));
+    const other = await begin('other', add('other', 'not-assigned'));
+    const command = add('command', 'topic');
+    const administrators = await begin('command', { ...command, metadata: { ...command.metadata, projectRemoteOnly: false, startCommand: 'exit 0' } });
+    const limited = role !== 'admin';
+
+    const listed = (await send('get', 'worktrees/operations', {})).body.operations.map((entry) => entry.operationId);
+    expect(listed.includes(outside)).toBe(!limited);
+    expect(listed).toEqual(expect.arrayContaining([granted, other, administrators]));
+
+    const missing = [await send('get', 'worktrees/operations/none', {}), await send('post', 'worktrees/operations/none/retry', {})];
+    for (const id of [outside, granted, other, administrators]) await runtime.fail(id, new Error('stopped'));
+    const found = [await send('get', `worktrees/operations/${outside}`, {}), await send('post', `worktrees/operations/${outside}/retry`, {})];
+    found.forEach((response, index) => {
+      if (limited) expect([response.status, response.body]).toEqual([404, missing[index].body]);
+      else expect(response.status).toBe(200);
+    });
+    expect((await send('get', `worktrees/operations/${other}`, {})).status).toBe(200);
+
+    // Trying again needs what starting it needs.
+    const retry = async (id) => (await send('post', `worktrees/operations/${id}/retry`, {})).status;
+    expect(await retry(other)).toBe(limited ? 403 : 200);
+    expect(await retry(administrators)).toBe(limited ? 403 : 200);
+    expect(await retry(granted)).toBe(200);
+    await runtime.drain();
+    if (limited) expect((await runtime.getReceipt(outside)).attempt).toBe(1);
+  }, 30_000);
+
   it.each([['developer', 403], ['senior_developer', 403], ['admin', 200]])('checks both folders of a worktree for a %s', async (role, elsewhere) => {
     const { root, repositoryPath, send } = await createGitHarness(role);
     const check = (values) => send('post', 'validate-directory', values);
