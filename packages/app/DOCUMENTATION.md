@@ -72,7 +72,7 @@ Nothing is copied by hand where the web UI has a file for it: colours are `packa
 ## Tests
 
 - `cargo test` in this directory: the lifecycle's table; the whole app headless with several windows (`crates/app/src/shell/tests.rs`: screens, Tab order, names and roles from the accessibility tree, closing and restarting under open windows); `crates/backend/tests/run.rs` against the real edge and server entry, and `launch_secrets.rs` against the server's own rule (needs `node`, `node scripts/ensure-edge-native.mjs` and `bun scripts/build-native-runtime.mjs`: without the native ledger a server cannot close in order and is stopped by its watchdog after 20 s).
-- `cargo build -p devryan-app --features driver && node --test packages/app/qa/window.test.mjs`: a real window that opens inactive and is driven through Rune's inspector socket (`qa/drive.mjs`). `DEVRYAN_APP_BINARY` names another build of the app than the debug one. The `driver` feature is off in the product: no socket, no milestones on stdout.
+- `cargo build -p devryan-app --features driver && node --test packages/app/qa/window.test.mjs`: a real window that opens inactive and is driven through Rune's inspector socket (`qa/drive.mjs`). `DEVRYAN_APP_BINARY` names another build of the app than the debug one; under `scripts/test-isolation-guard.mjs`, which takes that name out, `CARGO_TARGET_DIR` does. Every wait has a limit, so an app that is missing, does not start or does not end fails its test with the reason. The `driver` feature is off in the product: no socket, no milestones on stdout.
 - `node packages/app/qa/measure.mjs`: start to first frame, start to signed in, memory and idle CPU, against a real server.
 - `cargo deny --offline check bans licenses sources`.
 

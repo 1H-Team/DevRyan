@@ -1,6 +1,7 @@
 // The app as its user has it: a real window, the real edge, the real server
 // entry. Run: node --test packages/app/qa/window.test.mjs, after
 // `cargo build -p devryan-app --features driver` and `node scripts/ensure-edge-native.mjs`.
+// Under scripts/test-isolation-guard.mjs CARGO_TARGET_DIR names another build.
 // DEVRYAN_APP_PICTURES=<directory> keeps a picture of every screen.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -8,8 +9,11 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, test } from 'node:test';
-import { App, EDGE, frontPid, until } from './drive.mjs';
+import { afterEach, test as nodeTest } from 'node:test';
+import { App, EDGE, endOf, frontPid, until, within } from './drive.mjs';
+
+// Every wait has a limit of its own; this one is for the sum of them.
+const test = (name, run) => nodeTest(name, { timeout: 5 * 60_000 }, run);
 
 const open = [];
 const launch = async (...args) => { const app = await App.open(...args); open.push(app); return app; };
@@ -24,7 +28,7 @@ const picture = async (app, name, window) => {
 };
 const quit = async (app) => {
   app.process.kill('SIGTERM');
-  assert.deepEqual(await app.ended, { code: 0, signal: null }, app.log);
+  assert.deepEqual(await app.exit(), { code: 0, signal: null }, app.log);
   await app.nothingLeft();
 };
 
@@ -43,7 +47,7 @@ test('it says that it closes while its server takes its time', async () => {
   app.process.kill('SIGTERM');
   await app.sees('Closing DevRyan…');
   await picture(app, 'closing');
-  assert.deepEqual(await app.ended, { code: 0, signal: null }, app.log);
+  assert.deepEqual(await app.exit(), { code: 0, signal: null }, app.log);
   await app.nothingLeft();
 });
 
@@ -121,7 +125,7 @@ test('an app that is killed takes its server along', async () => {
   const app = await launch(['ok']);
   await app.sees('Retry');
   app.process.kill('SIGKILL');
-  await app.ended;
+  await app.exit();
   await app.nothingLeft();
 });
 
@@ -210,7 +214,7 @@ test('a quit asks first when it would interrupt work', async () => {
   await app.quit();
   await app.sees('Quit Now');
   await app.press('quit-now');
-  assert.deepEqual(await app.ended, { code: 0, signal: null }, app.log);
+  assert.deepEqual(await app.exit(), { code: 0, signal: null }, app.log);
   await app.nothingLeft();
 });
 
@@ -218,7 +222,7 @@ test('a quit that interrupts nothing asks nothing', async () => {
   const app = await launch(['ok']);
   await app.sees('Retry');
   await app.quit();
-  assert.deepEqual(await app.ended, { code: 0, signal: null }, app.log);
+  assert.deepEqual(await app.exit(), { code: 0, signal: null }, app.log);
   await app.nothingLeft();
 });
 
@@ -230,7 +234,7 @@ test('a wait for the previous DevRyan says so after a while, and need not be wai
   assert.ok(Date.now() - since > 3000, 'a normal wait is not remarked on');
   await picture(app, 'previous-stays');
   await app.press('quit');
-  assert.deepEqual(await app.ended, { code: 0, signal: null }, app.log);
+  assert.deepEqual(await app.exit(), { code: 0, signal: null }, app.log);
   await app.nothingLeft();
 });
 
@@ -250,7 +254,7 @@ const serverWithPassword = async (uiPassword) => {
   const edge = spawn(EDGE, ['serve', '--listen', '127.0.0.1:0', '--spawn', '--secrets-fd', '3', '--', 'node', fixture, root, '--hold-start'], {
     env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), HOME: root }, stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
   });
-  const ended = new Promise((resolve) => { edge.once('close', resolve); });
+  const ended = endOf(edge);
   let said = '';
   let log = '';
   edge.stdout.on('data', (text) => { said += text; });
@@ -258,7 +262,12 @@ const serverWithPassword = async (uiPassword) => {
   edge.stdio[3].end(JSON.stringify({ uiPassword }));
   const listen = () => /"listen":"([^"]+)"/.exec(said)?.[1];
   // The edge ends its server itself.
-  const end = async () => { edge.kill('SIGTERM'); await ended; fs.rmSync(root, { recursive: true, force: true }); };
+  const end = async () => {
+    edge.kill('SIGTERM');
+    // Its watchdog ends the server of an edge that is killed.
+    await within(ended, `the end of the other server's edge\n${log}`, 30_000).finally(() => { edge.kill('SIGKILL'); });
+    fs.rmSync(root, { recursive: true, force: true });
+  };
   try {
     await until('the other server', () => listen() ?? (edge.exitCode !== null && assert.fail(log)));
   } catch (error) { await end(); throw new Error(`${error.message}\n${log}`, { cause: error }); }

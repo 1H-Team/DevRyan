@@ -67,7 +67,7 @@ async function start(label, root, env, { picture, shows, then }) {
     await then?.(app);
     const stopping = Date.now();
     app.process.kill('SIGTERM');
-    const ended = await app.ended;
+    const ended = await app.exit();
     await until('the end of every process', () => !pids.some(alive), 60_000);
     console.log(JSON.stringify({ ...result, exit: ended.code, quitMs: Date.now() - stopping }));
   } catch (error) {

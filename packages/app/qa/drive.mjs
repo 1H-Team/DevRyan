@@ -13,9 +13,12 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repository = path.resolve(here, '../../..');
 export const EDGE = path.join(repository, 'packages/web/server/lib/edge/native/devryan-edge');
+// Under the test guard name another build with CARGO_TARGET_DIR: it takes every DEVRYAN_* location out.
 export const APP = process.env.DEVRYAN_APP_BINARY || path.join(process.env.CARGO_TARGET_DIR || path.join(here, '../target'), 'debug/devryan-app');
 const FIXTURE = path.join(here, 'server.fixture.mjs');
 const WAIT_MS = 90_000;
+/** An answer of the inspector, which itself waits 5 s at most. */
+const CALL_MS = 30_000;
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 export async function until(what, check, ms = WAIT_MS) {
@@ -26,6 +29,21 @@ export async function until(what, check, ms = WAIT_MS) {
     if (Date.now() > end) throw new Error(`waited too long for ${what}`);
     await sleep(50);
   }
+}
+
+/** What `promise` gives, or an error that names `what` after `ms`: no wait here is without an end. */
+export function within(promise, what, ms = WAIT_MS) {
+  let timer;
+  const late = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`waited too long for ${what}`)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+/** The end of `child` as `{ code, signal }`, with `error` when it could not be started. Without a listener for
+    that error Node throws it before it says `close`, and the end never comes. */
+export function endOf(child) {
+  let error;
+  child.once('error', (cause) => { error = cause; });
+  return new Promise((resolve) => { child.once('close', (code, signal) => resolve(error ? { code, signal, error } : { code, signal })); });
 }
 
 /** Every process of `root`: its command line names it. */
@@ -66,12 +84,12 @@ class Inspector {
     socket.on('error', end);
   }
   call(method, params = {}) {
-    return new Promise((resolve, reject) => {
+    return within(new Promise((resolve, reject) => {
       if (this.#socket.destroyed) { reject(new Error('the app is gone')); return; }
       const id = this.#next++;
       this.#open.set(id, { resolve, reject });
       this.#socket.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
-    });
+    }), `the app's answer to ${method}`, CALL_MS);
   }
   close() { this.#socket.destroy(); }
 }
@@ -82,6 +100,8 @@ const nodesOf = (value) => (Array.isArray(value) ? value.flatMap(nodesOf)
 export class App {
   /** `server`: the arguments after `<root>` of server.fixture.mjs, or a whole `{ program, args, env }`, or null for none. */
   static async open(server, { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dra-qa-'))), keep = false } = {}) {
+    if (!fs.existsSync(APP)) fs.rmSync(root, { recursive: true, force: true });
+    if (!fs.existsSync(APP)) throw new Error(`there is no app at ${APP}: build it with \`cargo build -p devryan-app --features driver\``);
     const app = new App();
     app.root = root;
     app.keep = keep;
@@ -93,7 +113,8 @@ export class App {
     app.process = spawn(APP, ['--inspect-socket', socket, ...(program ? ['--edge', EDGE, '--server-directory', root, '--', program, ...args] : [])], {
       env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), LANG: 'en_US.UTF-8', HOME: root, RUNE_OPEN_INACTIVE: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
     });
-    app.ended = new Promise((resolve) => { app.process.once('close', (code, signal) => resolve({ code, signal })); });
+    let early;
+    app.ended = endOf(app.process).then((end) => { early = end; return end; });
     app.process.stderr.on('data', (text) => { app.log += text; });
     let rest = '';
     app.process.stdout.on('data', (text) => {
@@ -105,17 +126,24 @@ export class App {
       }
     });
     try {
-      await until('the inspector', () => app.process.exitCode !== null || fs.existsSync(socket));
+      await until('the inspector', () => {
+        if (early) throw new Error(`the app ended before it had a window: ${early.error?.message ?? `code ${early.code}, signal ${early.signal}`}`);
+        return fs.existsSync(socket);
+      }, 30_000);
       app.inspector = new Inspector(await new Promise((resolve, reject) => {
         const connection = net.connect(socket, () => resolve(connection));
         connection.once('error', reject);
       }));
       return app;
     } catch (error) {
-      await app.end();
+      // Nobody gets this app, so nobody else removes its home.
+      app.keep = false;
+      await app.end().catch((left) => { app.log += `\n${left.message}`; });
       throw new Error(`${error.message}\n${app.log}`, { cause: error });
     }
   }
+  /** The app's own end, as `{ code, signal }`. */
+  exit() { return within(this.ended, `the app's end\n${this.log}`); }
   /** Starts the app once more, as a second click on it does, and waits for that process's end. */
   again(...links) {
     const env = { PATH: process.env.PATH, TMPDIR: os.tmpdir(), LANG: 'en_US.UTF-8', HOME: this.root, RUNE_OPEN_INACTIVE: '1' };
@@ -169,7 +197,7 @@ export class App {
   async end() {
     this.inspector?.close();
     if (this.process.exitCode === null && this.process.signalCode === null) this.process.kill('SIGKILL');
-    await this.ended;
+    await within(this.ended, 'the end of the killed app', 10_000);
     await this.nothingLeft().catch(() => { for (const { pid } of this.processes()) try { process.kill(pid, 'SIGKILL'); } catch { /* it has ended */ } });
     // Rune's one-instance socket, named by this home (`window.rs`, `instance`).
     const instance = `/tmp/rune-${process.getuid()}/rune-instance-dev.devryan.desktop.${path.basename(this.root)}`;
