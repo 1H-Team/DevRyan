@@ -8,6 +8,7 @@ DevRyan's own windows, on [Rune](https://github.com/anomalyco/rune). It starts `
 | --- | --- | --- |
 | `crates/lifecycle` | `Lifecycle::step(at, event) -> effects`: starting, held, running, failed, stopping. `Access`: whether a server lets the user in. No I/O, clock or window. | nothing |
 | `crates/backend` | One run of the backend: starts the edge, holds the channel, tells `Fact`s; `Connection` is the server for a page, `connect` finds one on another machine (`remote.rs`). | `lifecycle`, `devryan-edge`, `ureq`, `rustls` |
+| `crates/client` | The reader of the server's events with the client engine; each subject's snapshots. | `backend`, `lifecycle`, `devryan-client-engine` |
 | `crates/ui` | Colours, type, logo, controls, and the lifecycle's screens as functions of its state. | `lifecycle`, `rune` |
 | `crates/app` | `devryan-app`: the owner of the backend (`owner.rs`), the servers windows show (`hosts.rs`, `server.rs`), the windows (`shell.rs`), pages (`page.rs`), Rune's app (`window.rs`). | all of them |
 
@@ -39,15 +40,18 @@ DevRyan's own windows, on [Rune](https://github.com/anomalyco/rune). It starts `
 
 ## The stream and the engine
 
-Not built yet; their place is the `Server` (`crates/app/src/server.rs`), of which there is one for each server the user is signed in to. The session list and the chat build on this together:
+`crates/client` is the one reader of the server's events, and the only place that calls the client engine (`packages/native/crates/client-engine`). A `Server` (`crates/app/src/server.rs`), of which there is one for each server the user is signed in to, holds one `Client`. The session list is its first subject; the chat builds on the same reader.
 
-- **One stream, one reader.** `Server::new` starts one thread. It alone reads the server's event stream (`GET /api/global/event`, server-sent events for all directories, through `Connection`), reconnects it with the last event's id, and alone holds the client engine (`packages/native/crates/client-engine`), whose values are `Rc` and never leave their thread. No window, page or other thread opens a stream or sees an engine value.
-- **A window gets a snapshot.** A page asks the `Server` in `connect` for a watch on what it shows (all sessions, one chat). A watch holds the newest `Arc` of a plain Rust value made by the engine's thread, `Send`, without engine or JSON types, and is filled at once if the engine already has it: a second window, or one opened late, waits for nothing. Two windows with the same subject hold the same `Arc`.
-- **News is a wake.** After it has put a new snapshot in a watch, the engine's thread calls the wake once per batch, at most once per frame. `poll` takes the newest and says whether it was new; those in between are never seen. A subject nobody watches is not made into snapshots.
-- **What a user does** goes to the server over `Connection` from the page's own thread. What must show before the server answers (a message just sent) is told to the engine's thread first, as today's `packages/ui/src/sync/optimistic.ts` does, so that every window shows it.
-- **A restart** of this machine's server drops its `Server` and with it the thread, the stream and the engine. Pages keep the last snapshot on screen under the lifecycle's notice and get new watches from the next `connect`; nothing is carried from one engine to the next, because the server is the authority.
+- **One stream, one reader.** `Client::start` (`run.rs`) starts the engine's thread and the thread that reads `GET /api/global/event`; requests run on short-lived threads. No window, page or other thread opens a stream or sees an engine value: they are `Rc` and never leave their thread.
+- **The core decides, the threads do.** `core.rs` has no thread, socket or clock: inputs and the time go in, effects come out. What happens after a gap is therefore tested without waiting (`crates/client/tests/core.rs`); `crates/client/tests/stream.rs` tests the threads against a real socket.
+- **The server is the authority.** A list is read only after the stream has said that it is subscribed, and read again whole after a reconnection, a replay gap, a refused event or a sleep. An event that arrives while an answer is on its way wins over that answer. An unknown or unreadable event is skipped and counted (`Client::skipped`), never shown and never logged with its content.
+- **A window gets a snapshot.** A page asks for a watch in `connect` (`Client::sessions`). A watch holds the newest `Arc` of a plain Rust value, `Send`, without engine or JSON types; a second window gets the same `Arc` at once. A subject nobody watches is not made into snapshots.
+- **News is a wake,** at most one per frame. `poll` takes the newest; those in between are never seen.
+- **Only opened directories are asked.** The first request for a directory can start that project's MCP servers. The list itself comes from requests that name no directory, or that only run Git; questions and permissions are read for directories given to `Client::open`.
+- **What a user does** goes to the server over `Connection` from the page's own thread. What must show before the server answers (a message just sent) is told to the engine's thread first, as today's `packages/ui/src/sync/optimistic.ts` does, so that every window shows it. Nothing needs this yet.
+- **A restart** of this machine's server drops its `Server` and with it the threads, the stream and the engine. Pages keep the last snapshot on screen and get new watches from the next `connect`; nothing is carried over.
 
-Each subject is a module of its own with its snapshot type, its watch and the engine families it needs, so the list and the chat share only the reader. Whoever starts first builds the reader with its first subject.
+The list's rules (projects, groups, order, who owns an archived session, search, the status dot) are in `crates/client/src/sessions`. Their oracle is the web UI's own code: `packages/ui/src/components/session/sidebar/appSessionRows.oracle.test.tsx` runs it over fixtures and compares with the frozen `crates/client/tests/session-rows.json`, which `crates/client/tests/oracle.rs` holds the Rust to. After a wanted change of the web UI, write the frozen file again as the former's first lines say, then run the latter.
 
 ## A start and its end
 
@@ -62,6 +66,7 @@ Each subject is a module of its own with its snapshot type, its watch and the en
 
 Every window has a page of its own (`crates/app/src/page.rs`), which holds that window's state and implements `Page`: `connect`, `disconnect`, `poll`, `view`. `connect` gives it the app's one `Server`, also when the window opens long after the start. Work that blocks runs on the page's own threads and comes back over a channel, followed by `Server::wake()`; `poll` takes it before the next frame. Handlers are written on the page's type with `on(|page: &mut MyPage, tx| …)`, which finds the page of the window they were used in. Neither `lifecycle` nor `shell.rs` learns what a page holds. `sessions.rs` is the example.
 
+- What the server tells by events: a watch from `Server::client()`.
 - HTTP: `Server::connection().get`, through the edge with the owner's session, off the windows' thread.
 - Calls to the server's process: methods of `Connection` over the channel (`start_open_code`).
 
@@ -73,9 +78,10 @@ Nothing is copied by hand where the web UI has a file for it: colours are `packa
 
 - `cargo test` in this directory: the lifecycle's table; the whole app headless with several windows (`crates/app/src/shell/tests.rs`: screens, Tab order, names and roles from the accessibility tree, closing and restarting under open windows); `crates/backend/tests/run.rs` against the real edge and server entry, and `launch_secrets.rs` against the server's own rule (needs `node`, `node scripts/ensure-edge-native.mjs` and `bun scripts/build-native-runtime.mjs`: without the native ledger a server cannot close in order and is stopped by its watchdog after 20 s).
 - `cargo build -p devryan-app --features driver && node --test packages/app/qa/window.test.mjs`: a real window that opens inactive and is driven through Rune's inspector socket (`qa/drive.mjs`). `DEVRYAN_APP_BINARY` names another build of the app than the debug one; under `scripts/test-isolation-guard.mjs`, which takes that name out, `CARGO_TARGET_DIR` does. Every wait has a limit, so an app that is missing, does not start or does not end fails its test with the reason. The `driver` feature is off in the product: no socket, no milestones on stdout.
-- `node packages/app/qa/measure.mjs`: start to first frame, start to signed in, memory and idle CPU, against a real server.
+- The same build, then `node --test packages/app/qa/sessions.test.mjs`: the session list against the real server with the native runtime and a loopback provider (`qa/real-server.mjs`): sessions made, renamed and at work elsewhere, and a stream that is cut.
+- `node packages/app/qa/measure.mjs`: start to first frame, to signed in and to the list, memory and idle CPU, against a real server; `--crowd` does it with 2,000 sessions, in 10 projects on the real server and in 30 on a stand-in (`qa/crowd.mjs`), and also times frames while scrolling, searching and under 200 events a second.
 - `cargo deny --offline check bans licenses sources`.
 
-The App workflow (`.github/workflows/app.yml`, one macOS job) runs all of these but the measurement when something the app is built from changes; the window test does not fail it yet. It is apart from `ci.yml` because a release waits for that one.
+The App workflow (`.github/workflows/app.yml`, one macOS job) runs all of these but the session list's run and the measurement when something the app is built from changes; the window test does not fail it yet. It is apart from `ci.yml` because a release waits for that one.
 
 Every test has a home of its own in the OS temp directory and leaves no process.

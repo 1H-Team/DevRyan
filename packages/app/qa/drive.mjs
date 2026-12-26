@@ -109,6 +109,8 @@ export class App {
     app.log = '';
     const socket = path.join(root, `inspect-${Date.now() % 100_000}`);
     const { program, args, env } = Array.isArray(server) ? { program: 'node', args: [FIXTURE, root, ...server], env: {} } : server ?? {};
+    // The inspector writes only below the app's own temporary directory.
+    app.temporary = env?.TMPDIR ?? root;
     app.started = Date.now();
     app.process = spawn(APP, ['--inspect-socket', socket, ...(program ? ['--edge', EDGE, '--server-directory', root, '--', program, ...args] : [])], {
       env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), LANG: 'en_US.UTF-8', HOME: root, RUNE_OPEN_INACTIVE: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -160,7 +162,7 @@ export class App {
   async nodes(window = 'main') {
     const { windows } = await this.inspector.call('windows');
     if (windows.find(({ key }) => key === window)?.occluded) {
-      const frame = path.join(this.root, 'frame.png');
+      const frame = path.join(this.temporary, 'frame.png');
       fs.rmSync(frame, { force: true });
       await this.inspector.call('snap', { path: frame, window });
     }
