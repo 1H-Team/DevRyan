@@ -1,4 +1,4 @@
-import { afterEach, expect } from 'bun:test';
+import { afterEach, expect, setDefaultTimeout } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
@@ -6,6 +6,9 @@ import { changeRuntimes } from '../test/change-runtimes.js';
 import { openChangeStore } from './session-changes-store.js';
 import { changeKey } from '../test/ledger-store-reader.js';
 import { cleanupRoots, createLedger, fixture, test } from '../test/session-mutations-fixture.js';
+
+// Several cases hold the lock for seconds on purpose; on a busy runner they came close to Bun's five.
+setDefaultTimeout(60_000);
 
 afterEach(cleanupRoots);
 // The change runtime is the product's: devryan-ledger's change service, on
@@ -305,15 +308,17 @@ test('a caller queued behind a progressing lock holder is not expired by the idl
   const started = new Promise((resolve) => { entered = resolve; });
   const f = await fixture({ onMaterialize: async () => {
     entered();
-    for (let i = 0; i < 12; i++) { await new Promise((resolve) => setTimeout(resolve, 50)); executionProgress(); }
+    // Held for longer than the queued caller's idle window. The window also has to outlast what the holder does
+    // without progress after its last step: disk writes, slow on a busy machine.
+    for (let i = 0; i < 40; i++) { await new Promise((resolve) => setTimeout(resolve, 50)); executionProgress(); }
   } });
   await f.write('x', 'old');
   const owner = await f.begin('owner', 'p0', 'c0');
   await fs.writeFile(path.join(owner.viewDirectory, 'x'), 'new');
-  const publication = withExecutionAdmission({ sessionID: 'owner' }, () => f.finish(owner), { timeoutMs: 10_000 });
+  const publication = withExecutionAdmission({ sessionID: 'owner' }, () => f.finish(owner), { timeoutMs: 20_000 });
   await started;
   const queued = withExecutionAdmission({ sessionID: 'queued' }, () => f.runtime.registerPrompt({
-    directory: f.directory, sessionID: 'queued', userMessageID: 'q1' }), { timeoutMs: 5_000, idleMs: 200 });
+    directory: f.directory, sessionID: 'queued', userMessageID: 'q1' }), { timeoutMs: 20_000, idleMs: 1_500 });
   await expect(queued).resolves.toMatchObject({ sequence: expect.any(Number) });
   await publication;
 });
