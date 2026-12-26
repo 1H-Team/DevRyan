@@ -75,7 +75,7 @@ const isGitFolder = async (folder) => {
   const text = target === null ? await fsp.readFile(head, 'utf8').catch(() => '') : `ref: ${target}`;
   if (!/^(?:ref:\s*refs\/|[0-9a-f]{40})/i.test(text)) return false;
   const common = await fsp.readFile(path.join(folder, 'commondir'), 'utf8').catch(() => '.');
-  const isFolder = (name) => fsp.stat(path.resolve(folder, common.trim(), name)).then((entry) => entry.isDirectory(), () => false);
+  const isFolder = (name) => fsp.stat(path.resolve(folder, common.replace(/[\r\n]+$/, ''), name)).then((entry) => entry.isDirectory(), () => false);
   return await isFolder('objects') && await isFolder('refs');
 };
 

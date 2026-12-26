@@ -470,7 +470,7 @@ const TOKEN_COMMAND_CONFIG = [
 // A command's output, also when it fails, while the environment is still being built.
 const readGitOutput = (directory, args, env) => execFileAsync(getGitBinary(), args, { cwd: directory, env: { ...env, GIT_NO_LAZY_FETCH: '1' }, windowsHide: true })
   .then(({ stdout }) => stdout, (error) => String(error?.stdout || ''))
-  .then((stdout) => stdout.trimEnd());
+  .then((stdout) => stdout.replace(/\n$/, ''));
 
 // Reads a repository's settings while its environment is still being built.
 const readGitSettings = async (directory, args, env) => {
@@ -837,54 +837,32 @@ const slugWorktreeName = (value) => {
     .slice(0, 80);
 };
 
-const parseWorktreePorcelain = (raw) => {
-  const lines = String(raw || '').split('\n').map((line) => line.trim());
-  const entries = [];
-  let current = null;
-
-  for (const line of lines) {
-    if (!line) {
-      if (current?.worktree) {
-        entries.push(current);
-      }
-      current = null;
-      continue;
-    }
-
-    if (line.startsWith('worktree ')) {
-      if (current?.worktree) {
-        entries.push(current);
-      }
-      current = { worktree: line.substring('worktree '.length).trim() };
-      continue;
-    }
-
-    if (!current) {
-      continue;
-    }
-
-    if (line.startsWith('HEAD ')) {
-      current.head = line.substring('HEAD '.length).trim();
-      continue;
-    }
-
-    if (line.startsWith('branch ')) {
-      const branchRef = line.substring('branch '.length).trim();
-      current.branchRef = branchRef;
-      current.branch = cleanBranchName(branchRef);
-      continue;
-    }
-
-    if (line === 'prunable' || line.startsWith('prunable ')) {
-      current.prunable = true;
-    }
+// `raw` is the form with NUL after every line and after every entry, so a line
+// break in a folder's name stays a part of that name.
+const parseWorktreeList = (raw) => String(raw || '').split('\0\0').map((record) => {
+  const entry = {};
+  for (const line of record.split('\0')) {
+    const [name] = line.split(' ', 1);
+    const value = line.slice(name.length + 1);
+    if (name === 'worktree') entry.worktree = value;
+    else if (name === 'HEAD') entry.head = value;
+    else if (name === 'branch') Object.assign(entry, { branchRef: value, branch: cleanBranchName(value) });
+    else if (name === 'prunable') entry.prunable = true;
   }
+  return entry;
+}).filter((entry) => entry.worktree);
 
-  if (current?.worktree) {
-    entries.push(current);
+/** The repository's worktrees, or an error. Git knows `-z` from 2.36; the plain
+ * list of an older Git serves only those who may see every folder anyway. */
+export const listWorktreeEntries = async (directory) => {
+  const list = ['worktree', 'list', '--porcelain'];
+  const result = await runGitCommand(directory, [...list, '-z'], { read: true });
+  if (result.exitCode === 129 && !hasLimitedAccess()) {
+    const plain = await runGitCommandOrThrow(directory, list, 'Failed to list git worktrees', { read: true });
+    return parseWorktreeList(plain.stdout.replaceAll('\n', '\0'));
   }
-
-  return entries;
+  if (!result.success) throw gitCommandError(result, 'Failed to list git worktrees');
+  return parseWorktreeList(result.stdout);
 };
 
 const canonicalPath = async (input) => {
@@ -1081,13 +1059,15 @@ export const runGitCommand = async (cwd, args, options = {}) => withIndexLockRet
   }
 });
 
+const gitCommandError = (result, fallbackMessage) => Object.assign(
+  new Error(withoutAddressUsers(result.message) || fallbackMessage || 'Git command failed'),
+  result.statusCode ? { code: result.code, statusCode: result.statusCode } : {},
+);
+
 export const runGitCommandOrThrow = async (cwd, args, fallbackMessage, options = {}) => {
   const result = await runGitCommand(cwd, args, options);
   if (!result.success) {
-    throw Object.assign(
-      new Error(withoutAddressUsers(result.message) || fallbackMessage || 'Git command failed'),
-      result.statusCode ? { code: result.code, statusCode: result.statusCode } : {},
-    );
+    throw gitCommandError(result, fallbackMessage);
   }
   return result;
 };
@@ -1124,28 +1104,25 @@ export const ensureOpenCodeProjectId = async (primaryWorktree) => {
   return projectId;
 };
 
-const resolveWorktreeProjectContext = async (directory) => {
+// The work tree of `directory` and the folder that holds its repository's data.
+const resolveWorktreeRoots = async (directory) => {
   const directoryPath = normalizeDirectoryPath(directory);
   if (!directoryPath) {
     throw new Error('Directory is required');
   }
+  const ask = async (cwd, option, message) => {
+    const { stdout } = await runGitCommandOrThrow(cwd, ['rev-parse', option], message, { read: true });
+    const answer = stdout.replace(/\n$/, '');
+    if (!answer) throw new Error(message);
+    return path.resolve(cwd, answer);
+  };
+  const sandbox = await ask(directoryPath, '--show-toplevel', 'Failed to resolve git top-level directory');
+  const commonDir = await ask(sandbox, '--git-common-dir', 'Failed to resolve git common directory');
+  return { sandbox, primaryWorktree: path.dirname(commonDir) };
+};
 
-  const topResult = await runGitCommandOrThrow(
-    directoryPath,
-    ['rev-parse', '--show-toplevel'],
-    'Failed to resolve git top-level directory',
-    { read: true },
-  );
-  const sandbox = path.resolve(directoryPath, topResult.stdout.trim());
-
-  const commonResult = await runGitCommandOrThrow(
-    sandbox,
-    ['rev-parse', '--git-common-dir'],
-    'Failed to resolve git common directory',
-    { read: true },
-  );
-  const commonDir = path.resolve(sandbox, commonResult.stdout.trim());
-  const primaryWorktree = path.dirname(commonDir);
+const resolveWorktreeProjectContext = async (directory) => {
+  const { sandbox, primaryWorktree } = await resolveWorktreeRoots(directory);
   const projectID = await ensureOpenCodeProjectId(primaryWorktree);
   const worktreeRoot = path.join(getOpenCodeDataPath(), 'worktree', projectID);
 
@@ -1155,16 +1132,6 @@ const resolveWorktreeProjectContext = async (directory) => {
     primaryWorktree,
     worktreeRoot,
   };
-};
-
-const listWorktreeEntries = async (directory) => {
-  const rawResult = await runGitCommandOrThrow(
-    directory,
-    ['worktree', 'list', '--porcelain'],
-    'Failed to list git worktrees',
-    { read: true },
-  );
-  return parseWorktreePorcelain(rawResult.stdout);
 };
 
 const resolveWorktreeNameCandidates = (baseName) => {
@@ -1541,8 +1508,8 @@ const assertProjectRemote = (...names) => {
 
 // The address as it is stored: `remote get-url` applies the host's URL rewrites.
 const readRemoteUrl = async (primaryWorktree, name) => {
-  const stored = await runGitCommand(primaryWorktree, ['config', '--get-all', `remote.${name}.url`], { read: true });
-  const [url] = String(stored.stdout || '').split('\n');
+  const stored = await runGitCommand(primaryWorktree, ['config', '--null', '--get-all', `remote.${name}.url`], { read: true });
+  const [url] = String(stored.stdout || '').split('\0');
   if (stored.success && url.trim()) return url.trim();
   const known = await runGitCommand(primaryWorktree, ['remote', 'get-url', name], { read: true });
   return known.success ? String(known.stdout || '').trim() : null;
@@ -3163,13 +3130,7 @@ export async function getWorktrees(directory, { strict = false } = {}) {
     return [];
   }
   try {
-    const result = await runGitCommandOrThrow(
-      directoryPath,
-      ['worktree', 'list', '--porcelain'],
-      'Failed to list git worktrees',
-      { read: true },
-    );
-    return parseWorktreePorcelain(result.stdout)
+    return (await listWorktreeEntries(directoryPath))
       .filter((entry) => !entry.prunable && entry.worktree && fs.existsSync(entry.worktree))
       .map((entry) => ({
         head: entry.head || '',
@@ -3192,35 +3153,7 @@ export async function listManagedWorktrees(directory) {
 }
 
 export async function getPrimaryWorktreeRoot(directory) {
-  const directoryPath = normalizeDirectoryPath(directory);
-  if (!directoryPath) {
-    throw new Error('Directory is required');
-  }
-
-  const topResult = await runGitCommandOrThrow(
-    directoryPath,
-    ['rev-parse', '--show-toplevel'],
-    'Failed to resolve git top-level directory',
-    { read: true },
-  );
-  const topLevel = topResult.stdout.trim();
-  if (!topLevel) {
-    throw new Error('Failed to resolve git top-level directory');
-  }
-
-  const sandbox = path.resolve(directoryPath, topLevel);
-  const commonResult = await runGitCommandOrThrow(
-    sandbox,
-    ['rev-parse', '--git-common-dir'],
-    'Failed to resolve git common directory',
-    { read: true },
-  );
-  const commonDir = commonResult.stdout.trim();
-  if (!commonDir) {
-    throw new Error('Failed to resolve git common directory');
-  }
-
-  return path.dirname(path.resolve(sandbox, commonDir));
+  return (await resolveWorktreeRoots(directory)).primaryWorktree;
 }
 
 const assertWorktreeInput = (input) => {

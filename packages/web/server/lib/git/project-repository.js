@@ -36,60 +36,95 @@ const assertNamesFolder = async (gitFolder, commonFolder, folder, git) => {
 };
 
 // Folders of Git's data that a view reads. Of the others, `hooks` is shown
-// nowhere, and the data of other worktrees and submodules is checked in those.
-const READ_FOLDERS = new Set(['objects', 'refs', 'logs', 'info', 'reftable', 'rebase-merge', 'rebase-apply', 'sequencer']);
+// nowhere, and the data of submodules is checked in those.
+const READ_FOLDERS = ['objects', 'refs', 'logs', 'info', 'reftable', 'rebase-merge', 'rebase-apply', 'sequencer'];
 
 // Throws unless everything that Git reads for this repository lies in `roots`.
 const assertOwnData = async (gitFolder, commonFolder, roots, git) => {
-  const seen = new Set();
+  const walked = new Set();
   const stores = new Set();
+  const settings = new Set();
+  const outside = () => refused('This Git repository uses data from outside your project. Ask an administrator.');
+  const first = (set, value) => !set.has(value) && Boolean(set.add(value));
   const own = async (file) => {
-    // A place that does not exist yet counts by its name.
+    // A place that does not exist yet counts by its name. A name that is not
+    // text cannot be compared with what Git opens.
     const place = await real(file) ?? path.resolve(path.dirname(file), await fsp.readlink(file).catch(() => file));
-    if (!roots.some((root) => contains(root, place))) {
-      throw refused('This Git repository uses data from outside your project. Ask an administrator.');
-    }
+    if (`${file}${place}`.includes('\uFFFD') || !roots.some((root) => contains(root, place))) throw outside();
     return place;
   };
-  const first = (place) => !seen.has(place) && Boolean(seen.add(place));
-  const lines = async (file) => (await fsp.readFile(file, 'utf8').catch(() => '')).split('\n').filter((line) => line.trim());
-
-  const checkFolder = async (folder, isTop = false) => {
-    if (!first(folder)) return;
+  // Where a link to a folder ends. Git's own data never continues in another
+  // part of itself, and a folder above it would be read as something it is not.
+  const ownFolder = async (link) => {
+    const place = await own(link);
+    const isFolder = await fsp.stat(place).then((entry) => entry.isDirectory(), () => false);
+    if (isFolder && [gitFolder, commonFolder].some((data) => contains(data, place) || contains(place, data))) throw outside();
+    return isFolder ? place : null;
+  };
+  const entriesOf = async (folder) => {
     const entries = await fsp.readdir(folder, { withFileTypes: true }).catch((error) => {
-      // Git may be tidying up, and a link may name a file.
+      // Git may be tidying up.
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
       throw error;
     });
-    await Promise.all(entries.map(async (entry) => {
+    if (entries.some((entry) => entry.name.includes('\uFFFD'))) throw outside();
+    return entries;
+  };
+
+  // Everything below `folder`, without an exception, so once is enough.
+  const checkAll = async (folder) => {
+    if (!first(walked, folder)) return;
+    await Promise.all((await entriesOf(folder)).map(async (entry) => {
       const file = path.join(folder, entry.name);
-      if (isTop && entry.name === 'hooks') return;
-      const isLink = entry.isSymbolicLink();
-      const place = isLink ? await own(file) : file;
-      if ((isLink || entry.isDirectory()) && (!isTop || READ_FOLDERS.has(entry.name))) await checkFolder(place);
+      const next = entry.isSymbolicLink() ? await ownFolder(file) : entry.isDirectory() && file;
+      if (next) await checkAll(next);
     }));
   };
+  // A folder that Git opens by this name, whatever its spelling on the disk is.
+  const checkNamed = async (file) => {
+    const entry = await fsp.lstat(file).catch(() => null);
+    const place = entry?.isSymbolicLink() ? await ownFolder(file) : entry?.isDirectory() && await own(file);
+    if (place) await checkAll(place);
+  };
+  const checkData = async (folder) => {
+    const links = (await entriesOf(folder)).filter((entry) => entry.isSymbolicLink() && entry.name.toLowerCase() !== 'hooks');
+    await Promise.all([
+      ...links.map((entry) => ownFolder(path.join(folder, entry.name))),
+      ...READ_FOLDERS.map((name) => checkNamed(path.join(folder, name))),
+    ]);
+  };
+  const text = (file) => fsp.readFile(file, 'utf8').catch(() => '');
   const checkObjects = async (objects) => {
-    if (stores.has(objects)) return;
-    stores.add(objects);
-    await checkFolder(objects);
-    if ((await lines(path.join(objects, 'info', 'http-alternates'))).length) await own(path.parse(objects).root);
-    for (const line of await lines(path.join(objects, 'info', 'alternates'))) {
-      if (line.startsWith('#')) continue;
+    if (!first(stores, objects)) return;
+    await checkAll(objects);
+    if ((await text(path.join(objects, 'info', 'http-alternates'))).trim()) throw outside();
+    for (const line of (await text(path.join(objects, 'info', 'alternates'))).split('\n')) {
+      if (!line || line.startsWith('#')) continue;
       // Git also reads a quoted form, which it never writes for a common name.
-      await checkObjects(await own(line.startsWith('"') ? path.parse(objects).root : path.resolve(objects, line)));
+      if (line.startsWith('"')) throw outside();
+      const store = await own(path.resolve(objects, line));
+      if (contains(store, gitFolder) || contains(store, commonFolder)) throw outside();
+      await checkObjects(store);
     }
   };
   const checkSettings = async (file) => {
-    if (!first(file) || !/\[\s*include/i.test((await lines(file)).join('\n'))) return;
+    if (!first(settings, file) || !/\[\s*include/i.test(await text(file))) return;
     const listed = await git(['config', '--file', file, '--null', '--get-regexp', '^include(if\\..*)?\\.path$']);
     for (const entry of listed.split('\0').filter(Boolean)) {
       const name = entry.slice(entry.indexOf('\n') + 1).replace(/^~(?=\/)/, os.homedir());
-      await checkSettings(await own(/^[~%]/.test(name) ? path.parse(file).root : path.resolve(path.dirname(file), name)));
+      if (/^[~%]/.test(name)) throw outside();
+      await checkSettings(await own(path.resolve(path.dirname(file), name)));
     }
   };
 
-  await Promise.all([gitFolder, commonFolder].map((folder) => checkFolder(folder, true)));
+  await Promise.all([...new Set([gitFolder, commonFolder])].map(checkData));
+  // Git also reads what the other worktrees of the repository have checked out.
+  const worktrees = path.join(commonFolder, 'worktrees');
+  await Promise.all((await entriesOf(worktrees)).map(async (entry) => {
+    const file = path.join(worktrees, entry.name);
+    const place = entry.isSymbolicLink() ? await ownFolder(file) : entry.isDirectory() && file;
+    if (place) await checkData(place);
+  }));
   await checkObjects(await own(path.join(commonFolder, 'objects')));
   await checkSettings(path.join(commonFolder, 'config'));
   await checkSettings(path.join(gitFolder, 'config.worktree'));
@@ -102,11 +137,13 @@ export const assertProjectRepository = async (directory, git) => {
   const home = await real(path.resolve(directory));
   const assigned = home && await assignedFolder(home);
   if (!assigned) return;
-  const [gitPath, commonPath, topPath] = (await git([
-    'rev-parse', '--absolute-git-dir', '--git-common-dir', '--show-toplevel',
-  ])).split('\n');
+  const answer = await git(['rev-parse', '--is-inside-work-tree', '--absolute-git-dir', '--git-common-dir', '--show-toplevel']);
   // Not a repository: the command itself says so.
-  if (!gitPath || !commonPath) return;
+  if (!answer) return;
+  // Without a work tree there is no top. A line break in a name would shift the
+  // values, and a name that is not text cannot be compared.
+  const [hasTop, gitPath, commonPath, topPath, ...rest] = answer.split('\n');
+  if (!gitPath || !commonPath || rest.length || (hasTop === 'true') !== Boolean(topPath) || answer.includes('\uFFFD')) throw refused();
   const [gitFolder, commonFolder, top] = await Promise.all([
     real(gitPath), real(path.resolve(home, commonPath)), topPath ? real(topPath) : null,
   ]);

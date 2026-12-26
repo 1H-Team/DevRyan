@@ -6,7 +6,7 @@ import { GIT_READ_DIFF_FLAGS } from '@devryan/harness-runtime';
 
 import { assertGitValue } from './arguments.js';
 import { diffPathspecs } from './project-path.js';
-import { runGitCommand as runGitCommandUnqueued, runGitCommandOrThrow as runGitCommandOrThrowUnqueued } from './service.js';
+import { listWorktreeEntries, runGitCommand as runGitCommandUnqueued, runGitCommandOrThrow as runGitCommandOrThrowUnqueued } from './service.js';
 import { withGitIndexQueue } from './index-queue.js';
 const runGitCommandOrThrow = (directory, args, message, options) => withGitIndexQueue(directory, () => runGitCommandOrThrowUnqueued(directory, args, message, options));
 const runGitCommand = (directory, args, options) => withGitIndexQueue(directory, () => runGitCommandUnqueued(directory, args, options));
@@ -107,31 +107,11 @@ const ensureLocalBranch = async (repoRoot, branch) => {
   return branch;
 };
 
-const listWorktrees = async (repoRoot) => {
-  const result = await runGitCommandOrThrow(
-    repoRoot,
-    ['worktree', 'list', '--porcelain'],
-    'Failed to list Git worktrees',
-  );
-  const entries = [];
-  let current = null;
-  for (const line of String(result.stdout || '').split(/\r?\n/)) {
-    if (line.startsWith('worktree ')) {
-      if (current) entries.push(current);
-      current = { path: line.slice('worktree '.length).trim(), branchRef: null };
-    } else if (current && line.startsWith('branch ')) {
-      current.branchRef = line.slice('branch '.length).trim();
-    }
-  }
-  if (current) entries.push(current);
-  return entries;
-};
-
 const cleanTargetWorktrees = async (repoRoot, targetBranch, excludedPaths) => {
   const excluded = new Set(excludedPaths.map((value) => path.resolve(value)));
-  const candidates = (await listWorktrees(repoRoot))
+  const candidates = (await listWorktreeEntries(repoRoot))
     .filter((entry) => entry.branchRef === `refs/heads/${targetBranch}`)
-    .map((entry) => entry.path)
+    .map((entry) => entry.worktree)
     .filter((entryPath) => entryPath && !excluded.has(path.resolve(entryPath)));
   const clean = [];
   for (const candidate of candidates) {

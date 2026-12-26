@@ -12,7 +12,7 @@ import { getIntegrateConflictDetails, integrateCommits } from './integrate.js';
 import { registerGitRoutes } from './routes.js';
 import {
   ensureOpenCodeProjectId, getBranches, getCommitFiles, getConflictDetails, getDiff, getFileDiff, getLog, getRangeDiff, getStatus,
-  stageFile,
+  getWorktrees, stageFile,
 } from './service.js';
 
 const execFileAsync = promisify(execFile);
@@ -221,6 +221,11 @@ describe('the repository of a folder', () => {
     await fs.symlink(path.join(elsewhere, '.git', name), file);
   };
   const objects = () => path.join(elsewhere, '.git', 'objects');
+  const inPlace = async (nested, name, target) => {
+    const file = path.join(nested, '.git', name);
+    await fs.rm(file, { recursive: true, force: true });
+    await fs.symlink(target, file);
+  };
   const append = (nested, name, text) => fs.appendFile(path.join(nested, '.git', name), text);
   it.each([
     ['a link in place of refs', (nested) => link(nested, 'refs')],
@@ -243,6 +248,32 @@ describe('the repository of a folder', () => {
       await fs.rm(path.join(nested, '.git/refs'), { recursive: true });
       await fs.symlink(path.join(project, 'between'), path.join(nested, '.git/refs'));
     }],
+    ['objects and refs that are the Git folder itself', async (nested) => {
+      for (const name of ['objects', 'refs']) await inPlace(nested, name, '.');
+      await fs.mkdir(path.join(nested, '.git/heads'));
+      await fs.symlink(path.join(elsewhere, '.git/refs/heads/main'), path.join(nested, '.git/heads/main'));
+      for (const name of (await fs.readdir(objects())).filter((entry) => /^..$/.test(entry))) {
+        await fs.mkdir(path.join(nested, '.git', name));
+        for (const file of await fs.readdir(path.join(objects(), name))) {
+          await fs.symlink(path.join(objects(), name, file), path.join(nested, '.git', name, file));
+        }
+      }
+      expect(await git(nested, 'log', '--format=%s')).toBe('theirs');
+    }],
+    ['logs that are the Git folder itself', (nested) => inPlace(nested, 'logs', '.')],
+    ['refs that are the objects', (nested) => inPlace(nested, 'refs', 'objects')],
+    ['objects that are the refs', (nested) => inPlace(nested, 'objects', 'refs')],
+    ['refs that are another folder of the Git folder', async (nested) => {
+      await fs.mkdir(path.join(nested, '.git/more'));
+      await fs.symlink(path.join(elsewhere, '.git/refs/heads'), path.join(nested, '.git/more/heads'));
+      await inPlace(nested, 'refs', 'more');
+    }],
+    ['refs that are the project', (nested) => inPlace(nested, 'refs', project)],
+    ['objects that are the folder of the repository', (nested) => inPlace(nested, 'objects', '..')],
+    ['a folder in refs that is the Git folder', (nested) => inPlace(nested, 'refs/more', '../..')],
+    ['a folder in refs that is refs again', (nested) => inPlace(nested, 'refs/more', '..')],
+    ['a folder in objects that is the Git folder', (nested) => inPlace(nested, 'objects/pack', '../..')],
+    ['a store that is the Git folder', (nested) => append(nested, 'objects/info/alternates', `${path.join(nested, '.git')}\n`)],
     ['another object store', (nested) => append(nested, 'objects/info/alternates', `${objects()}\n`)],
     ['another object store by a relative path', (nested) => append(nested, 'objects/info/alternates', `# a remark\n${path.relative(path.join(nested, '.git/objects'), objects())}\n`)],
     ['another object store in quotes', (nested) => append(nested, 'objects/info/alternates', `"${objects()}"\n`)],
@@ -276,6 +307,31 @@ describe('the repository of a folder', () => {
     await expectRefused(path.join(nested, 'folder'), project);
     // Nobody else is asked for more than Git itself needs.
     await as('admin', () => getLog(nested), project).catch((error) => expect(error.code).not.toBe('GIT_REPOSITORY_OUTSIDE_PROJECT'));
+  });
+
+  it('is refused when the names of its folders have a line break', async () => {
+    const nested = path.join(project, 'nested');
+    const data = path.join(project, 'a\nb', 'data');
+    const common = `${nested}\nmore`;
+    for (const folder of [data, common, path.join(nested, 'b/data/objects'), path.join(project, 'a/objects')]) {
+      await fs.mkdir(folder, { recursive: true });
+    }
+    await fs.writeFile(path.join(nested, '.git'), `gitdir: ${data}\n`);
+    await fs.writeFile(path.join(data, 'HEAD'), 'ref: refs/heads/main\n');
+    await fs.writeFile(path.join(data, 'commondir'), `${common}\n`);
+    for (const name of ['objects', 'refs']) await fs.symlink(path.join(elsewhere, '.git', name), path.join(common, name));
+    await fs.writeFile(path.join(common, 'config'), '[core]\n\trepositoryformatversion = 0\n\tbare = false\n');
+    expect(await git(nested, 'log', '--format=%s')).toBe('theirs');
+    await expectRefused(nested, project);
+  });
+
+  it('lists a worktree with line breaks in its name as one', async () => {
+    const linked = path.join(root, `linked\n\nworktree ${elsewhere}`);
+    await git(repository, 'worktree', 'add', '-q', '-b', 'linked', linked);
+    for (const role of ['developer', 'owner']) {
+      const listed = await as(role, () => getWorktrees(repository, { strict: true }), repository);
+      expect(listed.map((entry) => [entry.path, entry.branch])).toEqual([[repository, 'main'], [linked, 'linked']]);
+    }
   });
 
   it('is accepted with links, stores and included files inside the project', async () => {

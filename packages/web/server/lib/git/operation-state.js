@@ -9,7 +9,7 @@ const exists = async (file) => stat(file).then(() => true).catch((error) => {
 // Resolve the per-worktree metadata directory through Git: linked worktrees
 // have a .git pointer file, and their operation state is not in the common dir.
 export async function readGitOperationState(git) {
-  const gitDir = String(await git.raw(['rev-parse', '--absolute-git-dir'])).trim();
+  const gitDir = String(await git.raw(['rev-parse', '--absolute-git-dir'])).replace(/\n$/, '');
   const read = (name) => readFile(path.join(gitDir, name), 'utf8').catch((error) => {
     if (error.code === 'ENOENT') return '';
     throw error;

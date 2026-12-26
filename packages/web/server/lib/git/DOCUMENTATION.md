@@ -164,7 +164,7 @@ The following functions are internal helpers used by exported functions:
   project directory.
 - `normalizeDirectoryPath(value)`: Normalize directory paths (supports ~ expansion).
 - `cleanBranchName(branch)`: Remove refs/heads/ or refs/ prefixes.
-- `parseWorktreePorcelain(raw)`: Parse `git worktree list --porcelain` output.
+- `parseWorktreeList(raw)`: Parse `git worktree list --porcelain -z` output. `listWorktreeEntries(directory)` is the one place that runs it.
 - `resolveWorktreeProjectContext(directory)`: Resolve project context (projectID, primaryWorktree, worktreeRoot).
 - `resolveCandidateDirectory(...)`: Generate unique worktree directory candidates.
 - `resolveBranchForExistingMode(...)`: Resolve branch for existing-mode worktree creation.
@@ -324,6 +324,11 @@ A project may be a folder of a larger repository. Somebody with limited access
   `objects/info/alternates` or `http-alternates`, also of a further store, and no
   included configuration file may lead out. A clone made with `--shared` or
   `--reference`, or with `--separate-git-dir`, is therefore refused for them.
+  A link to a folder may end only outside the Git folder and not above it, so no
+  folder of Git's data stands in for another.
+- Names of folders may contain line breaks. Where access depends on what Git
+  answers, ask for one value, use `-z` or `--null`, or refuse an answer that does not
+  have the expected number of lines; remove only the final line break, never `trim()`.
 - A commit's name is only that: `assertCommitName` refuses `<commit>:<path>`.
 - Worktree operations are listed, shown and tried again only for assigned projects;
   any other is answered as one that does not exist (404). Trying again needs what
