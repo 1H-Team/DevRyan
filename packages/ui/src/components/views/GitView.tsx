@@ -732,6 +732,7 @@ export const GitView: React.FC = () => {
         })
         .catch((error) => {
           console.error('Failed to fetch commit files:', error);
+          toast.error(error instanceof Error ? error.message : String(error));
           setCommitFilesMap((prev) => new Map(prev).set(hash, []));
         })
         .finally(() => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { continueRebase, createGitWorktree, generateCommitMessage, generateCommitMessageDraft, generatePullRequestDescription, getGitBranches, getGitLog, getGitStatus, getGitWorktreeBootstrapStatus, getPrimaryWorktreeRoot, gitFetch, gitPush, resolveGitApiBaseOrigin, retryGitWorktreeBootstrapOperation } from "./gitApiHttp"
+import { continueRebase, createGitWorktree, generateCommitMessage, generateCommitMessageDraft, generatePullRequestDescription, getCommitFiles, getConflictDetails, getGitBranches, getGitDiff, getGitFileDiff, getGitLog, getGitStatus, getGitWorktreeBootstrapStatus, getPrimaryWorktreeRoot, gitFetch, gitPush, resolveGitApiBaseOrigin, retryGitWorktreeBootstrapOperation } from "./gitApiHttp"
 
 type TestWindow = {
   location: { origin: string }
@@ -425,4 +425,17 @@ describe('rebase status invalidation', () => {
       restoreGlobals()
     }
   })
+})
+
+test("Git views pass on the server's reason", async () => {
+  try {
+    setTestWindow({ location: { origin: "http://127.0.0.1:5173" } })
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: "This is a partial clone" }), { status: 409 })) as unknown as typeof fetch
+    for (const read of [
+      () => getGitDiff("/repo", { path: "a.txt" }), () => getGitFileDiff("/repo", { path: "a.txt" }),
+      () => getCommitFiles("/repo", "HEAD"), () => getConflictDetails("/repo"),
+    ]) await expect(read()).rejects.toThrow("This is a partial clone")
+  } finally {
+    restoreGlobals()
+  }
 })

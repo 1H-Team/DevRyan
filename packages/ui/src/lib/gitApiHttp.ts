@@ -241,7 +241,8 @@ export async function getGitDiff(directory: string, options: GetGitDiffOptions):
   );
 
   if (!response.ok) {
-    throw new Error(`Failed to get git diff: ${response.statusText}`);
+    const error = await response.json().catch(() => ({ error: response.statusText }));
+    throw new Error(error.error || `Failed to get git diff: ${response.statusText}`);
   }
 
   return response.json();
@@ -261,7 +262,8 @@ export async function getGitFileDiff(directory: string, options: GetGitFileDiffO
   );
 
   if (!response.ok) {
-    throw new Error(`Failed to get git file diff: ${response.statusText}`);
+    const error = await response.json().catch(() => ({ error: response.statusText }));
+    throw new Error(error.error || `Failed to get git file diff: ${response.statusText}`);
   }
 
   return response.json();
@@ -1000,7 +1002,8 @@ export async function getCommitFiles(
     buildUrl(`${API_BASE}/commit-files`, directory, { hash })
   );
   if (!response.ok) {
-    throw new Error(`Failed to get commit files: ${response.statusText}`);
+    const error = await response.json().catch(() => ({ error: response.statusText }));
+    throw new Error(error.error || `Failed to get commit files: ${response.statusText}`);
   }
   return response.json();
 }
@@ -1282,7 +1285,8 @@ export async function stashPop(directory: string): Promise<{ success: boolean }>
 export async function getConflictDetails(directory: string): Promise<MergeConflictDetails> {
   const response = await fetch(buildUrl(`${API_BASE}/conflict-details`, directory));
   if (!response.ok) {
-    throw new Error(`Failed to get conflict details: ${response.statusText}`);
+    const error = await response.json().catch(() => ({ error: response.statusText }));
+    throw new Error(error.error || `Failed to get conflict details: ${response.statusText}`);
   }
   return response.json();
 }
