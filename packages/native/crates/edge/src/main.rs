@@ -46,7 +46,8 @@
 //! which every connection it accepts takes, and prints `tuned` with the sizes.
 //!
 //! Output on stdout is one JSON object per line (`ready`, `open`,
-//! `open-refused`, `child-exited`, `server-unlinked`, `stopped`). No key, password or environment value is ever printed.
+//! `open-refused`, `child-exited`, `server-unlinked`, `stopped`; before
+//! `ready`, for an app, `server-phase` and `start-failed`). No key, password or environment value is ever printed.
 //!
 //! Exit codes: 0 stopped cleanly, 2 refused (a bad option or address, a child
 //! that could not start or never got ready), 3 the child or its watchdog died,
@@ -426,7 +427,19 @@ fn serve(args: &Args) -> Result<u8, String> {
             let reason = channel.as_ref()?.ended()?;
             Some(format!("the shell went away before the child was ready ({})", reason.code))
         };
-        let front = supervised.wait_ready(ready_timeout, shell_gone).and_then(|line| {
+        // An app shows how the start goes and why it ended; nobody else reads these.
+        let mut failure = None;
+        let report = |line: &Value| {
+            if !shell {
+                return;
+            }
+            if line["event"] == "phase" {
+                emit(json!({ "event": "server-phase", "phase": line["phase"] }));
+            } else {
+                failure = Some(json!({ "event": "start-failed", "code": line["code"], "message": line["message"] }));
+            }
+        };
+        let front = supervised.wait_ready(ready_timeout, shell_gone, report).and_then(|line| {
             let profile = serde_json::from_str::<Value>(&line)
                 .ok()
                 .and_then(|ready| ready.get("profile").and_then(Value::as_str).map(str::to_owned));
@@ -435,6 +448,9 @@ fn serve(args: &Args) -> Result<u8, String> {
         let front = match front {
             Ok(front) => front,
             Err(error) => {
+                if shell {
+                    emit(failure.unwrap_or_else(|| json!({ "event": "start-failed", "code": "server_not_ready", "message": error })));
+                }
                 let outcome = supervised.stop(grace);
                 proxy.stop();
                 let _ = accept.join();

@@ -94,7 +94,7 @@ two=three'\n`);
 
   it('is asked by the entry of a server an app owns, before the data root is read', () => {
     const entry = fs.readFileSync(new URL('../../index.js', import.meta.url), 'utf8');
-    const order = ['await settleLoginShellEnv()', 'await waitForPreviousServer()', 'await migrateDataRootAtStartup()', 'await prepareNativeRuntimeEntry()'].map((step) => entry.indexOf(step));
+    const order = ['await settleLoginShellEnv()', 'await waitForPreviousServer(', 'await migrateDataRootAtStartup()', 'await prepareNativeRuntimeEntry()'].map((step) => entry.indexOf(step));
     expect(order[0]).toBeGreaterThan(0);
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });

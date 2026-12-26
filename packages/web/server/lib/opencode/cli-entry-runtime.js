@@ -2,6 +2,7 @@ import { describeStartupCode } from '@devryan/shared-runtime/startup-diagnostics
 import { readEdgeChild } from '../edge/child.js';
 import { startBehindEdge } from '../edge/held.js';
 import { startUnderShell } from '../edge/shell-server.js';
+import { reportStartFailure } from '../edge/start-report.js';
 
 export const runCliEntryIfMain = (dependencies) => {
   const {
@@ -41,6 +42,7 @@ export const runCliEntryIfMain = (dependencies) => {
   try {
     edgeChild = readEdge({ env: process.env });
   } catch (error) {
+    reportStartFailure(error);
     console.error(`Failed to start server: ${error?.code ?? 'edge_child_invalid'}`);
     process.exit(1);
     return;
@@ -67,6 +69,7 @@ export const runCliEntryIfMain = (dependencies) => {
     return edgeChild.shell ? startShell(startServer, options, edgeChild.shell) : startServer(options);
   };
   start().catch((error) => {
+    reportStartFailure(error);
     console.error('Failed to start server:', describeStartupCode(error?.code) ?? error);
     process.exit(1);
   });

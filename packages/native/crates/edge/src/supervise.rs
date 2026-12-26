@@ -16,6 +16,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use crate::sys;
 
 /// The descriptor the child reads its secrets from (one JSON line, then end of file).
@@ -131,8 +133,10 @@ impl Supervised {
         let (sender, ready) = mpsc::channel();
         let reader = File::from(ready_read);
         thread::spawn(move || {
-            if let Some(Ok(line)) = BufReader::new(reader).lines().next() {
-                let _ = sender.send(line);
+            for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
             }
         });
         let expect = format!("{} {}", spec.program.rsplit('/').next().unwrap_or(&spec.program), spec.args.join(" "));
@@ -162,12 +166,19 @@ impl Supervised {
 
     /// Waits for the child's ready line on its descriptor 4, until the child
     /// exits, a stop signal arrives, `abandoned` gives a reason or `timeout`
-    /// (if any) passes. Returns the line.
-    pub fn wait_ready(&mut self, timeout: Option<Duration>, abandoned: impl Fn() -> Option<String>) -> Result<String, String> {
+    /// (if any) passes. Returns the line. The lines before it say how the
+    /// start goes (`phase`) or why it ended (`failed`); each goes to `report`.
+    pub fn wait_ready(&mut self, timeout: Option<Duration>, abandoned: impl Fn() -> Option<String>, mut report: impl FnMut(&Value)) -> Result<String, String> {
         let started = Instant::now();
         loop {
             match self.ready.recv_timeout(Duration::from_millis(50)) {
-                Ok(line) => return Ok(line),
+                Ok(line) => match serde_json::from_str::<Value>(&line) {
+                    Ok(value) if value["event"] == "phase" || value["event"] == "failed" => {
+                        report(&value);
+                        continue;
+                    }
+                    _ => return Ok(line),
+                },
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     // The channel closed with no line: report how the child ended.
                     let deadline = Instant::now() + Duration::from_secs(2);
@@ -182,6 +193,12 @@ impl Supervised {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if let Some(status) = self.try_exit() {
+                // What it wrote last may still be on its way.
+                while let Ok(line) = self.ready.recv_timeout(Duration::from_millis(200)) {
+                    if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        report(&value);
+                    }
+                }
                 return Err(format!("the child exited before it was ready ({})", describe(status)));
             }
             if let Some(limit) = timeout

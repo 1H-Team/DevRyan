@@ -133,6 +133,18 @@ fn child_server(args: &[String]) -> ! {
     if flag("--never-ready") {
         std::thread::sleep(Duration::from_secs(600));
     }
+    writeln!(ready, r#"{{"event":"phase","phase":"application_import"}}"#).expect("a phase");
+    if flag("--start-fails") {
+        writeln!(
+            ready,
+            r#"{{"event":"failed","code":"bundle_rebind_failed","message":"The bundle does not verify"}}"#
+        )
+        .expect("why");
+        std::process::exit(1);
+    }
+    if flag("--start-dies") {
+        std::process::exit(7);
+    }
     writeln!(ready, r#"{{"event":"ready"}}"#).expect("ready");
     drop(ready);
     let report = json!({
@@ -333,7 +345,12 @@ impl App {
         serde_json::from_str(&line).map_err(|error| format!("{error}: {line:?}"))
     }
     fn ready(&mut self) -> Result<Value, String> {
-        let ready = self.event()?;
+        let ready = loop {
+            let event = self.event()?;
+            if event["event"] != "server-phase" {
+                break event;
+            }
+        };
         if ready["event"] != "ready" {
             return Err(format!("not ready: {ready}"));
         }
@@ -441,6 +458,26 @@ fn refused_combinations_start_nothing() -> Result<(), String> {
     let me = scripted(&["--refused"]).join(" ");
     if String::from_utf8_lossy(&ps.stdout).lines().any(|line| line.trim() == me) {
         return Err("a refused start left a server".into());
+    }
+    Ok(())
+}
+
+/// The app hears which phase the start is in and, when it fails, the server's own code and message.
+fn a_start_reports_its_phase_and_why_it_failed() -> Result<(), String> {
+    for (mode, code, message) in [
+        ("--start-fails", "bundle_rebind_failed", "The bundle does not verify"),
+        ("--start-dies", "server_not_ready", "the child exited before it was ready (exit code 7)"),
+    ] {
+        let mut app = App::launch(&scripted(&[mode]))?;
+        let (phase, failed) = (app.event()?, app.event()?);
+        let status = app.edge.wait().map_err(text)?;
+        if phase != json!({ "event": "server-phase", "phase": "application_import" })
+            || failed != json!({ "event": "start-failed", "code": code, "message": message })
+            || status.code() != Some(2)
+        {
+            return Err(format!("{mode}: got {phase}, {failed} and {status}"));
+        }
+        gone(&app, &[])?;
     }
     Ok(())
 }
@@ -981,6 +1018,7 @@ fn main() {
             the_shells_key_and_token_reach_the_server_by_descriptor,
         ),
         ("refused_combinations_start_nothing", refused_combinations_start_nothing),
+        ("a_start_reports_its_phase_and_why_it_failed", a_start_reports_its_phase_and_why_it_failed),
         ("a_stop_the_server_grants_ends_the_edge_cleanly", a_stop_the_server_grants_ends_the_edge_cleanly),
         (
             "a_stop_whose_answer_the_app_does_not_get_is_still_clean",

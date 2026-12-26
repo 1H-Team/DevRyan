@@ -42,10 +42,11 @@ const stillRuns = (record) => {
 };
 
 /** Waits for the recorded server's process to exit: `none`, `settled`, or `still_running` after `limitMs`. */
-export async function waitForPreviousServer({ dataRoot = resolveDevRyanDataRoot(), limitMs = LIMIT_MS, log = console } = {}) {
+export async function waitForPreviousServer({ dataRoot = resolveDevRyanDataRoot(), limitMs = LIMIT_MS, log = console, onWait = () => {} } = {}) {
   const record = readRecord(dataRoot);
   if (!record || !stillRuns(record)) return 'none';
   log.info?.('[edge] waiting for the previous server to finish closing');
+  onWait();
   const deadline = Date.now() + limitMs;
   while (isProcessRunning(record.pid)) {
     if (Date.now() >= deadline) {

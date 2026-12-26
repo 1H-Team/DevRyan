@@ -15,6 +15,7 @@ import path from 'node:path';
 import { createEdgeAdmission } from './admission.js';
 import { EDGE_SECRETS_FD, takeEdgeSecretsLine } from './child-secrets.js';
 import { edgeEligibility, locateEdgeBinary, tuneEdgeUpstream } from './native-edge.js';
+import { moveStartReport } from './start-report.js';
 
 export const EDGE_READY_FD = 4;
 /** What the edge sets for its child; readEdgeChild removes them from the environment it read. */
@@ -112,7 +113,11 @@ export function readEdgeChild({ env = process.env, read = takeEdgeSecretsLine, w
     // anything is started, or a process the server starts before it reports ready would hold
     // the ready pipe open (libuv on Linux closes only close-on-exec descriptors).
     const fd = reopenCloseOnExec(EDGE_READY_FD);
-    report = (profile) => reportEdgeReady({ fd, profile });
+    moveStartReport(fd);
+    report = (profile) => {
+      moveStartReport(null);
+      reportEdgeReady({ fd, profile });
+    };
   }
   return { edge, uiPassword: typeof secrets.uiPassword === 'string' ? secrets.uiPassword : null,
     shell: hasShell ? { browserCdpDiscoveryToken: token ?? '' } : null };
