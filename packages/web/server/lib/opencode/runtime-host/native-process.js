@@ -161,7 +161,9 @@ export async function createNativeControllerProcess(options) {
       while ((end = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
         if (Buffer.byteLength(line) > NATIVE_PROCESS_LIMITS.messageBytes) throw failure('native_process_protocol_overflow');
-        const value = JSON.parse(line);
+        let value;
+        // The parser's own message quotes the line, and callers log the error.
+        try { value = JSON.parse(line); } catch { throw failure('native_process_protocol_invalid'); }
         // Claude Code process frames go to the host that launches the user's own `claude`.
         if (bound && value?.type === 'claude-agent' && options.claudeAgent) { options.claudeAgent.accept(value); continue; }
         const reply = parseNativeReply(value);

@@ -20,6 +20,7 @@ readline.createInterface({input:process.stdin}).on('line', line=>{
   if(input.action==='hold'){held=input;return;}
   if(input.action==='release'){send({id:held.id,ok:true,result:'settled'});send({id:input.id,ok:true});return;}
   if(input.action==='open'){process.stderr.write('private-output native_observation_');setTimeout(()=>{process.stderr.write('unavailable private-output native_observation_unavailable');send({id:input.id,ok:true});},10);return;}
+  if(input.action==='quiesce'){process.stdout.write('private-output on stdout\\n');return;}
   if(input.action==='close'){send({id:input.id,ok:true});process.exit(0);}
   send({id:input.id,ok:true});
 });
@@ -47,6 +48,13 @@ test('startup failure attaches only bounded sanitized recognized stderr fields a
     + '\n[06:45:49.356] ERROR (#843): request failed Error: native_configuration_location_unreviewed /Users/private-secret/project\n    at private-secret (/Users/private-secret/project/a.ts:1:2)'
     + '\nlevel=error msg=response_schema_invalid name=HttpApiSchemaError schemaPath=data.[2].time.released token=private-secret\nname=SchemaError msg=private-secret schemaPath=settings.privateSecret\n');
 });
+
+test('a stdout line that is not JSON ends the controller with a code that does not quote it', () => fixture(async ({ start }) => {
+  const controller = await start();
+  const refused = await controller.call({ action: 'quiesce' }).catch(cause => cause);
+  expect(refused).toMatchObject({ code: 'native_process_protocol_invalid', message: 'native_process_protocol_invalid' });
+  await controller.killForRecovery();
+}));
 
 test('typed catalog diagnostics preserve exact route intent without making availability a startup gate',async()=>{
  await fixture(async({boot})=>{
