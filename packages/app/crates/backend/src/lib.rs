@@ -17,7 +17,7 @@ mod remote;
 mod run;
 
 pub use channel::Channel;
-pub use connection::{Answer, Connection};
+pub use connection::{Answer, Connection, Events, EventsEnd, Raw};
 pub use environment::is_launch_secret;
 pub use notice::Notice;
 pub use remote::{Address, Person, connect};
