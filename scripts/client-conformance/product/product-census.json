@@ -1505,6 +1505,60 @@
       "reason": "a continuation of pipeline code was made runnable by test code or by code no family maps (the mounted provider's effects, the test's own abort and timers), which is no input of the pipeline"
     },
     {
+      "file": "packages/ui/src/sync/page-state-copy.test.ts",
+      "tests": [
+        "a full page storage does not empty the copy"
+      ],
+      "flag": "global-defined:window",
+      "family": "session-creation",
+      "reason": "the test file defines window as a data property the recorder did not wrap (its page storage, taken away again after the imports), so what engine code does through it is not recorded; recording it needs the test to assign window (a tests-only change)"
+    },
+    {
+      "file": "packages/ui/src/sync/page-state-copy.test.ts",
+      "tests": [
+        "a full page storage does not empty the copy"
+      ],
+      "flag": "port-no-line",
+      "family": "session-creation",
+      "reason": "the test writes to the safe storage itself, a port of session creation, while session creation has no step in the case; the stack cannot tell that from a closure of the family whose frame a tail call removed. The case is about the copy of the page's state, which no family maps"
+    },
+    {
+      "file": "packages/ui/src/sync/page-state-copy.test.ts",
+      "tests": [
+        "a full page storage does not empty the copy"
+      ],
+      "flag": "global-defined:window",
+      "family": "session-ui-store",
+      "reason": "the test file defines window as a data property the recorder did not wrap (its page storage, taken away again after the imports), so what engine code does through it is not recorded; recording it needs the test to assign window (a tests-only change)"
+    },
+    {
+      "file": "packages/ui/src/sync/page-state-copy.test.ts",
+      "tests": [
+        "a full page storage does not empty the copy"
+      ],
+      "flag": "port-no-line",
+      "family": "session-ui-store",
+      "reason": "the test writes to the safe storage itself, a port of the session UI store, while the session UI store has no step in the case; the stack cannot tell that from a closure of the family whose frame a tail call removed. The case is about the copy of the page's state, which no family maps"
+    },
+    {
+      "file": "packages/ui/src/sync/page-state-copy.test.ts",
+      "tests": [
+        "writers report their changes by the key they use"
+      ],
+      "flag": "global-defined:window",
+      "family": "input-store",
+      "reason": "the test file defines window as a data property the recorder did not wrap (its page storage, taken away again after the imports), so what engine code does through it is not recorded; recording it needs the test to assign window (a tests-only change)"
+    },
+    {
+      "file": "packages/ui/src/sync/page-state-copy.test.ts",
+      "tests": [
+        "writers report their changes by the key they use"
+      ],
+      "flag": "port-no-line",
+      "family": "input-store",
+      "reason": "the test writes to the safe storage itself, a port of the input store, while the input store has no step in the case; the stack cannot tell that from a closure of the family whose frame a tail call removed. The case is about the copy of the page's state, which no family maps"
+    },
+    {
       "file": "packages/ui/src/sync/persist-cache.test.ts",
       "tests": [
         "a storage write that throws is ignored"
