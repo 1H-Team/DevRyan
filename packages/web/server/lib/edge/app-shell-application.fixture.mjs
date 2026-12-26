@@ -5,7 +5,7 @@
 // the app asks for it, which the test does not: there is no native controller.
 // A second start on the same root finds the first one's bundle and data.
 //   --hold-start  OpenCode's start, which only an app defers, waits for ever (`--spawn` without an app)
-//   --slow-close  the native owner takes four seconds to close, as a busy host does
+//   --slow-close[=ms]  the native owner takes four seconds (or `ms`) to close, as a busy host does
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
@@ -14,7 +14,8 @@ import { server, watchApplication, writeBundle } from './synthetic-application.f
 
 const root = process.argv[2];
 const state = { scheduled: 0, closes: 0, holdNativeStart: process.argv.includes('--hold-start') };
-if (process.argv.includes('--slow-close')) state.onClose = () => new Promise((resolve) => { setTimeout(resolve, 4_000); });
+const slow = process.argv.find((argument) => /^--slow-close(?:=\d+)?$/.test(argument));
+if (slow) state.onClose = () => new Promise((resolve) => { setTimeout(resolve, Number(slow.split('=')[1] ?? 4_000)); });
 watchApplication(state);
 globalThis.fetch = async () => { throw new Error('offline'); };
 
