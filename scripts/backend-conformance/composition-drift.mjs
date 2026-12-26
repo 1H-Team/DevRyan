@@ -189,6 +189,7 @@ const FEATURE_ROUTES = Object.freeze({
     { registrar: 'registerGitRoutes', routes: 'the git routes', digest: 'd30020001a02f13b', text: 'registerGitRoutes(app, { openCodeClient, generateHelperText, resolveHelperSelection, curso…' },
     { registrar: 'registerMagicPromptRoutes', routes: 'the magic prompt routes', digest: 'da21242b613e57e7', text: 'registerMagicPromptRoutes(app, { fsPromises, path, devryanDataDir, });', groupReads: ['fsPromises', 'path', 'devryanDataDir'] },
     { registrar: 'registerSessionFoldersRoutes', routes: 'the session folder routes', digest: 'd9f166918827ed58', text: 'registerSessionFoldersRoutes(app, { fsPromises, path, devryanDataDir, });', groupReads: ['fsPromises', 'path', 'devryanDataDir'] },
+    { registrar: 'registerPageStateRoutes', routes: 'the page state copy routes', digest: 'a033900a7ccc0306', text: 'registerPageStateRoutes(app, { path, devryanDataDir });' },
     { registrar: 'registerSessionPlanRoutes', routes: 'the session plan routes', digest: '63ad587c7369a090', text: 'registerSessionPlanRoutes(app, { dataDirectory: devryanDataDir, fsPromises, path, ownsSess…', groupReads: ['devryanDataDir', 'fsPromises', 'path', 'ownsSession', 'resolveOwnedSessionPlanContext', 'emitSyntheticOpenCodeEvent', 'recordPlanDiagnostic', 'readCanonicalPlanIdentity'] },
     // BH15: the image assets group's runtime is made by this statement and its routes registered by the next; in that
     // group's table both are composed (image-assets-composition.mjs re-states the creation), in every other table the
@@ -207,6 +208,7 @@ const FEATURE_ROUTES = Object.freeze({
     registerGitRoutes: registrarDefinition('9ff1af7009b6a596', "import { registerGitRoutes } from '../git/routes.js';"),
     registerMagicPromptRoutes: registrarDefinition('a3047d3c7290e132', "import { registerMagicPromptRoutes } from '../magic-prompts/routes.js'"),
     registerOpenCodeRoutes: registrarDefinition('d91ec94ac32364c8', "import { registerOpenCodeRoutes } from './routes.js';"),
+    registerPageStateRoutes: registrarDefinition('e6af08833b99ee01', "import { registerPageStateRoutes } from '../page-state/routes.js';"),
     registerProcessesRoutes: registrarDefinition('b407af537289a714', "import { registerProcessesRoutes } from '../processes/routes.js';"),
     registerProjectIconRoutes: registrarDefinition('b5f2c0d3d1830efe', "import { registerProjectIconRoutes } from './project-icon-routes.js';"),
     registerQuotaRoutes: registrarDefinition('4e032753e7854a7d', "import { registerQuotaRoutes } from '../quota/routes.js';"),
