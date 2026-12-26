@@ -69,6 +69,19 @@ function ensureDirs() {
 
 // ============== MARKDOWN FILE OPERATIONS ==============
 
+// A start reads the same agent and skill files again for every project. The key is
+// the text itself, so a changed file is parsed anew; each caller gets its own copy.
+const parsedFrontmatter = new Map();
+function parseFrontmatter(text) {
+  let parsed = parsedFrontmatter.get(text);
+  if (parsed === undefined) {
+    parsed = yaml.parse(text) || {};
+    if (parsedFrontmatter.size >= 512) parsedFrontmatter.clear();
+    parsedFrontmatter.set(text, parsed);
+  }
+  return structuredClone(parsed);
+}
+
 function parseMdFile(filePath) {
   const content = fs.readFileSync(filePath, 'utf8');
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
@@ -79,7 +92,7 @@ function parseMdFile(filePath) {
 
   let frontmatter = {};
   try {
-    frontmatter = yaml.parse(match[1]) || {};
+    frontmatter = parseFrontmatter(match[1]);
   } catch (error) {
     console.warn(`Failed to parse markdown frontmatter ${filePath}, treating as empty:`, error);
     frontmatter = {};
