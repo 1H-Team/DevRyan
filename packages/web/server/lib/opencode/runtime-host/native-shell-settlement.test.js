@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import { createNativeAdmissionOwner } from './native-admission-owner.js';
+import { unpublishedShellMessage } from './native-shell-completion.js';
 
 for (const row of [
   { state: 'published', cancelled: false, exitCode: 0, expected: 'completed' },
@@ -27,6 +28,32 @@ for (const row of [
     expect(sealed.nativeShellText).toContain('partial output');
     if (row.partial) { expect(sealed.nativeShellText).toContain('conflict.txt'); expect(sealed.publication).toEqual({ outcome: 'partial', conflicts: ['conflict.txt'] }); }
     await expect(owner.handleRpc('native.admission.sealSynthetic', { permit, input: { ...input, text: 'forged' } })).rejects.toMatchObject({ code: 'native_completion_capability_required' });
+  } finally { owner.dispose(); }
+});
+
+test('a command that ended by itself, but whose files were refused, says so in its notice', async () => {
+  const directory = '/project', sessionID = 'ses_root', jobID = 'job_shell', id = 'msg_notice', command = 'fixture';
+  const lease = { state: 'cancelled', token: 'lease', scope: { sessionID }, nativeShellJob: { jobID, notificationID: id, command } };
+  const owner = createNativeAdmissionOwner({ directory, ownerID: 'fixture', getSession: async id => ({ id, directory }),
+    runtime: { registerNativeSession: async () => {}, nativeAdmissionState: async () => ({ revision: 0, held: false }) },
+    authorizeOperation: async () => {}, getShellJobReceipt: async () => ({ lease, receipt: { terminated: true, confined: true, cancelled: false, exitCode: 0 } }) });
+  const notice = async output => {
+    const nativeJob = { id: jobID, type: 'shell', status: 'completed', title: command, notificationID: id, output };
+    const input = { id, sessionID, description: command, nativeJob, noticesAhead: true, metadata: { jobID, shellID: jobID },
+      text: `<background-result kind="shell" id="${jobID}" state="completed" command="${command}">\n${output ?? 'Command completed'}\n</background-result>` };
+    const permit = await owner.handleRpc('native.admission.authorize', { operation: 'session.synthetic', sessionID, messageID: id, input });
+    return (await owner.handleRpc('native.admission.sealSynthetic', { permit, input })).nativeShellText;
+  };
+  try {
+    const named = unpublishedShellMessage({ code: 'native_session_access_revoked', exitCode: 0 });
+    expect(named).toContain('access to this session ended while it ran (native_session_access_revoked)');
+    // The controller already named the reason; it is not said twice. A notice rebuilt without it still says what happened.
+    const texts = [await notice(`done\n\n${named}`), await notice('done'), await notice(undefined)];
+    expect(texts[0]).toContain(`\ndone\n\n${named}\n<`);
+    for (const text of texts) {
+      expect(text).toContain('state="error"'); expect(text).not.toContain('undefined');
+      expect(text.split('were not brought into the project')).toHaveLength(2);
+    }
   } finally { owner.dispose(); }
 });
 

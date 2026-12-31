@@ -1777,6 +1777,20 @@ only native user acceptance can renew it. Missing lineage fences the step.
 The sequence is read at the canonical session's directory, which for a worktree
 session differs from the project root a Plan card submits.
 
+A command keeps the policy of the prompt that started it, from its start to the
+publication of its files. The permit holds that prompt's ID (`objectiveID`; for a
+subagent, the prompt of its root) and every recheck asks for that prompt's policy, not
+the present one's. So a message sent while a command runs, also one in Plan mode,
+neither drops nor delays its files; Plan mode refuses new writers only. Undoing the
+command's own prompt removes its policy and refuses the publication, as do a Stop, a
+hold, a changed admission revision, another directory and lost access.
+
+When a command ended by itself but its files are refused, the controller gives the
+native shell the real exit code and appends the reason to its output
+(`unpublishedShellMessage`), so the tool error, the background notice and the page say
+the same. The refusal cancels the lease and removes the private view: nothing is left
+to recover, unlike a partial publication, which retains the proposed contents.
+
 Initial negative writer admission records no-start evidence through
 `native-plan-denial-owner.js` only after captured read-only policy, exact pending
 canonical assistant/tool identity and an absent execution pointer agree. It

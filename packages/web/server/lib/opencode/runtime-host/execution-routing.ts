@@ -16,6 +16,7 @@ import { ExecutionBatch, PlanReadAdvisory, StartResult, modelFacingRefusal } fro
 import type { ExecutionRpc, ExecutionSpecification } from './worker-protocol.js';
 import { createNativeReadGuard, projectPathForView } from './execution-read-guard.js';
 import { HostRefusal, refuseHost } from './host-refusal.js';
+import { unpublishedShellMessage } from './native-shell-completion.js';
 import { lookupReviewedSkillResourcePath, readReviewedSkillResource, type SkillResourceSnapshot } from './reviewed-skills.js';
 import type { RegistrationOrigin } from './registration-origin.js';
 
@@ -33,7 +34,12 @@ const numberField = (metadata: Readonly<Record<string, unknown>> | undefined, na
 };
 // The deadline watchdog's own cancellation names what it enforced, so a model
 // can adapt instead of retrying the same command.
-const shellFailureMessage = (settlement: { readonly error?: string; readonly code?: string; readonly errorMetadata?: Readonly<Record<string, unknown>> }) => {
+// A command that ended by itself, but whose files the host refused to publish.
+const unpublished = (receipt: typeof import('./worker-protocol.js').TerminationReceipt.Type | undefined) =>
+  receipt?.terminated === true && receipt.confined && !receipt.cancelled;
+const shellFailureMessage = (settlement: { readonly error?: string; readonly code?: string;
+  readonly receipt?: typeof import('./worker-protocol.js').TerminationReceipt.Type; readonly errorMetadata?: Readonly<Record<string, unknown>> }) => {
+  if (settlement.receipt && unpublished(settlement.receipt)) return unpublishedShellMessage({ code: settlement.code, exitCode: settlement.receipt.exitCode });
   if (settlement.code !== 'command_deadline_exceeded') return settlement.error ?? 'native_execution_failed';
   const effective = numberField(settlement.errorMetadata, 'effectiveTimeoutMs');
   const grace = numberField(settlement.errorMetadata, 'graceMs');
@@ -446,6 +452,13 @@ export function createExecutionRouting(options: { readonly rpc: ExecutionRpc; re
                     ...(event.requiredCheckHints ? { requiredCheckHints: event.requiredCheckHints } : {}),
                     ...(event.artifacts ? { artifacts: event.artifacts } : {}),
                     ...(event.error?.code ? { code: event.error.code } : {}), ...(event.error?.metadata ? { errorMetadata: event.error.metadata } : {}) });
+                // The process itself ended normally. The native shell gets its real exit code and, as the last output, why
+                // the files are missing: a background command has no other place to say so.
+                if (!event.ok && !readOnly && event.receipt && unpublished(event.receipt)) {
+                  Queue.offerUnsafe(output, Buffer.from(`\n\n${unpublishedShellMessage({ code: event.error?.code, exitCode: event.receipt.exitCode })}`));
+                  yield* Queue.end(output); yield* Deferred.succeed(exit, ExitCode(event.receipt.exitCode));
+                  break;
+                }
                 if (!event.ok || !event.receipt?.terminated || !event.receipt.confined || (!readOnly && event.receipt.cancelled)) return yield* Effect.fail(platformFailure(new Error(event.error?.message ?? 'native_execution_failed')));
                 if (event.truncated && (!readOnly || !event.truncation)) return yield* Effect.fail(platformFailure(new Error('native_search_truncation_invalid')));
                 if (readOnly && event.truncated && event.truncation) searchTruncations.set(callKey(ticket.invocation), event.truncation);

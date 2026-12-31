@@ -300,6 +300,25 @@ describe('native canonical task-context adapter on OpenCode 2', () => {
     expect(await host.readNativePlanPolicy(scope, async () => raw)).toMatchObject({ readOnly: true });
     await host.drain();
   });
+  it('reads the policy of the prompt a running command names, not of the present one', async () => {
+    const rows = { msg_user: { planMode: false }, msg_later: { planMode: true } };
+    const raw = async ({ messageID }) => rows[messageID] && { id: messageID, type: 'user', sessionID: 'ses_root', metadata: { devryan: rows[messageID] } };
+    routes['message:ses_root/msg_later'] = { info: { id: 'msg_later', sessionID: 'ses_root', role: 'user' }, parts: [{ type: 'text', text: 'Plan it.' }] };
+    routes['session:ses_child'] = { id: 'ses_child', directory: scope.directory, projectID: 'project_a', parentID: 'ses_root' };
+    const child = { ...scope, sessionID: 'ses_child' };
+    const host = createHost(fakeClient(), { ...primary, anchorID: 'msg_later', objectiveID: undefined, agent: 'plan' },
+      { getManagedRuntime: () => ({ handleRpc: async () => ({ tasks: [{ childSessionId: 'ses_child', readOnly: false }] }) }) });
+    try {
+      expect(await host.readNativePlanPolicy(scope, raw)).toEqual({ objectiveID: 'msg_later', readOnly: true });
+      expect(await host.readNativePlanPolicy({ ...scope, objectiveID: 'msg_user' }, raw)).toEqual({ objectiveID: 'msg_user', readOnly: false });
+      // A subagent's command belongs to the prompt of its root.
+      expect(await host.readNativePlanPolicy(child, raw)).toEqual({ objectiveID: 'msg_later', readOnly: true });
+      expect(await host.readNativePlanPolicy({ ...child, objectiveID: 'msg_user' }, raw)).toEqual({ objectiveID: 'msg_user', readOnly: false });
+      // An undone prompt has no policy left.
+      delete rows.msg_user;
+      await expect(host.readNativePlanPolicy({ ...scope, objectiveID: 'msg_user' }, raw)).rejects.toMatchObject({ code: 'native_plan_policy_unavailable' });
+    } finally { await host.drain(); }
+  });
   it('keeps the legacy Plan agent read-only when API selection omitted Plan metadata and markers',async()=>{
     const host=createHost(fakeClient(),{...primary,agent:'plan'});
     const raw={id:'msg_user',type:'user',sessionID:scope.sessionID,metadata:{devryan:{planMode:false}}};

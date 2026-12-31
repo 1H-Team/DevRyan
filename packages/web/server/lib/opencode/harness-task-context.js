@@ -162,6 +162,8 @@ export const createHarnessTaskContextHost = (options) => {
         { code: 'managed_orchestrator_authority_required', statusCode: 403 });
     }
   };
+  // `objectiveID` asks for the policy of that prompt: a command keeps the policy of the prompt that started it, whatever
+  // the person sends while it runs. Without it the present prompt decides. A child's policy names its root's prompt.
   const readNativePlanPolicy = async (input, readNativeUserMessage) => {
     const context = await readScope(input);
     if (context.session.parentID) {
@@ -179,18 +181,18 @@ export const createHarnessTaskContextHost = (options) => {
       if (!task) return {readOnly:true};
       if (typeof task.readOnly !== 'boolean') throw fault('native_plan_policy_unavailable');
       const rootPolicy = await readNativePlanPolicy({ ...input, sessionID: root.id, directory: root.directory }, readNativeUserMessage);
-      return { readOnly: task.readOnly || rootPolicy.readOnly };
+      return { objectiveID: rootPolicy.objectiveID, readOnly: task.readOnly || rootPolicy.readOnly };
     }
     const primary = await options.readPrimaryRecord(input.sessionID);
     if (primary?.sessionID !== input.sessionID || primary.directory !== input.directory) throw fault('native_plan_policy_unavailable');
-    const objectiveID = primary.objectiveID ?? primary.anchorID;
+    const present = primary.objectiveID ?? primary.anchorID, objectiveID = input.objectiveID ?? present;
     if (!identifier(objectiveID) || typeof readNativeUserMessage !== 'function') throw fault('native_plan_policy_unavailable');
     const raw = await readNativeUserMessage({ ...input, messageID: objectiveID });
     if (raw?.id !== objectiveID || raw.sessionID !== input.sessionID || raw.type !== 'user') throw fault('native_plan_policy_unavailable');
     const anchor = await readMessage({ ...input, messageID: objectiveID });
     const legacyRestriction = anchor.parts.some(part => part.type === 'text' && part.synthetic === true
       && part.text?.startsWith('User has requested to enter plan mode'));
-    return { objectiveID, readOnly: primary.agent === 'plan' || raw.metadata?.devryan?.agent === 'plan'
+    return { objectiveID, readOnly: objectiveID === present && primary.agent === 'plan' || raw.metadata?.devryan?.agent === 'plan'
       || raw.metadata?.devryan?.planMode === true || raw.metadata?.devryanPlanMode === true || raw.metadata?.openchamberPlanMode === true || legacyRestriction };
   };
   const authorizeNativeTaskInvocation = async (input) => {

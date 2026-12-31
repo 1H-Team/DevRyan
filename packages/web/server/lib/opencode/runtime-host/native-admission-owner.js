@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import {recoveredInputHash} from './native-recovered-input-hash.js';
 import { planWriteDenied } from './native-plan-denial-owner.js';
-import {nativeShellCompletionFingerprint,nativeShellJobNotice,nativeShellNotice} from './native-shell-completion.js';
+import {nativeShellCompletionFingerprint,nativeShellJobNotice,nativeShellNotice,unpublishedShellOutput} from './native-shell-completion.js';
 import {buildV2PromptContent} from '../v2/admission.js';
 import {nativeManagedJobInput,NATIVE_MANAGED_JOB_COMPLETION} from './native-managed-job-input.js';
 
@@ -476,7 +476,8 @@ export function createNativeAdmissionOwner(options) {
     }
     if (entry.reauthorize) { await entry.reauthorize(); assertEntry(entry); }
     if (entry.readOnlyPolicy && request.operation !== 'store.claim') {
-      const current = await planPolicy(entry.request, { directory: entry.directory });
+      // Judged by the prompt that started it: a later prompt, in Plan mode or not, does not take back a running command's files.
+      const current = await planPolicy(entry.request, { directory: entry.directory }, entry.readOnlyPolicy.objectiveID);
       if (stable(current) !== stable(entry.readOnlyPolicy)) throw fail('native_plan_policy_changed', 403);
     }
     if (entry.deferredExecutionWake && !['execution.deferred.wake', 'execution.wake'].includes(request.operation)) {
@@ -534,14 +535,15 @@ export function createNativeAdmissionOwner(options) {
       || origin.id === 'devryan.slim' && ['ast_grep_search', 'webfetch'].includes(tool))) return false;
     return true;
   };
-  const readPlanPolicy = async (request, session) => {
+  const readPlanPolicy = async (request, session, objectiveID) => {
     if (request.operation !== 'tool.execute' || typeof options.readPlanPolicy !== 'function') return undefined;
-    const policy = await options.readPlanPolicy({ sessionID: request.sessionID, directory: session.directory, messageID: request.messageID });
+    const policy = await options.readPlanPolicy({ sessionID: request.sessionID, directory: session.directory, messageID: request.messageID,
+      ...(objectiveID === undefined ? {} : { objectiveID }) });
     if (typeof policy?.readOnly !== 'boolean') throw fail('native_plan_policy_unavailable', 503);
     return policy;
   };
-  const planPolicy = async (request, session) => {
-    const policy = await readPlanPolicy(request, session);
+  const planPolicy = async (request, session, objectiveID) => {
+    const policy = await readPlanPolicy(request, session, objectiveID);
     if (blockedPlanWriter(request, policy)) throw planWriteDenied(request.input?.nativeToolID ?? request.input?.toolID);
     return policy;
   };
@@ -1072,7 +1074,8 @@ export function createNativeAdmissionOwner(options) {
     const partial = lease.state === 'published' && lease.result?.outcome === 'partial';
     const notice = partial ? `\n\nSome changes were not published because these files changed during execution: ${conflicts.join(', ')}. Proposed contents were retained for recovery.` : '';
     const projectedText = outcome === native.status && !partial ? text : nativeShellNotice({ id: native.id, state: outcome, command: native.title, noticesAhead: input.noticesAhead,
-      body: `${native.output ?? (outcome === 'cancelled' ? 'Cancelled' : 'Command failed')}${notice}` });
+      body: lease.state === 'cancelled' && !receipt.cancelled ? unpublishedShellOutput({ output: native.output, exitCode: receipt.exitCode })
+        : `${native.output ?? (outcome === 'cancelled' ? 'Cancelled' : 'Command failed')}${notice}` });
     if (state.held) {
       await runtime.deferNativeContinuation({ directory: session.directory, sessionID: session.id, operation: `shell.complete:${native.id}` });
       throw fail('native_session_held');

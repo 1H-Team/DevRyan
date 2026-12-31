@@ -552,6 +552,9 @@ if (process.env.DEVRYAN_SHELL_FIXTURE === '1') for (const scenario of [
   { name: 'artifact manifest', receipt: { terminated: true, confined: true, cancelled: false, exitCode: 1 }, ok: true, output: 'failed',
     artifacts: { directory: '/project/.artifacts/devryan/ses/call', files: [{ path: 'report.html', size: 13, sha256: 'a'.repeat(64) }] } },
   { name: 'missing publication', receipt: { terminated: true, confined: true, cancelled: false, exitCode: 0 }, ok: true, output: 'done', missingPublication: true, error: 'native_publication_result_missing' },
+  { name: 'files refused after a normal end', receipt: { terminated: true, confined: true, cancelled: false, exitCode: 0 }, ok: false, output: 'done',
+    eventError: { message: 'native_permit_revoked', code: 'native_permit_revoked' }, unpublished: true,
+    error: 'The command ended with exit code 0, but any files it changed were not brought into the project: the session was undone, removed or changed hands while it ran (native_permit_revoked). Its working copy was removed. Run it again if the changes are still wanted.' },
   { name: 'uncertain termination', output: 'partial output', uncertain: true, error: 'mutation_termination_unconfirmed' },
   { name: 'deadline cancellation', receipt: { terminated: true, confined: true, cancelled: true, exitCode: 137 }, ok: false, output: '',
     timeout: 900_000, eventError: { message: 'command_deadline_exceeded', code: 'command_deadline_exceeded',
@@ -562,7 +565,7 @@ if (process.env.DEVRYAN_SHELL_FIXTURE === '1') for (const scenario of [
 ] as { name: string; receipt?: { terminated: boolean; confined: boolean; cancelled: boolean; exitCode: number }; ok?: boolean; output: string;
   error?: string; partial?: boolean; ignored?: string[]; missingPublication?: boolean; uncertain?: boolean; timeout?: number;
   artifacts?: { directory: string; files: { path: string; size: number; sha256: string }[] };
-  eventError?: { message: string; code?: string; metadata?: Record<string, unknown> }; nativeTimeout?: boolean }[]) test(`real native shell retains host settlement: ${scenario.name}`, async () => {
+  eventError?: { message: string; code?: string; metadata?: Record<string, unknown> }; nativeTimeout?: boolean; unpublished?: boolean }[]) test(`real native shell retains host settlement: ${scenario.name}`, async () => {
   const project = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-shell-settlement-')));
   const registrations: ShellJobRegistration[] = [];
   const routing = createExecutionRouting({ directory: project, bridge: { ...bridge, registerShellJob: async (input: ShellJobRegistration) => {
@@ -590,6 +593,9 @@ if (process.env.DEVRYAN_SHELL_FIXTURE === '1') for (const scenario of [
         const shell = yield* Shell.Service;
         const started = yield* shell.create({ command: 'fixture', shell: '/bin/sh', cwd: project, ...(scenario.timeout ? { timeout: scenario.timeout } : {}) });
         const result = yield* shell.result(started);
+        // A background command has only this: core's own result becomes its notice.
+        if (scenario.unpublished) expect({ exit: result.info.exit, status: result.info.status, output: result.capture?.output })
+          .toEqual({ exit: 0, status: 'exited', output: `${scenario.output}\n\n${scenario.error}` });
         return { content: result.capture?.output ?? '', metadata: { status: 'completed', ...(scenario.nativeTimeout ? { timeout: true } : {}) } };
       }).pipe(Effect.provide(layer), Effect.mapError(error => new Tool.Error({ message: String(error) }))) };
     const registered = () => {
