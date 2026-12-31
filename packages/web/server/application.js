@@ -27,6 +27,7 @@ import crypto from 'crypto';
 import yaml from 'yaml';
 import { createUiAuth } from './lib/ui-auth/ui-auth.js';
 import { createMultiUserRuntime, getRequestPrincipal } from './lib/multi-user/index.js';
+import { ownsHost } from './lib/multi-user/host-owner.js';
 import { canUseBrowser, canReadSettingsPage } from './lib/multi-user/policy.js';
 import { createTunnelAccessControl as createTunnelAuth, registerTunnelAccessBoundary, hasTunnelBoundaryAuthorization } from './lib/tunnels/access-control.js';
 import { registerLocalOwnerBootstrap } from './lib/multi-user/local-owner-bootstrap.js';
@@ -87,6 +88,7 @@ import { retireLegacyCursorPlugin } from './lib/opencode/legacy-cursor-plugin.js
 import { readAuthFile } from './lib/opencode/auth.js';
 import { discoverSkills } from './lib/opencode/skills.js';
 import { createOpenCodeEnvRuntime } from './lib/opencode/env-runtime.js';
+import { startupLoginShellEnv } from './lib/opencode/login-shell-env.js';
 import { resolveOpenCodeEnvConfig } from './lib/opencode/env-config.js';
 import { createHmrStateRuntime } from './lib/opencode/hmr-state-runtime.js';
 import { createOpenCodeNetworkRuntime } from './lib/opencode/network-runtime.js';
@@ -1064,7 +1066,8 @@ async function constructWebHost(options = {}) {
     console.warn('Ignoring configured OpenCode API prefix; API runs at root.');
   }
 
-  let cachedLoginShellEnvSnapshot;
+  // Asked already when an app started this server (server/index.js); otherwise it is asked below.
+  let cachedLoginShellEnvSnapshot = startupLoginShellEnv();
   let resolvedGitBinary = null;
 
   const openCodeEnvState = {};
@@ -2931,6 +2934,13 @@ async function constructWebHost(options = {}) {
 
     return {
       runtimeBundle: runtimeBundleLifecycle,
+      // What the app's SSH remotes need of this server (lib/ssh-remotes).
+      sshRemotes: {
+        ownsHost: (cookie) => ownsHost(multiUserRuntime, cookie),
+        version: DEVRYAN_VERSION,
+        readSettings: readSettingsFromDisk,
+        updateSettings: settingsRuntime.updateSettings,
+      },
       issueLocalOwnerSession: async () => {
         if (multiUserRuntime.connection.enabled) return null;
         await multiUserRuntime.connection.bootstrapLocalOwner();

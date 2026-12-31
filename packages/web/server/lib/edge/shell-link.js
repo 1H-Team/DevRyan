@@ -113,9 +113,9 @@ export async function connectShellLink({ dir, key, handlers = {}, notifications 
 
   return {
     connected: () => ended === null,
-    /** Calls the call row `method` on the app; no deadline is added (no caller has one today). */
+    /** Calls the call row `method` on the app, or on the edge where it is the edge's; no deadline is added (no caller has one today). */
     call: async (method, params = null) => {
-      assertRow(method, 'call');
+      if (!isRow(method, 'call', 'server')) assertRow(method, 'call');
       if (ended) throw ended;
       const id = nextId++;
       return new Promise((resolve, reject) => {

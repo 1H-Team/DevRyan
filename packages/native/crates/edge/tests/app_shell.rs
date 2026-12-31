@@ -113,6 +113,16 @@ fn child_server(args: &[String]) -> ! {
                 link = server_handshake(stream, &key).expect("the relay again");
                 continue;
             }
+            // The SSH remotes: this server passes the app's wish on to the edge, and the answer back.
+            if message["method"] == "sshRemotes.connect" {
+                let id = message["id"].as_u64().expect("an id") + 1000;
+                link.send(json!({ "id": id, "method": message["params"]["row"], "params": message["params"]["params"] }));
+            }
+            if let Some(id) = message["id"].as_u64().filter(|id| *id > 1000 && message["method"].is_null()) {
+                let mut answer = message.clone();
+                answer["id"] = json!(id - 1000);
+                link.send(answer);
+            }
             // The shell answered the release: the scripted shutdown is over.
             if message["id"] == 1 && message["method"].is_null() {
                 std::process::exit(if message["result"] == true { 0 } else { 9 });
@@ -190,7 +200,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        for name in ["s.sock", "c.sock", "e.sock", "k.sock"] {
+        for name in ["s.sock", "c.sock", "e.sock", "k.sock", "a.sock"] {
             let _ = std::fs::remove_file(self.dir.join(name));
         }
         let _ = std::fs::remove_dir(&self.dir);
@@ -280,7 +290,10 @@ impl App {
                     command.env_remove(name);
                 }
             }
-            command.env("HOME", user).stderr(std::fs::File::create(user.join("stderr.txt")).map_err(text)?);
+            command
+                .env("HOME", user)
+                .env("SHELL", "/bin/sh")
+                .stderr(std::fs::File::create(user.join("stderr.txt")).map_err(text)?);
         }
         // Left over from the app's own launcher: the server must not wait for it.
         command.env("DEVRYAN_LAUNCH_SECRETS", "ipc").env("ACME_SETTING", PLAIN);
@@ -678,6 +691,13 @@ impl UserHome {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("devryan-app-shell-{}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        // Only the login shell knows where this user keeps DevRyan's data. It writes down what it was
+        // started with, and names a secret that the app sends too.
+        std::fs::write(
+            dir.join(".profile"),
+            "echo hello\n/usr/bin/env > \"$HOME/shell-started-with\"\nexport DEVRYAN_DATA_DIR=\"$HOME/shell-data\" CANARY=canary-value ACME_TOKEN=from-the-shell\n",
+        )
+        .unwrap();
         Self(dir.canonicalize().unwrap())
     }
     /// Whether a process started with this home as its argument still runs.
@@ -769,6 +789,13 @@ fn the_real_server_starts_answers_restarts_and_quits_without_electron() -> Resul
         }
         shown(pids(&first)[0], true)?;
         serves(&first, &mut desk)?;
+        if !user.0.join("shell-data/edge-server.v1.json").is_file() || user.0.join(".config/devryan").exists() {
+            return Err("the server did not start on the login shell's data root".into());
+        }
+        let shell = std::fs::read_to_string(user.0.join("shell-started-with")).map_err(text)?;
+        if !shell.contains(PLAIN) || shell.contains(LAUNCH_SECRET) {
+            return Err("the login shell was not started with the app's plain settings only".into());
+        }
 
         // The edge dies: the app hears it and starts again at once, on the same data root.
         signal("-KILL", i64::from(app.edge.id()));
@@ -795,6 +822,9 @@ fn the_real_server_starts_answers_restarts_and_quits_without_electron() -> Resul
         if user.in_use() {
             return Err("a process of the server is still running".into());
         }
+        if user.stderr().contains("canary-value") {
+            return Err("a login-shell value was logged".into());
+        }
         Ok(())
     };
     run().map_err(|error| format!("{error}\n{}", user.stderr()))
@@ -810,6 +840,10 @@ fn serves(ready: &Value, desk: &mut Desk) -> Result<(), String> {
     let risk = desk.call("quitRisk.status")?;
     if risk["tunnel"]["active"] != false {
         return Err(format!("unexpected quit risk: {risk}"));
+    }
+    // The app, the server's settings and the edge: nothing is saved and nothing is open.
+    if desk.call("sshRemotes.list")? != json!({ "remotes": [], "statuses": [], "passwordsSaved": false }) {
+        return Err("unexpected SSH remotes".into());
     }
     if desk.call("openCode.isReady")? != false {
         return Err("the deferred OpenCode start ran".into());
@@ -832,6 +866,107 @@ fn serves(ready: &Value, desk: &mut Desk) -> Result<(), String> {
         return Err("the app heard no start status".into());
     }
     wait_until("the diagnostics", WAIT, || desk.saw("diagnostics"))
+}
+
+// ---- SSH remotes (the rest is tests/ssh.rs) ------------------------------
+
+fn a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer() -> Result<(), String> {
+    const ANSWER: &str = "made-up-answer";
+    let home = UserHome::new();
+    let bin = home.0.join("bin");
+    let mut app = App::launch(&scripted(&[]))?;
+    let ready = app.ready()?;
+    std::fs::create_dir(&bin).map_err(text)?;
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" -G \"*) exit 0;; esac\n[ \"$(\"$SSH_ASKPASS\" \"me@box's password: \")\" = {ANSWER} ] && echo it-was-right >&2\nexit 255\n"
+    );
+    std::fs::write(bin.join("ssh"), script).map_err(text)?;
+    std::fs::set_permissions(bin.join("ssh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(text)?;
+    let mut peer = app.peer.take().unwrap();
+    // What the app gets besides that its remote's status is another now.
+    let told = std::cell::Cell::new(0);
+    let next = |peer: &mut Peer| {
+        loop {
+            let message = peer.recv();
+            if message["method"] != "sshRemotes.changed" {
+                return message;
+            }
+            told.set(told.get() + usize::from(message == json!({ "method": "sshRemotes.changed", "params": { "id": "one" } })));
+        }
+    };
+    let call = |peer: &mut Peer, id: u64, row: &str, params: Value| {
+        peer.send(json!({ "id": id, "method": "sshRemotes.connect", "params": { "row": row, "params": params } }));
+        next(peer)
+    };
+    let wish = json!({ "id": "one", "name": "Box", "command": "me@box", "mode": "external", "remotePort": 1, "environment": { "PATH": bin } });
+    let question = call(&mut peer, 1, "ssh.open", wish);
+    // The server cannot ask the app such a question itself.
+    let forged = call(&mut peer, 2, "ssh.ask", json!({ "kind": "password" }));
+    let expected = json!({ "id": "one", "name": "Box", "kind": "password", "text": "me@box's password:", "again": false });
+    if question["method"] != "ssh.ask" || question["params"] != expected || forged["error"]["code"] != "shell_unknown_method" {
+        return Err(format!("unexpected question {question}, or answer {forged}"));
+    }
+    peer.send(json!({ "id": question["id"], "result": { "answer": ANSWER } }));
+    let failed = next(&mut peer);
+    let logs = call(&mut peer, 3, "ssh.logs", json!({ "id": "one" }));
+    if failed["id"] != 1 || failed["error"]["code"] != "ssh_failed" || !logs["result"].to_string().contains("it-was-right") {
+        return Err(format!("unexpected end {failed}, or log {logs}"));
+    }
+    if told.get() < 2 {
+        return Err(format!("the app was told {} times of the remote's status", told.get()));
+    }
+    // The edge's rows are not the app's.
+    peer.send(json!({ "id": 4, "method": "ssh.open", "params": {} }));
+    let refused = peer.recv();
+    if refused["error"]["code"] != "shell_unknown_method" {
+        return Err(format!("the app called the edge's row: {refused}"));
+    }
+    let pids = [ready["child_pid"].as_i64().unwrap(), ready["watchdog_pid"].as_i64().unwrap()];
+    signal("-TERM", i64::from(app.edge.id()));
+    app.edge.wait().map_err(text)?;
+    if logs.to_string().contains(ANSWER) || app.stderr().contains(ANSWER) {
+        return Err("the answer was logged".into());
+    }
+    gone(&app, &pids)
+}
+
+fn an_app_that_reads_nothing_more_does_not_hold_up_the_end() -> Result<(), String> {
+    let home = UserHome::new();
+    let bin = home.0.join("bin");
+    let mut app = App::launch(&scripted(&[]))?;
+    let ready = app.ready()?;
+    std::fs::create_dir(&bin).map_err(text)?;
+    // It is logged in, with a control socket, as soon as the file `go` is there.
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" -G \"*) exit 0;; esac\nwhile [ ! -e '{}/go' ]; do /bin/sleep 0.05; done\n\
+         for arg; do case $arg in ControlPath=*) eval \": > ${{arg#ControlPath=}}\";; esac; done\nexec /bin/sleep 60\n",
+        bin.display()
+    );
+    std::fs::write(bin.join("ssh"), script).map_err(text)?;
+    std::fs::set_permissions(bin.join("ssh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(text)?;
+    let peer = app.peer.as_mut().unwrap();
+    let call = |peer: &mut Peer, id: u64, row: &str, params: Value| {
+        peer.send(json!({ "id": id, "method": "sshRemotes.connect", "params": { "row": row, "params": params } }));
+    };
+    let wish = json!({ "id": "one", "name": "Box", "command": "me@box", "mode": "external", "remotePort": 1, "environment": { "PATH": bin } });
+    call(peer, 1, "ssh.open", wish);
+    for _ in 0..2 {
+        let told = peer.recv();
+        if told["method"] != "sshRemotes.changed" {
+            return Err(format!("unexpected {told}"));
+        }
+    }
+    // More answers than the channel's buffers hold, and from here on nobody reads them.
+    for id in 2..42 {
+        call(peer, id, "ssh.check", json!({ "command": format!("{}me@box", "-C ".repeat(1_000)) }));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    // The remote's status is another now, and the app cannot be told.
+    std::fs::write(bin.join("go"), "").map_err(text)?;
+    std::thread::sleep(Duration::from_millis(500));
+    signal("-TERM", i64::from(app.edge.id()));
+    wait_until("the edge's end", WAIT, || app.edge.try_wait().unwrap().is_some())?;
+    gone(&app, &pids(&ready))
 }
 
 fn main() {
@@ -891,6 +1026,14 @@ fn main() {
         (
             "a_link_that_stays_lost_ends_the_server_and_the_edge",
             a_link_that_stays_lost_ends_the_server_and_the_edge,
+        ),
+        (
+            "a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer",
+            a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer,
+        ),
+        (
+            "an_app_that_reads_nothing_more_does_not_hold_up_the_end",
+            an_app_that_reads_nothing_more_does_not_hold_up_the_end,
         ),
         (
             "the_real_server_starts_answers_restarts_and_quits_without_electron",

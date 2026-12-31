@@ -69,6 +69,7 @@ use devryan_edge::proxy::Proxy;
 use devryan_edge::relay::{self, Relay};
 use devryan_edge::request::Limits;
 use devryan_edge::shell::{self, Owners};
+use devryan_edge::ssh::{self, Remotes, askpass};
 use devryan_edge::supervise::{self, ChildSpec, Supervised};
 use devryan_edge::{crypto, gate, sys, util};
 
@@ -194,7 +195,7 @@ const OWNER_FILE: &str = "owner";
 static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
 
 /// The sockets the edge and its server make in the private directory; the shell's own is not among them.
-const EDGE_SOCKETS: [&str; 3] = ["c.sock", "k.sock", gate::SOCKET];
+const EDGE_SOCKETS: [&str; 4] = ["c.sock", "k.sock", gate::SOCKET, askpass::SOCKET_NAME];
 
 /// Removes the private directory the edge created, by exact names.
 struct PrivateDir(PathBuf);
@@ -250,6 +251,20 @@ fn public_host(listen: &std::net::SocketAddr) -> String {
     } else {
         listen.ip().to_string()
     }
+}
+
+/// The SSH remotes, which ask the app over `channel`.
+fn open_remotes(dir: &std::path::Path, channel: &Arc<shell::Channel>) -> Result<Arc<Remotes>, String> {
+    let messenger = std::env::current_exe().map_err(|error| format!("the edge's own path: {error}"))?;
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    Ok(Remotes::new(
+        dir,
+        messenger,
+        home,
+        Duration::from_secs(1),
+        ssh::ask_through(channel),
+        ssh::tell_through(channel),
+    ))
 }
 
 fn serve(args: &Args) -> Result<u8, String> {
@@ -340,6 +355,7 @@ fn serve(args: &Args) -> Result<u8, String> {
     // edge answers the shell's calls with `shell_owner_in_process` and calls nothing itself; under --spawn the
     // owner is the edge's child, and the relay passes the rows between the two.
     let relay = (spawn && shell).then(Relay::new);
+    let mut remotes = None;
     let (channel, relay_listener) = if shell {
         let owners = match &relay {
             Some(relay) => Owners::default().relayed(Arc::clone(relay)),
@@ -348,6 +364,13 @@ fn serve(args: &Args) -> Result<u8, String> {
         let connected = shell::Channel::connect(&dir.join(shell::SOCKET_NAME), &key, owners, shell::HANDSHAKE_TIMEOUT)
             .map_err(|error| format!("the shell channel: {error}"))
             .and_then(|channel| {
+                if let Some(relay) = &relay {
+                    // There before the server can ask for them.
+                    let made = open_remotes(&dir, &channel)?;
+                    let own = Arc::clone(&made);
+                    relay.answer_own(Box::new(move |name, params| own.call(name, params)));
+                    remotes = Some(made);
+                }
                 let listener = relay
                     .as_ref()
                     .map(|relay| relay::listen(&dir, key.clone(), Arc::clone(relay), Arc::clone(&channel)))
@@ -517,6 +540,9 @@ fn serve(args: &Args) -> Result<u8, String> {
     }
     proxy.stop();
     let _ = accept.join();
+    // The tunnels end with the edge. Only an app that quits also has the servers it started on its remotes stopped.
+    let quits = granted_stop();
+    let closing = remotes.map(|remotes| thread::spawn(move || remotes.close_all(quits)));
     // A server that is the edge's child still calls the shell while it stops (it releases its browser leases).
     if let Some(channel) = channel.as_ref().filter(|_| hold) {
         channel.close();
@@ -533,8 +559,12 @@ fn serve(args: &Args) -> Result<u8, String> {
         relay.refuse_stop();
     }
     let outcome = child.as_mut().map(|c| c.stop(grace));
+    // First the channel: a remote that is telling an app which reads nothing more would never close.
     if let Some(channel) = channel.as_ref() {
         channel.close();
+    }
+    if let Some(closing) = closing {
+        let _ = closing.join();
     }
     drop(gate_listener);
     drop(relay_listener);
@@ -564,6 +594,10 @@ fn refuse(error: &str) {
 fn main() -> ExitCode {
     std::sync::LazyLock::force(&STARTED);
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // Started by an `ssh` of the edge's: nothing but the messenger of its question.
+    if let Some(socket) = std::env::var_os(askpass::SOCKET_ENV) {
+        return ExitCode::from(askpass::messenger(std::path::Path::new(&socket), argv.first().map_or("", String::as_str)));
+    }
     let Some(command) = argv.first().cloned() else {
         eprintln!("usage: devryan-edge serve ... (packages/native/DOCUMENTATION.md)");
         return ExitCode::from(REFUSED);

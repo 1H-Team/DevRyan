@@ -218,6 +218,99 @@ pub fn raise_open_file_limit() -> io::Result<libc::rlim_t> {
     Ok(low)
 }
 
+/// The process at the other end of the connected Unix socket `fd`.
+pub fn peer_pid(fd: RawFd) -> io::Result<i32> {
+    #[cfg(target_vendor = "apple")]
+    return socket_int(fd, libc::SOL_LOCAL, libc::LOCAL_PEERPID);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: getsockopt writes at most `length` bytes into a live ucred and updates `length`.
+        let result = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut peer as *mut libc::ucred).cast(), &mut length) };
+        if result == 0 { Ok(peer.pid) } else { Err(io::Error::last_os_error()) }
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+    {
+        let _ = fd;
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+/// The process group of the process `pid`.
+pub fn process_group(pid: i32) -> io::Result<i32> {
+    if pid <= 1 {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    // SAFETY: getpgid has no memory-safety preconditions.
+    let group = unsafe { libc::getpgid(pid) };
+    if group > 0 { Ok(group) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Who a process is: its number may be used again, but not with the same start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Process {
+    pub pid: i32,
+    pub parent: i32,
+    /// When it started, in a unit of the system's that only grows.
+    pub started: u64,
+}
+
+/// What the system says about the process `pid`.
+pub fn process(pid: i32) -> io::Result<Process> {
+    #[cfg(target_vendor = "apple")]
+    {
+        // SAFETY: all zeros is a value of this plain C struct.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY: the call writes at most `size` bytes into the live struct.
+        let written = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+        if written != size {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Process {
+            pid,
+            parent: info.pbi_ppid as i32,
+            started: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+        })
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+        // The name in parentheses may hold anything; the fields after it count from the third.
+        let fields: Vec<&str> = stat.rsplit_once(')').map_or("", |(_, rest)| rest).split_whitespace().collect();
+        let field = |at: usize| fields.get(at - 3).and_then(|field| field.parse::<u64>().ok());
+        match (field(4), field(22)) {
+            (Some(parent), Some(started)) => Ok(Process {
+                pid,
+                parent: parent as i32,
+                started,
+            }),
+            _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
+        }
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+    {
+        let _ = pid;
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+/// The processes from `pid` up to its ancestor `ancestor`, both included; `None` when that is not
+/// one, or cannot be told.
+pub fn descent(pid: i32, ancestor: i32) -> Option<Vec<Process>> {
+    let mut line = vec![process(pid).ok()?];
+    while let Some(last) = line.last().copied().filter(|last| last.pid != ancestor) {
+        let parent = process(last.parent).ok().filter(|_| last.parent > 1)?;
+        // A parent is the older one: a younger process only has its number.
+        if parent.started > last.started || line.len() >= 32 {
+            return None;
+        }
+        line.push(parent);
+    }
+    Some(line)
+}
+
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_stop_signal(_signal: libc::c_int) {

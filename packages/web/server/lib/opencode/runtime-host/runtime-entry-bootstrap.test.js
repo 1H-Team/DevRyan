@@ -15,6 +15,7 @@ it.each(['ready','held-A','pending-B'])('actual thin entry awaits bootstrap and 
    .replace("'./lib/edge/previous-server.js'",`'${new URL('../../edge/previous-server.js',import.meta.url).href}'`)
    .replace("'./lib/opencode/runtime-host/data-root-startup.js'","'./data-root-startup.mjs'")
    .replace("'./lib/launch-secrets.js'",`'${new URL('../../launch-secrets.js',import.meta.url).href}'`)
+   .replace("'./lib/opencode/login-shell-env.js'",`'${new URL('../login-shell-env.js',import.meta.url).href}'`)
    .replace("'./lib/opencode/startup-timing.js'","'./startup-timing.mjs'")
    .replace("'./lib/opencode/runtime-host/runtime-entry-bootstrap.js'","'./bootstrap.mjs'")
    .replace("'./lib/opencode/runtime-host/runtime-bundle-recovery.js'","'./recovery.mjs'")

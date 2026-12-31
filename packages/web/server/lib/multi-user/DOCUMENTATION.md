@@ -813,6 +813,13 @@ per-user Clear Analytics action. The latter installs the exact-target trigger
 bypass and complete-snapshot RPC contract. Both RPC revisions are security
 invoker and grant execution exclusively to `service_role`.
 
+## The host's owner
+
+`host-owner.js` holds the one rule for what only the owner of this computer may do: the enrolled local
+owner, or a managed administrator who is not on an offline grace period. `resolveHostOwner` applies it to a
+request (`connection-routes.js`); `ownsHost` applies it to a call the app makes over the shell channel, with
+the cookies the app was given (`../ssh-remotes`). Without accounts the app is the owner.
+
 ## Persistent Supabase disconnection
 
 The connection controller separates configured credentials from effective network

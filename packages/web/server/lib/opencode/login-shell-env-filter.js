@@ -3,7 +3,7 @@ import { canonicalEnvironmentName } from '@devryan/shared-runtime/lib/legacy-env
 
 // The single login-shell filter shared by Electron main's merge
 // (packages/electron/shell-env-inheritance.mjs) and the server's re-merge
-// (env-runtime.js applyLoginShellEnvSnapshot). It judges login-shell values only;
+// (login-shell-env.js mergeLoginShellEnv). It judges login-shell values only;
 // launch-environment values are never passed through it.
 
 // Login-shell values that would make provisionDefaultNativeBundle refuse to start

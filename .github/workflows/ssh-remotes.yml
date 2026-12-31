@@ -1,0 +1,113 @@
+name: SSH remotes
+
+# Started by hand only, by workflow_dispatch or a deliberate push of an ssh-run/<name>
+# branch: the edge's SSH remotes against a real OpenSSH client and server, on a
+# disposable runner and never on a developer's Mac. It makes a user, keys and a
+# password of its own, which end with the runner. The servers and the tests stay on
+# 127.0.0.1; before that the job downloads its tools and dependencies (Rust, crates,
+# packages, on macOS also Bun and the npm ones). It is given no secret of the
+# repository's and publishes nothing. The tests are
+# packages/native/crates/edge/tests/ssh/openssh.rs, which refuse any other machine;
+# prepare.sh beside them makes the runner ready; the rest of tests/ssh.rs runs in the
+# ordinary Rust lane, against a stand-in.
+on:
+  workflow_dispatch:
+  # GitHub dispatches a workflow only from the default branch, so until this file is on
+  # main a run is started by pushing an ssh-run/<name> branch at the commit to test.
+  push:
+    branches:
+      - 'ssh-run/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ssh-remotes-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  openssh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install the pinned Rust
+        run: |
+          install_rust() {
+            rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          }
+          install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
+          rustup default 1.99.1
+      - name: Make a user, its keys and two servers on 127.0.0.1
+        run: |
+          sudo apt-get install -y --no-install-recommends openssh-server
+          packages/native/crates/edge/tests/ssh/prepare.sh "$RUNNER_TEMP/ssh-test"
+      - name: The SSH remotes against OpenSSH
+        working-directory: packages/native
+        run: DEVRYAN_SSH_TEST="$RUNNER_TEMP/ssh-test" cargo test --locked -p devryan-edge --test ssh -- openssh
+
+  # What users have: macOS's own `ssh`, and a signed edge as the program it asks through.
+  # The remote is this machine too, with this checkout's `devryan` for the managed start.
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Install dependencies
+        env:
+          DEVRYAN_SKIP_INSTALL_PREPARE: '1'
+        run: |
+          bun install --frozen-lockfile || { sleep 20; bun install --frozen-lockfile; } || { sleep 60; bun install --frozen-lockfile; }
+      - name: Build what `devryan serve` needs, and sign the edge ad hoc
+        run: |
+          set -euo pipefail
+          install_rust() {
+            rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          }
+          install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
+          rustup default 1.99.1
+          node scripts/build-ledger-native.mjs --package
+          node scripts/ensure-edge-native.mjs --package
+          bun run build:web
+          (cd packages/native && cargo build --locked --release -p devryan-edge)
+          cp packages/native/target/release/devryan-edge "$RUNNER_TEMP/devryan-edge"
+          codesign --force --sign - "$RUNNER_TEMP/devryan-edge"
+          codesign --verify --strict "$RUNNER_TEMP/devryan-edge"
+      - name: Build the native v2 runtime
+        timeout-minutes: 20
+        run: bun scripts/build-native-runtime.mjs
+      - name: Make a user, its keys and two servers on 127.0.0.1, and install this checkout's devryan
+        run: |
+          set -euo pipefail
+          given="$RUNNER_TEMP/ssh-test"
+          packages/native/crates/edge/tests/ssh/prepare.sh "$given"
+          # ~/.local/bin is one of the places the edge looks in on a remote.
+          mkdir -p ~/.local/bin
+          ln -sf "$(command -v node)" ~/.local/bin/node
+          ln -sf "$(command -v bun)" ~/.local/bin/bun
+          printf '#!/bin/sh\nexec "$HOME/.local/bin/node" "%s/packages/web/bin/cli.js" "$@"\n' "$GITHUB_WORKSPACE" > ~/.local/bin/devryan
+          chmod 755 ~/.local/bin/devryan
+          ~/.local/bin/devryan --version
+          id -un > "$given/devryan"
+      - name: The SSH remotes against macOS's own ssh
+        working-directory: packages/native
+        # The system's `ssh` first, whatever else the runner has installed.
+        run: |
+          PATH="/usr/bin:$PATH" DEVRYAN_SSH_TEST="$RUNNER_TEMP/ssh-test" DEVRYAN_SSH_TEST_EDGE="$RUNNER_TEMP/devryan-edge" \
+            cargo test --locked -p devryan-edge --test ssh -- openssh
+      - name: The log of the started devryan
+        if: ${{ failure() }}
+        run: tail -n 200 ~/.config/devryan/logs/*.log || true

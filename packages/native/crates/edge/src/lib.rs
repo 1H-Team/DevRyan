@@ -15,6 +15,7 @@ pub mod relay;
 pub mod request;
 pub mod respond;
 pub mod shell;
+pub mod ssh;
 pub mod supervise;
 pub mod sys;
 pub mod util;

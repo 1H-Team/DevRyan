@@ -1,4 +1,5 @@
 import express from 'express';
+import { resolveHostOwner } from './host-owner.js';
 import { isDirectLocalRequest } from './supabase-connection.js';
 
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -10,10 +11,8 @@ export function registerSupabaseConnectionRoutes(app, { runtime, preserveLocalCo
   const authorize = async (req, res) => {
     if (!isDirectLocalRequest(req)) { res.status(403).json({ error: 'Only the local host owner can control Supabase' }); return null; }
     // The enrolled local credential also works during a failed reconnect.
-    const local = connection.authenticateLocalOwner(req);
-    if (local) return local;
-    const principal = await runtime.resolvePrincipal?.(req, res);
-    if (principal?.role === 'admin' && principal.scope === 'managed' && !principal.offlineGrace) return principal;
+    const owner = await resolveHostOwner(runtime, req, res);
+    if (owner) return owner;
     res.status(403).json({ error: 'Local administrator authentication required' });
     return null;
   };

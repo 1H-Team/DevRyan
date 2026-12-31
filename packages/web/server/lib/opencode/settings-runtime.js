@@ -871,7 +871,31 @@ export const createSettingsRuntime = (deps) => {
     return write;
   };
 
+  /**
+   * Runs `change(settings)` on the whole file, saves what it leaves and returns
+   * its result; for the owner of keys `sanitizeSettingsUpdate` does not know.
+   * Nothing is written when it throws, or when the file cannot be read: an
+   * unreadable one must not be replaced by a few keys.
+   */
+  const updateSettings = async (change) => {
+    const write = persistSettingsLock.then(async () => {
+      let settings = {};
+      try { settings = JSON.parse(await fsPromises.readFile(SETTINGS_FILE_PATH, 'utf8')); } catch (error) {
+        if (error?.code !== 'ENOENT') settings = null;
+      }
+      if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+        throw Object.assign(new Error('The settings file cannot be read'), { code: 'settings_unreadable' });
+      }
+      const result = await change(settings);
+      await writeSettingsToDisk(settings);
+      return result;
+    });
+    persistSettingsLock = write.catch(() => undefined);
+    return write;
+  };
+
   return {
+    updateSettings: (...args) => runOwned(() => updateSettings(...args)),
     readSettingsFromDisk: (...args) => runOwned(() => readSettingsFromDisk(...args)),
     readSettingsFromDiskMigrated: (...args) => runOwned(() => readSettingsFromDiskMigrated(...args)),
     writeSettingsToDisk: (...args) => runOwned(() => writeSettingsToDisk(...args)),

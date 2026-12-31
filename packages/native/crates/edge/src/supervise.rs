@@ -121,7 +121,6 @@ impl Supervised {
         if let Some(stderr) = child.stderr.take() {
             relay(stderr);
         }
-        let pid = child.id() as i32;
         // In a thread: they may be more than a pipe holds, and a child that does not read
         // must not keep its watchdog from being started. A child that exits before reading
         // closes the pipe: that is the child's failure, which `wait_ready` reports.
@@ -136,10 +135,21 @@ impl Supervised {
                 let _ = sender.send(line);
             }
         });
+        let expect = format!("{} {}", spec.program.rsplit('/').next().unwrap_or(&spec.program), spec.args.join(" "));
+        Self::watched(child, expect.trim_end(), watchdog_grace, ready)
+    }
+
+    /// Supervises `child`, already started as the leader of its own process group and known by
+    /// `expect` in its command line, as `spawn` does; it has no ready line.
+    pub fn adopt(child: Child, expect: &str, watchdog_grace: Duration) -> io::Result<Self> {
+        Self::watched(child, expect, watchdog_grace, mpsc::channel().1)
+    }
+
+    fn watched(mut child: Child, expect: &str, watchdog_grace: Duration, ready: mpsc::Receiver<String>) -> io::Result<Self> {
+        let pid = child.id() as i32;
         // The watchdog checks the group leader's command line before signalling,
         // so a reused process group id is never touched.
-        let expect = format!("{} {}", spec.program.rsplit('/').next().unwrap_or(&spec.program), spec.args.join(" "));
-        let watchdog = match spawn_watchdog(pid, expect.trim_end(), watchdog_grace) {
+        let watchdog = match spawn_watchdog(pid, expect, watchdog_grace) {
             Ok(watchdog) => Some(watchdog),
             Err(error) => {
                 let _ = sys::kill_group(pid, sys::SIGKILL);

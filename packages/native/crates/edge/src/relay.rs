@@ -38,7 +38,7 @@ use std::io::{BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -174,10 +174,14 @@ impl State {
     }
 }
 
+/// Answers a call of the server's that is the edge's own to answer (`Origin::Server`).
+pub type OwnHandler = dyn Fn(&str, &Value) -> Result<Value, ShellError> + Send + Sync;
+
 /// What passes between the shell channel and the server.
 #[derive(Default)]
 pub struct Relay {
     state: Mutex<State>,
+    own: OnceLock<Box<OwnHandler>>,
     /// The outbox has a line, or its link was closed.
     filled: Condvar,
     ended: Condvar,
@@ -202,6 +206,33 @@ impl Relay {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// From now on `handler` answers the server's calls of the edge's own rows, each in a thread of its own.
+    pub fn answer_own(&self, handler: Box<OwnHandler>) {
+        let _ = self.own.set(handler);
+    }
+
+    /// A call of one of the edge's own rows; `link` is where it came from and where alone its answer goes.
+    fn answer_server(self: &Arc<Self>, link: &Arc<Link>, id: u64, method: String, message: &Value) {
+        let (relay, link) = (Arc::clone(self), Arc::clone(link));
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        thread::spawn(move || {
+            let answer = match relay.own.get() {
+                Some(own) => own(&method, &params),
+                None => Err(ShellError::new("shell_no_handler", format!("the edge does not answer {method}"))),
+            };
+            let answer = match answer {
+                Ok(result) => json!({ "id": id, "result": result }),
+                Err(error) => failure(id, &error),
+            };
+            // A server that linked again counts its calls anew: this id may be another call's by now.
+            let mut state = relay.lock();
+            if state.link.as_ref().is_some_and(|now| Arc::ptr_eq(now, &link)) {
+                state.send(&answer);
+                relay.filled.notify_all();
+            }
+        });
     }
 
     /// Whether the server granted the shell's `server.stop`: it is exiting, and has told the shell.
@@ -337,7 +368,7 @@ impl Relay {
         let broken = loop {
             match shell::read_line(&mut reader, MAX_LINE) {
                 Ok(Some(message)) => {
-                    if !self.pass_from_server(message, channel) {
+                    if !self.pass_from_server(message, link, channel) {
                         break Some(ShellError::new("shell_protocol", "unreadable message from the server"));
                     }
                 }
@@ -378,7 +409,7 @@ impl Relay {
     }
 
     /// One message from the server; false when it is not the protocol's.
-    fn pass_from_server(&self, message: Value, channel: &Channel) -> bool {
+    fn pass_from_server(self: &Arc<Self>, message: Value, link: &Arc<Link>, channel: &Channel) -> bool {
         let id = match message.get("id").map(Value::as_u64) {
             Some(None) => return false,
             Some(id) => id,
@@ -392,6 +423,10 @@ impl Relay {
                 } else {
                     Kind::Call
                 };
+                if kind == Kind::Call && shell::row(method).is_some_and(|row| row.from == Origin::Server) {
+                    self.answer_server(link, server_id, method.to_owned(), &message);
+                    return true;
+                }
                 if !allowed(method, kind) {
                     let error = ShellError::new("shell_unknown_method", format!("{method} is not a server-to-shell {kind:?} row"));
                     self.pass_to_server(&failure(server_id, &error));
