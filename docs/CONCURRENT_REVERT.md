@@ -18,6 +18,28 @@ the current foreign bytes and stores the proposed bytes outside normal revision
 history. Nonconflicting paths still publish. Tool results, Cursor completion and
 conversation Revert/Redo report a partial outcome with the conflicting paths.
 
+Two operations that changed the same place of a text differently are such a
+conflict too: the text the first one published stays, the second one's text is
+kept as the proposal. The same place means:
+
+- both changed one word (a number with its points is one word), or their
+  replaced or deleted texts overlap: `n = 1` made `n = 2` and `n = 3`; a line
+  rewritten by one and deleted by the other;
+- both added different text at one point inside a line, or one added text
+  directly beside a word on the line that the other changed: `return compute(1)`
+  and `return other(2)` from `return 1`;
+- one deleted the file and the other changed its text, in either order.
+
+Different words of a line merge, and so do whole lines added at one point or
+beside a changed line. The same change by both is in the text once and stays
+until both are undone. An operation undone since the base was taken is no
+change: publishing after the undo gives what undoing after the publication
+gives. The decision is made at the publication
+(`native/ledger-core/src/text/merge.rs`) and is never repeated when a ledger is
+read, so texts mixed by a release up to v2.0.16 stay as they are stored. A Redo
+is not checked: redoing an operation whose place another one changed after the
+Undo still shows both texts.
+
 ## Execution and persistence
 
 The native ledger `devryan-ledger` (`packages/harness-runtime/native/ledger`,

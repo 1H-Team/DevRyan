@@ -60,7 +60,7 @@ use crate::node::fs::{
     self as nfs, Data, Flags, MkdirOptions, RmOptions, Stats, WriteOptions, constants,
 };
 use crate::node::{code_of, odb};
-use crate::objects::{Io, create_view_materializer, mutation_stat_stamp};
+use crate::objects::{Io, bytes_for, create_view_materializer, mutation_stat_stamp};
 use crate::store::{ChangeStore, Collect, StoreOptions, Values, open_change_store};
 use crate::value::{Obj, W, to_js_string, to_number, truthy};
 use crate::{Ret, WPromise};
@@ -3321,9 +3321,125 @@ struct Proposal<'a> {
     entry: &'a W,
     doc: &'a W,
     whole_by_complexity: bool,
+    /// The change is in the same place of the text as another one
+    /// (`merge_text`; not the JavaScript's).
+    same_place: bool,
+}
+
+/// `Ledger::merge_text`'s answer: a conflict, or what `record_file` is given.
+enum TextMerge {
+    Conflict,
+    Runs {
+        current: Option<Rc<Vec<core_text::Run>>>,
+        merged: Option<Vec<core_text::Run>>,
+    },
+}
+
+/// `merge_text`'s input: the document, the base row's and the new entry, and
+/// the runs the view was made from.
+struct TextChange<'a> {
+    doc: &'a W,
+    before: &'a W,
+    entry: &'a W,
+    before_runs: &'a Rc<Vec<core_text::Run>>,
+    disabled: &'a HashSet<JsStr>,
+    whole_by_complexity: bool,
 }
 
 impl Ledger {
+    /// Merges a publication's text into a document others changed since its
+    /// base, or finds that both changed the same place
+    /// (`ledger_core::text::merge`; the JavaScript mixed the two). It is
+    /// decided here, at the publication, and never again when the ledger is
+    /// read. An unchanged document costs one walk over its runs, which
+    /// `record_file` then does not read again.
+    // port: inline await (awaited where it is called)
+    async fn merge_text(
+        self: &Rc<Self>,
+        ctx: &Ctx,
+        repo: &Repo,
+        snapshot: &Option<Repo>,
+        snapshot_inactive: &Rc<RefCell<Option<Rc<HashSet<JsStr>>>>>,
+        operation: &W,
+        change: TextChange<'_>,
+    ) -> Result<TextMerge, W> {
+        let TextChange {
+            doc,
+            before,
+            entry,
+            before_runs,
+            disabled,
+            whole_by_complexity,
+        } = change;
+        let plain = TextMerge::Runs {
+            current: None,
+            merged: None,
+        };
+        // Whole content is `conflict`'s.
+        if !truthy(doc)
+            || whole_by_complexity
+            || truthy(&entry.get("whole"))
+            || truthy(&before.get("whole"))
+            || seq(&hash_or_null(before), &hash_or_null(entry))
+        {
+            return Ok(plain);
+        }
+        let id = doc.get("id");
+        let current = self.runs_for(ctx, repo, &id).await?;
+        // An operation of the base that was undone since is no change of
+        // another one: publishing after the undo gives what undoing after the
+        // publication gives. So it counts as active here.
+        let mut inactive = disabled.clone();
+        let base_inactive = snapshot_inactive.borrow().clone();
+        if !inactive.is_empty()
+            && let (Some(snapshot), Some(base_inactive)) = (snapshot, base_inactive)
+        {
+            for run in self.runs_for(ctx, snapshot, &id).await?.iter() {
+                for owner in run.owner.iter().chain(&run.deleted_by) {
+                    if !base_inactive.contains(owner) {
+                        inactive.remove(owner);
+                    }
+                }
+            }
+        }
+        let base: Vec<&core_text::Run> = before_runs.iter().collect();
+        let since = core_text::changed_since(&current, &base, &inactive);
+        if matches!(since, core_text::Since::Nothing) {
+            return Ok(TextMerge::Runs {
+                current: Some(current),
+                merged: None,
+            });
+        }
+        if self
+            .revisions_for(ctx, repo, &id)
+            .await?
+            .iter()
+            .any(|revision| truthy(&revision.get("binary")))
+        {
+            return Ok(plain);
+        }
+        let core_text::Since::Changed(concurrent) = since else {
+            // Nothing says where the others' changes are.
+            return Ok(TextMerge::Conflict);
+        };
+        let bytes = bytes_for(&repo.objects(), &entry.get("hash")).await?;
+        let merged = concurrent.merge(
+            &current,
+            &base,
+            &bytes,
+            &to_js_string(&operation.get("id")),
+            &inactive,
+            core_text::MUTATION_HUNK_WORK_BUDGET,
+        );
+        Ok(match merged {
+            core_text::Merged::Conflict => TextMerge::Conflict,
+            core_text::Merged::Runs(runs) => TextMerge::Runs {
+                current: Some(current),
+                merged: Some(runs),
+            },
+        })
+    }
+
     /// `conflict(file, from, entry, doc, wholeByComplexity)` of the
     /// publication transaction: an async arrow resolving whether the change
     /// is withheld (it is then pushed to `conflicts`).
@@ -3338,12 +3454,13 @@ impl Ledger {
     ) -> Result<bool, W> {
         let promise = {
             let (ledger, ctx, repo) = (self.clone(), ctx.clone(), repo.clone());
-            let (file, from, entry, doc, whole_by_complexity) = (
+            let (file, from, entry, doc, whole_by_complexity, same_place) = (
                 proposal.file.to_owned(),
                 proposal.from.clone(),
                 proposal.entry.clone(),
                 proposal.doc.clone(),
                 proposal.whole_by_complexity,
+                proposal.same_place,
             );
             let destination = published
                 .get(&file)
@@ -3372,14 +3489,17 @@ impl Ledger {
                 let destination_taken = moved_away
                     && truthy(&destination)
                     && !seq(&destination.get("path"), &current.get("path"));
+                // Another operation deleted the text this one changed (the
+                // JavaScript brought the file back and named nothing).
+                let deleted = truthy(&before) && matches!(current, W::Null);
                 let content = changes_content
-                    && (whole || !truthy(&entry))
+                    && (whole || !truthy(&entry) || deleted)
                     && !seq(&hash_or_null(&current), &hash_or_null(&before))
                     && !seq(&current.get("hash"), &entry.get("hash"));
                 let mode = changes_mode
                     && !same_permissions(&current, &before)
                     && !same_permissions(&current, &entry);
-                if !(source_moved || destination_taken || content || mode) {
+                if !(source_moved || destination_taken || content || mode || same_place) {
                     return Ok(Resolution::Value(W::Null));
                 }
                 let mut value = vec![
@@ -3659,6 +3779,7 @@ impl Ledger {
                     entry,
                     doc: &candidate_doc,
                     whole_by_complexity,
+                    same_place: false,
                 };
                 if ledger
                     .conflict(&ctx, &repo, &published, proposal, &mut conflicts)
@@ -3680,6 +3801,41 @@ impl Ledger {
                 } else {
                     Rc::new(Vec::new())
                 };
+                let change = TextChange {
+                    doc: &doc,
+                    before: &from.get("entry"),
+                    entry,
+                    before_runs: &before_runs,
+                    disabled: &disabled,
+                    whole_by_complexity,
+                };
+                let (current, merged) = match ledger
+                    .merge_text(
+                        &ctx,
+                        &repo,
+                        &collected.snapshot,
+                        &snapshot_inactive,
+                        &operation,
+                        change,
+                    )
+                    .await?
+                {
+                    TextMerge::Runs { current, merged } => (current, merged),
+                    TextMerge::Conflict => {
+                        let proposal = Proposal {
+                            file,
+                            from: &from,
+                            entry,
+                            doc: &candidate_doc,
+                            whole_by_complexity,
+                            same_place: true,
+                        };
+                        ledger
+                            .conflict(&ctx, &repo, &published, proposal, &mut conflicts)
+                            .await?;
+                        continue;
+                    }
+                };
                 let updated = ledger
                     .record_file(
                         &ctx,
@@ -3694,6 +3850,8 @@ impl Ledger {
                             base_entry: from.get("entry"),
                             base_path: from.get("path"),
                             whole_by_complexity: Some(truthy(&doc) && whole_by_complexity),
+                            current,
+                            merged,
                         },
                     )
                     .await?;
@@ -3712,6 +3870,7 @@ impl Ledger {
                     entry: &W::Null,
                     doc: &doc,
                     whole_by_complexity: false,
+                    same_place: false,
                 };
                 if ledger
                     .conflict(&ctx, &repo, &published, proposal, &mut conflicts)
@@ -3733,6 +3892,8 @@ impl Ledger {
                             base_entry: W::Undefined,
                             base_path: W::Undefined,
                             whole_by_complexity: None,
+                            current: None,
+                            merged: None,
                         },
                     )
                     .await?;

@@ -1261,6 +1261,11 @@ struct RecordInput {
     base_path: W,
     /// `wholeByComplexity` (`undefined`: decided by `complexityWhole`).
     whole_by_complexity: Option<bool>,
+    /// The document's runs, where the caller has read them already.
+    current: Option<Rc<Vec<Run>>>,
+    /// The document's next runs where a publication merged them with what
+    /// others changed meanwhile (`Ledger::merge_text`; not the JavaScript's).
+    merged: Option<Vec<Run>>,
 }
 
 /// `{ entries, bytes }`.
@@ -1417,6 +1422,8 @@ impl Ledger {
                 base_entry,
                 base_path,
                 whole_by_complexity,
+                current,
+                merged,
             } = input;
             // A new document's id was just generated, so it has no stored
             // revisions or runs.
@@ -1461,11 +1468,16 @@ impl Ledger {
                         || std::str::from_utf8(bytes).is_err();
                 }
                 if !binary && let Some(bytes) = bytes {
-                    let before = ledger.runs_for(&ctx, &repo, &id).await?;
+                    let before = match current {
+                        Some(runs) => runs,
+                        None => ledger.runs_for(&ctx, &repo, &id).await?,
+                    };
                     let runs = if matches!(operation, W::Null) {
                         let mut baseline = to_js_string(&id);
                         baseline.push_str(":baseline");
                         core_text::initial_mutation_runs(&bytes, &baseline)
+                    } else if let Some(merged) = merged {
+                        merged
                     } else {
                         let base = match &before_runs {
                             Some(runs) => runs.iter().collect(),
@@ -1831,6 +1843,8 @@ impl Attempt {
                             base_entry: W::Undefined,
                             base_path: W::Undefined,
                             whole_by_complexity: None,
+                            current: None,
+                            merged: None,
                         },
                     )
                     .await?;

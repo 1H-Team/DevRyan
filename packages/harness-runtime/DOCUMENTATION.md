@@ -3159,13 +3159,25 @@ adoption in `views.rs` and `materialize` in `restore.rs`):
   inputs, each file reused by its stamp or inspected, then under the lock
   the touched files reconciled, renames checked, every change recorded by
   `recordFile` (with the base entry, path and runs the view was made from)
-  or withheld as a conflict, the receipt written, and `materialize`
+  or withheld as a conflict (whole content, or a text whose same place
+  another operation changed: `merge_text`, below), the receipt written, and
+  `materialize`
   (`materializationTargets` in full, the intent committed with the lease
   `published`, then `recover`; snapshot reads answer from the tree before
   the intent while it is applied, `materializing`). A control or read-only
   lease publishes an empty operation and its reviewed tool effect
   (`stageEffect`, `reviewedToolEffect`). `onChange` is called after the
   commit.
+- **The same place of a text** (not the JavaScript's, which mixed the two
+  changes letter by letter). `merge_text` compares the document's runs with
+  the base's (`ledger_core::text::changed_since`, one walk). If nothing
+  changed since, `recordFile` applies the text as before. Otherwise
+  `Concurrent::merge` gives the merged runs or a conflict, which `conflict`
+  names like a whole-content one; `text/merge.rs` states the line and
+  `docs/CONCURRENT_REVERT.md` its examples. Stored rows and readers are
+  unchanged. `native/ledger-core/tests/merge.rs` holds the cases and the
+  random operations, `lib/session-mutations.same-place.test.js` the product's
+  surface.
 - **Cleanup.** `cleanupLease`: the termination receipt verified
   (`readSessionExecutionReceipt`, Unix path), a published process lease's
   untouched view parked as a standby (`parkView`), otherwise removed, the

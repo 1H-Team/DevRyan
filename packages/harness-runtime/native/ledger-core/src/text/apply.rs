@@ -249,6 +249,20 @@ struct Visit {
     ancestors: Option<(Arc<[Range]>, usize)>,
 }
 
+/// One hunk of a publication: `removed` bytes of the base text at `start`
+/// become `inserted`.
+pub(super) struct Edit {
+    pub start: i64,
+    pub removed: i64,
+    pub inserted: Vec<u8>,
+    /// Ranges outside the base that the hunk replaces too: what others wrote
+    /// there since (`merge`; the JavaScript has none).
+    pub over: Vec<Range>,
+    /// The run (id and start) an insertion goes before, where its base
+    /// position gives a later place (`merge`; the JavaScript has none).
+    pub before: Option<(JsStr, i64)>,
+}
+
 /// `applyMutationText(runs, base, after, operationID, { hunkBudget })`.
 /// `base` is the base revision's runs (the product passes
 /// `visibleMutationRuns(runs, disabled)`), `after` the new text.
@@ -259,14 +273,13 @@ pub fn apply_mutation_text(
     operation_id: &JsStr,
     hunk_budget: f64,
 ) -> Vec<Run> {
-    let mut state = Runs {
-        arena: runs.to_vec(),
-        result: (0..runs.len()).collect(),
-        by_id: HashMap::new(),
-    };
-    for (handle, run) in runs.iter().enumerate() {
-        state.by_id.entry(run.id.clone()).or_default().push(handle);
-    }
+    let edits = edits_of(runs.len(), base, after, hunk_budget);
+    apply_edits(runs, base, &edits, operation_id)
+}
+
+/// The hunks that make the base's text `after`; `runs` is the length of the
+/// run list they will be applied to, which the budget counts.
+pub(super) fn edits_of(runs: usize, base: &[&Run], after: &[u8], hunk_budget: f64) -> Vec<Edit> {
     let base_text: Vec<u8> = base
         .iter()
         .flat_map(|run| run.text.iter().copied())
@@ -280,11 +293,11 @@ pub fn apply_mutation_text(
                 && (*index == 0 || !matches!(changes[index - 1].kind, DELETE | INSERT))
         })
         .count();
-    if hunks > 1 && (hunks * (state.result.len() + base.len())) as f64 > hunk_budget {
+    if hunks > 1 && (hunks * (runs + base.len())) as f64 > hunk_budget {
         changes = coalesce_changes(changes);
     }
+    let mut edits = Vec::new();
     let mut offset = 0i64;
-    let mut index = 0usize;
     let mut i = 0usize;
     while i < changes.len() {
         if changes[i].kind == EQUAL {
@@ -292,17 +305,49 @@ pub fn apply_mutation_text(
             i += 1;
             continue;
         }
-        let (mut removed, mut inserted) = (Vec::new(), Vec::new());
+        let mut edit = Edit {
+            start: offset,
+            removed: 0,
+            inserted: Vec::new(),
+            over: Vec::new(),
+            before: None,
+        };
         while i < changes.len() && changes[i].kind != EQUAL {
             if changes[i].kind == DELETE {
-                removed.extend_from_slice(&changes[i].text);
+                edit.removed += changes[i].text.len() as i64;
             } else {
-                inserted.extend_from_slice(&changes[i].text);
+                edit.inserted.extend_from_slice(&changes[i].text);
             }
             i += 1;
         }
-        let (left, right) = anchor_at(base, offset);
-        let ranges = base_range(base, offset, removed.len() as i64);
+        offset += edit.removed;
+        edits.push(edit);
+    }
+    edits
+}
+
+/// The runs after `edits`, in the base's order and not overlapping, are made
+/// on them by the operation: the second half of `applyMutationText`.
+pub(super) fn apply_edits(
+    runs: &[Run],
+    base: &[&Run],
+    edits: &[Edit],
+    operation_id: &JsStr,
+) -> Vec<Run> {
+    let mut state = Runs {
+        arena: runs.to_vec(),
+        result: (0..runs.len()).collect(),
+        by_id: HashMap::new(),
+    };
+    for (handle, run) in runs.iter().enumerate() {
+        state.by_id.entry(run.id.clone()).or_default().push(handle);
+    }
+    let mut index = 0usize;
+    for edit in edits {
+        let (start, removed) = (edit.start, edit.removed);
+        let (left, right) = anchor_at(base, start);
+        let mut ranges = base_range(base, start, removed);
+        ranges.extend(edit.over.iter().cloned());
         let mut covered: HashSet<Range> = HashSet::new();
         for range in &ranges {
             visit(&mut state, &mut covered, range, operation_id);
@@ -314,14 +359,14 @@ pub fn apply_mutation_text(
             .filter(|range| seen.insert((*range).clone()))
             .cloned()
             .collect();
-        if !inserted.is_empty() {
+        if !edit.inserted.is_empty() {
             if let Some(left) = &left {
                 state.split_at(&left.id, left.offset);
             }
             if let Some(right) = &right {
                 state.split_at(&right.id, right.offset);
             }
-            let boundary = removed.is_empty()
+            let boundary = removed == 0
                 && left.as_ref().is_some_and(|left| {
                     right
                         .as_ref()
@@ -341,18 +386,27 @@ pub fn apply_mutation_text(
                     found + 1
                 });
             }
-            let at = at.unwrap_or(state.result.len());
+            let mut at = at.unwrap_or(state.result.len());
+            if let Some((id, start)) = &edit.before
+                && let Some(before) = state.position(id, |run| run.start == *start)
+            {
+                at = at.min(before);
+            }
             let mut id = operation_id.clone();
             id.push_str(&format!(":{index}"));
             index += 1;
-            let mut created = Run::new(id.clone(), 0, inserted, Some(operation_id.clone()));
+            let mut created = Run::new(
+                id.clone(),
+                0,
+                edit.inserted.clone(),
+                Some(operation_id.clone()),
+            );
             created.replaces = Arc::from(direct);
             let handle = state.arena.len();
             state.arena.push(created);
             state.result.insert(at, handle);
             state.by_id.insert(id, vec![handle]);
         }
-        offset += removed.len() as i64;
     }
     state
         .result

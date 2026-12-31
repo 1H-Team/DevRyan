@@ -143,6 +143,8 @@ impl Ledger {
                             base_entry: W::Undefined,
                             base_path: W::Undefined,
                             whole_by_complexity: None,
+                            current: None,
+                            merged: None,
                         },
                     )
                     .await?;

@@ -35,6 +35,7 @@
 
 mod ancestry;
 mod apply;
+mod merge;
 mod rows;
 
 use std::collections::HashSet;
@@ -47,6 +48,7 @@ pub use ancestry::{
     minimize_mutation_ancestry_now,
 };
 pub use apply::{MUTATION_DIFF_WORK_BUDGET, MUTATION_HUNK_WORK_BUDGET, apply_mutation_text};
+pub use merge::{Concurrent, Merged, Since, changed_since};
 pub use rows::{
     ANCESTRY_COMPACTED, BASELINE_COMPACTED, BASELINE_PAGE, LoadError, MUTATION_RUN_CHUNK,
     MarkerTypeError, RowError, SavePlan, ancestry_format, ancestry_format_page, baseline_marker,
