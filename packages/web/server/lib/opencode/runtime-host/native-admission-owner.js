@@ -1239,7 +1239,7 @@ export function createNativeAdmissionOwner(options) {
   // Snapshot restores the exact HTTP principal/prompt context on reverse RPC.
   const queuedAdmissionEntry = input => [...active.values()].find(entry=>(entry.accepted||entry.commandDerivation)&&entry.queuedAdmission
     &&input.item?.type==='user'&&input.item.delivery==='queue'&&entry.directory===input.directory&&entry.permit.sessionID===input.sessionID&&entry.messageID===input.messageID
-    &&entry.queuedAdmission.itemHash===recoveredInputHash(input.item)
+    &&entry.queuedAdmission.itemHash===recoveredInputHash({type:input.item.type,delivery:input.item.delivery,payload:input.item.payload})
     &&stable(entry.metadata)===stable(input.item?.payload?.metadata)&&(entry.accepted?.request?.delivery??entry.commandDerivation?.invocation.delivery)==='queue'
     &&(entry.finalText??entry.accepted?.request.text??entry.commandDerivation?.prompt?.text)===input.item?.payload?.text);
   const commitQueuedAdmission = async input => {

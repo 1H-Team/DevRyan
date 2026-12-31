@@ -1078,7 +1078,7 @@ test('queued primary callback belongs to the exact committed item and original c
     await rpc('verifyAccepted',{permit,accepted:{phase:'preflight',item:{sessionID:input.sessionID,id:input.messageID,item}}});
     await expect(rpc('queuedAdmissionCommitted',{...input,item:{...item,payload:{...item.payload,files:[]}}})).rejects.toMatchObject({code:'native_queued_admission_unverified'});
     await caller.run('reverse-rpc',()=>Promise.all([rpc('queuedAdmissionCommitted',input),rpc('queuedAdmissionCommitted',input)]));
-    await rpc('queuedDeliveryAuthorized',input);expect(calls).toBe(1);
+    await rpc('queuedDeliveryAuthorized',{...input,item:{id:input.messageID,...item}});expect(calls).toBe(1);
   }));
   await owner.assertQueuedPromptReconciled(input);
   current={...current,anchorID:'msg_newObjective'};
