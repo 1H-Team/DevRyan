@@ -25,3 +25,5 @@ export const unpublishedShellMessage=({code,exitCode}={})=>`The command ended wi
 /** The output of an ended command whose files were refused, with the reason once. */
 export const unpublishedShellOutput=({output,exitCode})=>typeof output==='string'&&output.includes(UNPUBLISHED)?output
  :`${output?`${output}\n\n`:''}${unpublishedShellMessage({exitCode})}`;
+/** The same for a command that was stopped. */
+export const stoppedShellMessage='The command was stopped before it ended. Any files it changed were not brought into the project, and its working copy was removed.';

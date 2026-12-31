@@ -16,7 +16,7 @@ import { ExecutionBatch, PlanReadAdvisory, StartResult, modelFacingRefusal } fro
 import type { ExecutionRpc, ExecutionSpecification } from './worker-protocol.js';
 import { createNativeReadGuard, projectPathForView } from './execution-read-guard.js';
 import { HostRefusal, refuseHost } from './host-refusal.js';
-import { unpublishedShellMessage } from './native-shell-completion.js';
+import { stoppedShellMessage, unpublishedShellMessage } from './native-shell-completion.js';
 import { lookupReviewedSkillResourcePath, readReviewedSkillResource, type SkillResourceSnapshot } from './reviewed-skills.js';
 import type { RegistrationOrigin } from './registration-origin.js';
 
@@ -452,10 +452,12 @@ export function createExecutionRouting(options: { readonly rpc: ExecutionRpc; re
                     ...(event.requiredCheckHints ? { requiredCheckHints: event.requiredCheckHints } : {}),
                     ...(event.artifacts ? { artifacts: event.artifacts } : {}),
                     ...(event.error?.code ? { code: event.error.code } : {}), ...(event.error?.metadata ? { errorMetadata: event.error.metadata } : {}) });
-                // The process itself ended normally. The native shell gets its real exit code and, as the last output, why
-                // the files are missing: a background command has no other place to say so.
-                if (!event.ok && !readOnly && event.receipt && unpublished(event.receipt)) {
-                  Queue.offerUnsafe(output, Buffer.from(`\n\n${unpublishedShellMessage({ code: event.error?.code, exitCode: event.receipt.exitCode })}`));
+                // The process is confirmed ended, but its files were not taken. The native shell gets its real exit code and,
+                // as the last output, why: a background command has no other place to say so.
+                if (!event.ok && !readOnly && event.receipt?.terminated && event.receipt.confined) {
+                  const why = event.error?.code === 'command_deadline_exceeded' ? shellFailureMessage({ code: event.error.code, errorMetadata: event.error.metadata })
+                    : event.receipt.cancelled ? stoppedShellMessage : unpublishedShellMessage({ code: event.error?.code, exitCode: event.receipt.exitCode });
+                  Queue.offerUnsafe(output, Buffer.from(`\n\n${why}`));
                   yield* Queue.end(output); yield* Deferred.succeed(exit, ExitCode(event.receipt.exitCode));
                   break;
                 }

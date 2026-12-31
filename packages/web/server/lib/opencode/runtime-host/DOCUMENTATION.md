@@ -1788,9 +1788,13 @@ start (`startedReadOnly`) and still return their result. Undoing the
 command's own prompt removes its policy and refuses the publication, as do a Stop, a
 hold, a changed admission revision, another directory and lost access.
 
+The end of a call that ran while the person steered is taken without tracking it: its
+message is no longer the record's, but its result stands (`observeTool`, `tool_after`).
+Its start (`tool_before`) under the earlier message stays refused.
+
 When a command ended by itself but its files are refused, the controller gives the
 native shell the real exit code and appends the reason to its output
-(`unpublishedShellMessage`), so the tool error, the background notice and the page say
+(`unpublishedShellMessage`; `stoppedShellMessage` after a Stop), so the tool error, the background notice and the page say
 the same. The refusal cancels the lease and removes the private view: nothing is left
 to recover, unlike a partial publication, which retains the proposed contents.
 

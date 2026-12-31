@@ -3,3 +3,4 @@ export function nativeShellNotice(input:{readonly id:string;readonly state:strin
 export function nativeShellJobNotice(job:{readonly id:string;readonly status:string;readonly title?:string;readonly output?:string;readonly error?:string},noticesAhead?:boolean):string;
 export function unpublishedShellMessage(input?:{readonly code?:string;readonly exitCode?:number}):string;
 export function unpublishedShellOutput(input:{readonly output?:string;readonly exitCode?:number}):string;
+export const stoppedShellMessage:string;
