@@ -1,8 +1,9 @@
 import { isNativeStatusRecord } from '../../../../../shared-runtime/lib/native-message-status.js';
 import { currentObjectiveUser, isNativeCompactionRecord } from '@devryan/harness-runtime/lib/objective-identity.js';
 
-/** Metadata locates a job; only the current ledger and real receipt prove it. */
-export function createNativeShellContinuationVerifier({ runtime, getShellJobReceipt }) {
+/** Metadata locates a job; only the current ledger and real receipt prove it.
+ * `readMessage` reads one message of the session by its ID, or null: the observation ends at the record's own prompt. */
+export function createNativeShellContinuationVerifier({ runtime, getShellJobReceipt, readMessage }) {
   return async (record, observation, targetUserID) => {
     const session = observation?.session, messages = observation?.messages;
     if (observation?.complete !== true || session?.id !== record.sessionID || session.directory !== record.directory
@@ -35,11 +36,18 @@ export function createNativeShellContinuationVerifier({ runtime, getShellJobRece
       // history, so an undone one proves nothing. The step itself always runs as the record says, never as that prompt did.
       const promptIndex = messages.findIndex(message => message.info.id === lease.scope.userMessageID);
       const sourceIndex = messages.findIndex(message => message.info.id === lease.scope.messageID);
-      const source = messages[sourceIndex];
-      if (promptIndex < 0 || messages[promptIndex].info.role !== 'user' || isNativeStatusRecord(messages[promptIndex])
-        || sourceIndex <= promptIndex || sourceIndex >= messages.indexOf(user) || source.info.role !== 'assistant'
-        || source.info.parentID !== lease.scope.userMessageID || source.turnOwnership?.source !== 'native-sequence'
-        || source.turnOwnership.userMessageID !== lease.scope.userMessageID
+      // What the observation does not hold is older than all of it, at any distance, so it is read by its ID. The ledger took the
+      // command only under its native parent, and history before the present end never changes: nothing else is walked for it.
+      if (promptIndex >= 0 && sourceIndex <= promptIndex || sourceIndex >= messages.indexOf(user)) return null;
+      const read = async id => {
+        const message = await readMessage({ ...scope, messageID: id });
+        return message?.info?.id === id && message.info.sessionID === record.sessionID ? message : undefined;
+      };
+      const prompt = promptIndex >= 0 ? messages[promptIndex] : await read(lease.scope.userMessageID);
+      const source = sourceIndex >= 0 ? messages[sourceIndex] : await read(lease.scope.messageID);
+      if (prompt?.info.role !== 'user' || isNativeStatusRecord(prompt) || source?.info.role !== 'assistant'
+        || sourceIndex >= 0 && (source.info.parentID !== lease.scope.userMessageID || source.turnOwnership?.source !== 'native-sequence'
+          || source.turnOwnership.userMessageID !== lease.scope.userMessageID)
         || !source.parts?.some(part => part.type === 'tool' && part.callID === lease.scope.callID && part.tool === 'bash'
           && ['completed', 'error'].includes(part.state?.status))) return null;
       shell = true;

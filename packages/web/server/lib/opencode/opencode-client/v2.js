@@ -791,7 +791,8 @@ export const createV2Backend = (deps) => {
     },
     /**
      * One v1 record. A compaction's summary assistant is addressed as
-     * `<mid>:summary`. Assistant ownership comes from the native sequence.
+     * `<mid>:summary`. Assistant ownership comes from the native sequence;
+     * `withoutTurn` reads the row alone, however old it is, and proves none.
      */
     async message(sessionID, messageID, options = {}) {
       const summary = typeof messageID === 'string' && messageID.endsWith(':summary');
@@ -805,7 +806,7 @@ export const createV2Backend = (deps) => {
       // Native message Info omits seq. Read through its preceding parent in
       // the unfiltered sequence rather
       // than reconstructing a turn from timestamps or a filtered user index.
-      const rows = isRecord(row) && (row.type === 'assistant' || row.type === 'shell')
+      const rows = options.withoutTurn !== true && isRecord(row) && (row.type === 'assistant' || row.type === 'shell')
         ? await readAllMessageRows(sessionID, options, 'sessions.message', baseID) : [row];
       const record = projectMessagePage(rows, context).records.find((candidate) => candidate.info.id === messageID);
       if (record) return record;

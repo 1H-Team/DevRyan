@@ -30,11 +30,12 @@ function fixture() {
     receipt: { terminated: true, confined: true },
   }]));
   let reads = 0;
+  const stored = {}, readMessage = async ({ messageID }) => stored[messageID] ?? null;
   const state = { revision: 4, held: false, reverting: false };
   const verifier = createNativeShellContinuationVerifier({ runtime: { nativeAdmissionState: async () => {
     reads++; return { ...state };
-  } }, getShellJobReceipt: async ({ jobID }) => proofs[jobID] ?? {} });
-  return { record, observation, proofs, state, verifier, reads: () => reads };
+  } }, getShellJobReceipt: async ({ jobID }) => proofs[jobID] ?? {}, readMessage });
+  return { record, observation, proofs, state, stored, verifier, reads: () => reads };
 }
 
 it('proves multiple background jobs across compaction with receipts from the same objective', async () => {
@@ -74,11 +75,11 @@ it('fails closed when a hold races the receipt read or current-generation eviden
   const f = fixture();
   const verify = createNativeShellContinuationVerifier({
     runtime: { nativeAdmissionState: async () => ({ revision: f.state.revision++, held: false }) },
-    getShellJobReceipt: async ({ jobID }) => f.proofs[jobID],
+    getShellJobReceipt: async ({ jobID }) => f.proofs[jobID], readMessage: async () => null,
   });
   expect(await verify(f.record, f.observation, 'msg_tail')).toBeNull();
   const missing = createNativeShellContinuationVerifier({ runtime: { nativeAdmissionState: async () => f.state },
-    getShellJobReceipt: async () => { throw new Error('execution_reverted'); } });
+    getShellJobReceipt: async () => { throw new Error('execution_reverted'); }, readMessage: async () => null });
   await expect(missing(f.record, f.observation, 'msg_tail')).rejects.toThrow('execution_reverted');
 });
 
@@ -129,6 +130,37 @@ describe('a command of an earlier prompt that ends after a later one', () => {
   });
 });
 
+describe('a command from before the observed part of the history', () => {
+  const old = () => {
+    const f = fixture();
+    Object.assign(f.stored, { msg_anchor: user('msg_anchor'), msg_first: assistant('msg_first', 'msg_anchor', 'call_first') });
+    // One message read alone carries no proof of its turn; the ledger took the command only with one.
+    delete f.stored.msg_first.turnOwnership; delete f.stored.msg_first.info.parentID;
+    f.record.anchorID = 'msg_later';
+    f.observation.messages = [user('msg_later'), { ...assistant('msg_answer', 'msg_later'), parts: [] },
+      user('msg_shell1', { source: 'shell', jobID: 'job_1', shellID: 'job_1' })];
+    return f;
+  };
+  it('is proved by its prompt and its call, each read by its ID', async () => {
+    const f = old();
+    expect(await f.verifier(f.record, f.observation, 'msg_shell1')).toEqual({ kind: 'native-shell' });
+  });
+  it.each([
+    ['the prompt was undone', f => { delete f.stored.msg_anchor; }],
+    ['the call was undone', f => { delete f.stored.msg_first; }],
+    ['only its call is old', f => { f.observation.messages.unshift(user('msg_anchor')); }],
+    ['the read answers with another message', f => { f.stored.msg_first = { ...f.stored.msg_first, info: { ...f.stored.msg_first.info, id: 'msg_other' } }; }],
+    ['the message belongs to another session', f => { f.stored.msg_first.info.sessionID = 'ses_other'; }],
+    ['the prompt is a reply', f => { f.stored.msg_anchor.info.role = 'assistant'; }],
+    ['the reply holds another call', f => { f.stored.msg_first.parts[0].callID = 'call_other'; }],
+    ['the call is no command', f => { f.stored.msg_first.parts[0].tool = 'write'; }],
+    ['the call has not ended', f => { f.stored.msg_first.parts[0].state.status = 'running'; }],
+  ])('proves nothing when %s', async (_name, change) => {
+    const f = old(); change(f);
+    expect(await f.verifier(f.record, f.observation, 'msg_shell1')).toBeNull();
+  });
+});
+
 it("a command that ends after a reply core continued by itself is proved from the message that reply answered", async () => {
   const f = fixture();
   f.observation.messages = [user('msg_anchor'), assistant('msg_first', 'msg_anchor', 'call_first'), user('msg_core'),
@@ -163,12 +195,14 @@ it('the step of an earlier command runs under the later prompt, with its limits,
     primaryRuntime: { readRecord: controller.readRecord, helloNative: hello, plugin: controller.plugin, adoptOwnedNativeContinuation: controller.adoptOwnedNativeContinuation } });
   const started = id => step({ permit: { token: 'permit' }, event: { type: 'session.step.started', durable: { seq: 1, aggregateID: 'ses_root' },
     data: { sessionID: 'ses_root', assistantMessageID: id, agent: model.agent, model: { providerID: model.providerID, id: model.modelID } } } });
-  const answer = async (prompt, id, variant, callID) => {
+  const answer = async (prompt, id, variant, callID, settles = true) => {
     await controller.admit({ sessionID: 'ses_root', directory: '/project', primary: true, executionGeneration: 2,
       body: { messageID: prompt, agent: model.agent, model: { providerID: model.providerID, modelID: model.modelID }, variant } });
     const message = reply(id, prompt, variant, callID), { completed } = message.info.time;
     delete message.info.time.completed; state.status = 'busy'; state.messages.push(user(prompt), message);
-    await started(id); message.info.time.completed = completed; state.status = 'idle';
+    await started(id); message.info.time.completed = completed;
+    if (!settles) return;
+    state.status = 'idle';
     await controller.observe({ type: 'session.status', properties: { sessionID: 'ses_root', status: { type: 'idle' } } });
     expect((await controller.readRecord('ses_root')).state).toBe('completed');
   };
@@ -186,6 +220,15 @@ it('the step of an earlier command runs under the later prompt, with its limits,
   expect(await started('msg_told')).toEqual({ tracked: true });
   expect(acknowledged.at(-1)).toBe('msg_shell1');
   expect(await controller.readRecord('ses_root')).toMatchObject({ anchorID: 'msg_later', activeUserID: 'msg_shell1', variant: 'low', state: 'observing', stepID: 'msg_told' });
+  // The other command ends while a third prompt is answered: core takes its notice into that turn.
+  Object.assign(next.info.time, { completed: 3 });
+  await answer('msg_third', 'msg_busy', 'low', undefined, false);
+  state.messages.push(user('msg_shell2', { source: 'shell', jobID: 'job_2', shellID: 'job_2' }));
+  Object.assign(f.proofs.job_2.lease.scope, { userMessageID: 'msg_anchor', messageID: 'msg_first', callID: 'call_first' });
+  expect(await ask('prepare', 'low')).toBe(true); expect(await ask('send', 'low')).toBe(true);
+  const during = reply('msg_during', 'msg_shell2', 'low'); delete during.info.time.completed; state.messages.push(during);
+  expect(await started('msg_during')).toEqual({ tracked: true });
+  expect(await controller.readRecord('ses_root')).toMatchObject({ anchorID: 'msg_third', activeUserID: 'msg_shell2', state: 'observing', stepID: 'msg_during' });
   // Stop on the later prompt: the next command of the earlier one starts nothing.
   await controller.control('ses_root', 'stop');
   await expect(ask('prepare', 'low')).rejects.toMatchObject({ code: 'native_stream_continuation_fenced' });

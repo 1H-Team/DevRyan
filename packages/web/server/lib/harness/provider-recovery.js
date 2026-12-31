@@ -20,7 +20,9 @@ export function createWebPrimaryRecoveryRuntime(options) {
     // Without this proof the notice of a background command that ended is never answered.
     verifyOwnedNativeContinuation: createNativeShellContinuationVerifier({
       runtime: { nativeAdmissionState: (input) => options.getSessionExecutionHost().runtime.nativeAdmissionState(input) },
-      getShellJobReceipt: (input) => options.getSessionExecutionHost().nativeShellJobReceipt(input) }),
+      getShellJobReceipt: (input) => options.getSessionExecutionHost().nativeShellJobReceipt(input),
+      readMessage: ({ sessionID, messageID, directory }) => (typeof options.openCodeClient === 'function' ? options.openCodeClient() : options.openCodeClient)
+        .sessions.message(sessionID, messageID, { directory, allowNotFound: true, withoutTurn: true, timeoutMs: 4000 }) }),
     classifyFailure: (error) => classifyManagedTaskFailure(`${error?.name ?? ''}: ${error?.data?.message ?? error?.message ?? ''}`),
     ...createPrimaryRecoveryManagedAdapter((request) => options.getManagedRuntime().handleRpc(request)),
     authorize: (record) => options.getMultiUserRuntime()?.canSessionTokenHashAccess(record.owner, record.sessionID) ?? false,
