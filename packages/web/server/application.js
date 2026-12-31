@@ -964,6 +964,7 @@ async function constructWebHost(options = {}) {
     recordDiagnostic: (payload) => harnessRuntime.record({ type: 'lifecycle', event: 'opencode_client', payload }),
     nativeArchive: () => nativeArchiveMigration,
     ...(nativeBundle ? {
+      launchDirectory: directory => nativeAuthorization.launchDirectory(directory),
       assertOpenLocation: directory => nativeAuthorization.assertOpenLocation(directory),
       withNativeWebOperation: (spec, action) => nativeRuntime.nativeOwner.withWebOperation(spec, action),
       removeNativeSession: (sessionID, options) => nativeRuntime.removeSession(sessionID, options),
@@ -1216,6 +1217,8 @@ async function constructWebHost(options = {}) {
     globalMessageStreamHub,
     getNativeRuntimeOwner: () => nativeRuntime,
     resolveRequestDirectory: (req) => resolveProjectDirectory(req),
+    launchDirectory: openCodeClientDeps.launchDirectory,
+    assertOpenLocation: openCodeClientDeps.assertOpenLocation,
     messageStreamEventFilter: (principal, entry) => multiUserRuntime?.filterEventForPrincipal(principal, entry),
     registerMessageStreamConnection: (principal, onRevoke) => multiUserRuntime?.registerConnection(principal, onRevoke),
     getSessionRevertCoordinator: () => capturedExecutions ? sessionExecutionHost.coordinator : undefined,

@@ -117,6 +117,15 @@ export function createNativeAuthorization({ locations, manifest, getRequestPrinc
       const resolved = path.resolve(directory);
       if (!isOpen(resolved)) await assertOpen(await fs.realpath(resolved).catch(() => resolved));
     },
+    /** The path this launch has for an open project that is asked for under another spelling: a link, another letter
+     * case, `/var` for `/private/var`. The controller compares the text. Any other directory comes back as given. */
+    launchDirectory: async directory => {
+      if (typeof directory !== 'string' || !path.isAbsolute(directory.trim())) return directory;
+      const resolved = path.resolve(directory.trim());
+      if (isOpen(resolved)) return resolved;
+      const real = await fs.realpath(resolved).catch(() => undefined);
+      return real !== undefined && isOpen(real) ? real : directory;
+    },
     captureManagedCatalogAuthorization: async session => {
       if (!session?.id || session.parentID || session.time?.archived || session.revert) throw fail('native_managed_catalog_scope_invalid');
       await detached(session); return () => detached(session);

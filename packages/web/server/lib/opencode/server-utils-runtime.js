@@ -145,6 +145,8 @@ export const createServerUtilsRuntime = (dependencies) => {
       getNativeRuntimeOwner: dependencies.getNativeRuntimeOwner,
       globalMessageStreamHub: dependencies.globalMessageStreamHub,
       resolveRequestDirectory: dependencies.resolveRequestDirectory,
+      launchDirectory: dependencies.launchDirectory,
+      assertOpenLocation: dependencies.assertOpenLocation,
       messageStreamEventFilter: dependencies.messageStreamEventFilter,
       getMessageStreamPrincipal: dependencies.getMessageStreamPrincipal,
       registerMessageStreamConnection: dependencies.registerMessageStreamConnection,

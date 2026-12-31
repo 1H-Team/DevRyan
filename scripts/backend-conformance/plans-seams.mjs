@@ -13,7 +13,7 @@ import { namedTexts } from './composition.mjs';
  */
 export const SEAM_PINS = Object.freeze([
   Object.freeze({ file: 'application.js', declaration: 'harnessTaskContext', digest: 'bebaa3017b2d4365', reason: 'the task-context host and every option the server passes it (classified above)' }),
-  Object.freeze({ file: 'application.js', declaration: 'openCodeClientDeps', digest: '155e94f11da939e1', reason: 'the clients\' deps (runtime identity, auth headers, projector, diagnostics, archive index, the native wrapper)' }),
+  Object.freeze({ file: 'application.js', declaration: 'openCodeClientDeps', digest: '8323015b10a879df', reason: 'the clients\' deps (runtime identity, auth headers, projector, diagnostics, archive index, the native wrapper)' }),
   Object.freeze({ file: 'application.js', declaration: 'openCodeClient', digest: '9098e82e32c585df', reason: 'the public client from those deps' }),
   Object.freeze({ file: 'application.js', declaration: 'getOpenCodeAuthHeaders', digest: '1d0feed3a1f3f725', reason: 'the auth headers come from the native runtime with a bundle (a fixed harness value here)' }),
   Object.freeze({ file: 'lib/opencode/runtime-host/native-runtime-owner.js', declaration: 'privileged', digest: 'c05e0a09a24c79c5', reason: 'the privileged client from the deps application.js passes as clientDependencies' }),

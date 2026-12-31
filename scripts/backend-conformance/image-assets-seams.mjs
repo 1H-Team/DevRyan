@@ -14,7 +14,7 @@ import { namedTexts } from './composition.mjs';
 // The route dependency ownsSession (application.js: multiUserRuntime.ownsSession?.bind(multiUserRuntime)) lies inside
 // the routeDependencies statement the application table already pins (composition-drift.mjs APPLICATION_TABLE).
 export const SEAM_PINS = Object.freeze([
-  Object.freeze({ file: 'application.js', declaration: 'openCodeClientDeps', digest: '155e94f11da939e1', reason: 'the client\'s deps (runtime identity, auth headers, projector, diagnostics, archive index, the native wrapper)' }),
+  Object.freeze({ file: 'application.js', declaration: 'openCodeClientDeps', digest: '8323015b10a879df', reason: 'the client\'s deps (runtime identity, auth headers, projector, diagnostics, archive index, the native wrapper)' }),
   Object.freeze({ file: 'application.js', declaration: 'openCodeClient', digest: '9098e82e32c585df', reason: 'the public client from those deps' }),
   Object.freeze({ file: 'application.js', declaration: 'getOpenCodeAuthHeaders', digest: '1d0feed3a1f3f725', reason: 'the auth headers come from the native runtime with a bundle (a fixed harness value here)' }),
   Object.freeze({ file: 'application.js', declaration: 'fsPromises', digest: '64dccf27632b2046', reason: 'the file system the runtime reads with (fs.promises)' }),

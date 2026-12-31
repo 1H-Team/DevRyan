@@ -2321,6 +2321,13 @@ the answer is yes.
 No request may make the controller open a location outside its launch: the failure is
 logged by OpenCode on standard output, which is the protocol pipe, and the host then ends
 the controller. The requester asks `assertOpenLocation` first (`native-authorization.js`).
+The controller compares paths as text, so another spelling of an open project (a link,
+another letter case, `/var` for `/private/var`) would end it too. The requester therefore
+sends `launchDirectory(directory)`, the path the launch has, in the header, the query and
+the body. Every requester needs both, also the browser facade's own one
+(`v2/facade-routes.js`). Answers carry the real path. The event streams come from the
+host's hub and open no location; DevRyan's client uses the global one, and a stream asked
+for one directory compares the path as given.
 Reads of stored sessions do not open a location and still work.
 
 A scheduled task of a project that is not open, or due while the runtime starts, stays due

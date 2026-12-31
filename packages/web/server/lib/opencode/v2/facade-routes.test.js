@@ -39,6 +39,21 @@ describe('gen-2 browser facade', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('its own requests ask before they open a location, and name an open project as its launch does', async () => {
+    const refusal = Object.assign(new Error('This project is not open'), { code: 'native_project_left_out', status: 409 });
+    const fetchImpl = vi.fn(async () => Response.json({ data: { project: { id: 'prj_a' } } }));
+    const { app, client } = setup({ fetchImpl, launchDirectory: async (directory) => (directory === '/link' ? '/workspace' : directory),
+      assertOpenLocation: async (directory) => { if (directory !== '/workspace') throw refusal; } });
+    // The saved approvals of a project start with its location.
+    const refused = await request(app).get('/api/permission/saved?directory=/left-out');
+    expect(refused.status).toBe(409);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await request(app).get('/api/permission/saved?directory=/link');
+    expect(fetchImpl.mock.calls[0][1].headers['x-opencode-directory']).toBe(encodeURIComponent('/workspace'));
+    await request(app).get('/api/agent?directory=/link');
+    expect(client.catalog.agents).toHaveBeenCalledWith({ directory: '/workspace' }, expect.objectContaining({ directory: '/workspace' }));
+  });
+
   it('serves unscoped UI bootstrap catalogs using the authoritative workspace', async () => {
     const { app, client } = setup();
     for (const path of ['path', 'global/config', 'provider', 'lsp']) expect((await request(app).get(`/api/${path}`)).status).toBe(200);

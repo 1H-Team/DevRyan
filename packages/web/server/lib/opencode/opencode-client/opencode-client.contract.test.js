@@ -607,6 +607,28 @@ describe('openCodeClient contract (native v2 fixture)', () => {
       expect(fetchImpl).toHaveBeenCalledTimes(5);
     });
 
+    it('sends an open project under the path its launch has, however the request spells it', async () => {
+      const sent = [], asked = [], authorized = [];
+      const server = createV2AudienceRequester({ getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:9' }),
+        fetchImpl: async (url, init) => { const { pathname, search } = new URL(url); sent.push([`${pathname}${search}`, init.headers['x-opencode-directory'], init.body && JSON.parse(init.body).location]); return Response.json({ data: [] }); },
+        launchDirectory: async (directory) => (directory === '/link' ? '/real' : directory),
+        assertOpenLocation: (directory) => { asked.push(directory); },
+        withNativeWebOperation: (spec, action) => { authorized.push(spec.directory); return action(); } }, { audience: 'server' });
+      await server({ label: 'test.agent', path: '/api/agent', directory: '/link' });
+      await server({ label: 'test.create', method: 'POST', path: '/api/session', directory: '/link', body: { title: 'x' } });
+      await server({ label: 'test.list', path: '/api/session', directory: '/link' });
+      await server({ label: 'test.tools', path: '/devryan/tools', directory: '/link' });
+      await server({ label: 'test.child', method: 'POST', path: '/devryan/session', body: { parentID: 'ses_p', location: { directory: '/link' } } });
+      await server({ label: 'test.rename', method: 'PATCH', path: '/api/session/ses_a', directory: '/link', body: { title: 'y' } });
+      const real = encodeURIComponent('/real');
+      expect(sent).toEqual([['/api/agent', real, undefined], ['/api/session', undefined, { directory: '/real' }], [`/api/session?directory=${real}`, undefined, undefined],
+        [`/devryan/tools?directory=${real}`, undefined, undefined], ['/devryan/session', undefined, { directory: '/real' }], ['/api/session/ses_a', undefined, undefined]]);
+      expect(asked).toEqual(['/real', '/real', '/real', '/real']);
+      expect(authorized).toEqual(['/real', '/real', '/real', '/real', undefined, '/real']);
+      // The path that was asked for is checked before it is looked up.
+      await expect(server({ label: 'test.agent', path: '/api/agent', directory: '/x/../link' })).rejects.toMatchObject({ code: C.locationInvalid });
+    });
+
     it('questions.list cancels pending forms no question card can answer', async () => {
       const formVector = JSON.parse(readFileSync(new URL('../v2/__vectors__/05-question-form.json', import.meta.url), 'utf8'));
       const listBody = refusedLinkBody(formVector);

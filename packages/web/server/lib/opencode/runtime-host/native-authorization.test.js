@@ -114,6 +114,21 @@ test('no request may make the controller open a location outside its configurati
   await expect(authorization.assertOpenLocation(path.dirname(directory))).rejects.toMatchObject({ code: 'native_session_directory_mismatch', status: 403 });
 }));
 
+test('an open project keeps the path of its launch under every other spelling', () => fixture(async directory => {
+  const alias = `${directory}-alias`, project = path.join(directory, 'Project'), sub = path.join(project, 'sub');
+  await fs.mkdir(sub, { recursive: true });
+  const authorization = createNativeAuthorization({ locations: [{ directory: project }], manifest, getRequestPrincipal: () => undefined, getMultiUserRuntime: () => ({ enabled: false }) });
+  await fs.symlink(directory, alias);
+  try {
+    // The file system decides whether another letter case names the same folder.
+    const other = path.join(directory, 'project'), same = await fs.realpath(other).catch(() => undefined) === project;
+    for (const [asked, expected] of [[project, project], [`${project}/`, project], [path.join(alias, 'Project'), project], [other, same ? project : other],
+      [sub, sub], [path.join(alias, 'missing'), path.join(alias, 'missing')], ['relative', 'relative'], [undefined, undefined]]) {
+      expect(await authorization.launchDirectory(asked)).toBe(expected);
+    }
+  } finally { await fs.rm(alias); }
+}));
+
 test('a request for a project that was just added gets its answer once the project is judged', () => fixture(async directory => {
   const added = path.join(directory, 'added'), directories = [];
   const authorization = createNativeAuthorization({ locations: [{ directory }], manifest, getRequestPrincipal: () => undefined,

@@ -126,6 +126,8 @@ export const createOpenCodeV2FacadeRouter = (deps) => {
     fetchImpl: deps.fetchImpl,
     policy: deps.policy,
     recordDiagnostic: deps.recordDiagnostic,
+    launchDirectory: deps.launchDirectory,
+    assertOpenLocation: deps.assertOpenLocation,
   });
   const integrations = deps.integrations ?? createNativeIntegrationFacade({ getNativeRuntimeOwner: deps.getNativeRuntimeOwner, getOpenCodeRuntime: deps.getOpenCodeRuntime, request });
   const savedApprovals = deps.savedApprovals ?? createSavedPermissionFacade({ request });
@@ -155,7 +157,8 @@ export const createOpenCodeV2FacadeRouter = (deps) => {
     req.once('aborted', abort);
     res.once('close', abort);
     try {
-      const directory = await resolveFacadeDirectory(req, deps.resolveRequestDirectory);
+      const requested = await resolveFacadeDirectory(req, deps.resolveRequestDirectory);
+      const directory = deps.launchDirectory ? await deps.launchDirectory(requested) : requested;
       const options = { directory, signal: controller.signal, headers: {
         [PROMPT_MESSAGE_ID_HEADER]: readPromptMessageIdHeader(req.headers),
       } };

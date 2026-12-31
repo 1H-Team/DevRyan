@@ -131,6 +131,7 @@ const routeDenied = (operation, reason, detail) => createOpenCodeClientError(C.r
  * @property {{ allowedRoots?: () => Iterable<string> }} [policy]
  * @property {(diagnostic: Record<string, unknown>) => void} [recordDiagnostic]
  * @property {(directory: string) => void | Promise<void>} [assertOpenLocation] refuses a directory the runtime has no location for
+ * @property {(directory: string) => string | Promise<string>} [launchDirectory] the path an open project has in the runtime's launch; any other directory as given
  * @property {(spec: {operation:string,method:string,path:string,body?:unknown,directory?:string,elicitationSessionID?:string}, action:()=>Promise<unknown>)=>Promise<unknown>} [withNativeWebOperation]
  */
 
@@ -183,7 +184,8 @@ export const createV2AudienceRequester = (deps, { audience } = {}) => {
     const body = location.body;
     if (AUDIENCE_RANK[host.classify(body)] > AUDIENCE_RANK[audience]) throw deny(operation, 'audience_insufficient');
     bindRoots({ operation, route: { location: host.bind(body) }, search, headers: location.headers, body });
-    return { target: `${normalized.canonicalPath}${search}`, headers: location.headers, body, opens: host.requireDirectory ? location.directory : null };
+    const opens = host.requireDirectory ? location.directory : host.bind(body) === 'body-location' ? body.location?.directory ?? null : null;
+    return { target: `${normalized.canonicalPath}${search}`, headers: location.headers, body, opens };
   };
 
   /** `/api/*` routes: the generated table, the route policy and root binding. */
@@ -203,12 +205,25 @@ export const createV2AudienceRequester = (deps, { audience } = {}) => {
     return { target: `${decision.canonicalPath}${decision.search}`, headers: location.headers, body, opens: route.location === 'query-directory' ? null : location.directory };
   };
 
-  return async (spec) => withOpenCodeRuntime(deps.getRuntime, spec.label, async () => {
-    const operation = spec.label;
-    const method = (spec.method ?? 'GET').toUpperCase();
-    const { target, headers, body, opens } = spec.path.startsWith('/devryan/')
+  /** The runtime compares paths as text, so an open project always goes out under the path of its launch. */
+  const underLaunchDirectory = async (spec) => {
+    if (!deps.launchDirectory) return spec;
+    const inBody = isRecord(spec.body) && isRecord(spec.body.location) ? spec.body.location.directory : undefined;
+    const [directory, bodyDirectory] = await Promise.all([spec.directory, inBody].map((value) => (typeof value === 'string' ? deps.launchDirectory(value) : value)));
+    if (directory === spec.directory && bodyDirectory === inBody) return spec;
+    return { ...spec, directory, ...(bodyDirectory === inBody ? {} : { body: { ...spec.body, location: { ...spec.body.location, directory: bodyDirectory } } }) };
+  };
+
+  return async (asked) => withOpenCodeRuntime(deps.getRuntime, asked.label, async () => {
+    const operation = asked.label;
+    const method = (asked.method ?? 'GET').toUpperCase();
+    const resolveTarget = (spec) => (spec.path.startsWith('/devryan/')
       ? resolveHostTarget(operation, method, spec)
-      : resolveApiTarget(operation, method, spec);
+      : resolveApiTarget(operation, method, spec));
+    // The path as asked for is checked first, then the one that is sent.
+    const checked = resolveTarget(asked);
+    const spec = await underLaunchDirectory(asked);
+    const { target, headers, body, opens } = spec === asked ? checked : resolveTarget(spec);
 
     if (opens !== null) await deps.assertOpenLocation?.(opens);
 
