@@ -396,6 +396,11 @@ completed record. The native stream gate (`prepare` and `send`) lets that one
 request through when `verifyOwnedNativeContinuation` proves the notice is the
 last user message; adoption at Step.Started proves it again and reopens the
 record. Any other request on a completed record stays fenced.
+The command may have been started for an earlier prompt than the record's; its step runs
+with the present record's execution and tool limits. The proof starts at the message the
+record answers: a message of core's own before it (an empty, cut or interrupted reply that
+core continued) was proved when the record adopted it. Core takes no notice in between such
+a message and its step.
 
 For the exact pinned native 2.2.6 controller (and retained 2.0.26/2.0.30/2.1.0/2.1.3/2.1.4/2.2.0/2.2.1/2.2.2/2.2.5), constructor-only
 `nativeStreamContinuation` owns interrupted-stream reserve, canonical Synthetic

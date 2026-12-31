@@ -15,33 +15,33 @@ export function createNativeShellContinuationVerifier({ runtime, getShellJobRece
     }
     const anchor = messages.findIndex(message => message.info.id === record.anchorID && message.info.role === 'user' && !isNativeStatusRecord(message));
     const users = messages.slice(anchor).filter(message => message.info.role === 'user' && !isNativeStatusRecord(message));
-    if (anchor < 0 || users.at(-1)?.info.id !== targetUserID || !users.some(message => message.info.id === currentObjectiveUser(record))) return null;
+    // The record adopted everything up to the message it answers now, each with a proof of its own. Only what came after it is open.
+    const answered = users.findIndex(message => message.info.id === currentObjectiveUser(record));
+    if (anchor < 0 || answered < 0 || users.at(-1).info.id !== targetUserID) return null;
     const scope = { directory: record.directory, sessionID: record.sessionID };
     const before = await runtime.nativeAdmissionState(scope);
     if (before.held || before.reverting) return null;
-    const chain = new Set([record.anchorID]);
     let shell = false;
-    for (const user of users.slice(1)) {
+    for (const user of users.slice(answered + 1)) {
       const metadata = user.info.metadata;
-      if (isNativeCompactionRecord(user) || user.info.id === record.recoveryID || user.info.id === record.continuationID) {
-        chain.add(user.info.id);
-        continue;
-      }
+      if (isNativeCompactionRecord(user) || user.info.id === record.recoveryID || user.info.id === record.continuationID) continue;
       if (metadata?.source !== 'shell' || typeof metadata.jobID !== 'string' || metadata.shellID !== metadata.jobID) return null;
       const { lease, receipt } = await getShellJobReceipt({ ...scope, jobID: metadata.jobID });
       const job = lease?.nativeShellJob;
       if (lease?.directory !== record.directory || lease.scope?.sessionID !== record.sessionID
         || !['published', 'cancelled'].includes(lease.state) || receipt?.terminated !== true || receipt.confined !== true
-        || job?.jobID !== metadata.jobID || job.notificationID !== user.info.id || job.deliveredID !== user.info.id
-        || !chain.has(lease.scope.userMessageID)) return null;
+        || job?.jobID !== metadata.jobID || job.notificationID !== user.info.id || job.deliveredID !== user.info.id) return null;
+      // The command may belong to an earlier prompt than the record's: that prompt and the call under it have to be in this
+      // history, so an undone one proves nothing. The step itself always runs as the record says, never as that prompt did.
+      const promptIndex = messages.findIndex(message => message.info.id === lease.scope.userMessageID);
       const sourceIndex = messages.findIndex(message => message.info.id === lease.scope.messageID);
       const source = messages[sourceIndex];
-      if (sourceIndex <= anchor || sourceIndex >= messages.indexOf(user) || source.info.role !== 'assistant'
+      if (promptIndex < 0 || messages[promptIndex].info.role !== 'user' || isNativeStatusRecord(messages[promptIndex])
+        || sourceIndex <= promptIndex || sourceIndex >= messages.indexOf(user) || source.info.role !== 'assistant'
         || source.info.parentID !== lease.scope.userMessageID || source.turnOwnership?.source !== 'native-sequence'
         || source.turnOwnership.userMessageID !== lease.scope.userMessageID
         || !source.parts?.some(part => part.type === 'tool' && part.callID === lease.scope.callID && part.tool === 'bash'
           && ['completed', 'error'].includes(part.state?.status))) return null;
-      chain.add(user.info.id);
       shell = true;
     }
     // A hold/Revert racing the proof invalidates the whole observation.
