@@ -24,11 +24,16 @@ export async function readVersionedFile(file, { open = openFile } = {}) {
   } finally { await handle.close(); }
 }
 
-export async function writeVersionedFile(file, content, expectedVersion) {
-  const key = path.resolve(file), previous = writes.get(key) ?? Promise.resolve();
+/** `name` is the file's own path when `file` reaches it another way. `noFollow` refuses a link in its place. */
+export async function writeVersionedFile(file, content, expectedVersion, { name = file, noFollow = false } = {}) {
+  const key = path.resolve(name), previous = writes.get(key) ?? Promise.resolve();
   const write = previous.catch(() => {}).then(async () => {
     const bytes = Buffer.from(content, 'utf8');
-    if (expectedVersion === undefined) { await fs.writeFile(file, bytes); return digest(bytes); }
+    if (expectedVersion === undefined) {
+      await fs.writeFile(file, bytes, noFollow
+        ? { flag: constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW } : undefined);
+      return digest(bytes);
+    }
     if (!/^[a-f0-9]{64}$/.test(expectedVersion)) throw stale();
     const current = await readVersionedFile(file).catch((cause) => { if (cause.code === 'ENOENT') throw stale(); throw cause; });
     if (current.version !== expectedVersion || !current.complete) throw stale();

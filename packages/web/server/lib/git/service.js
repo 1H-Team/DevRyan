@@ -1,9 +1,9 @@
 import { simpleGit } from 'simple-git';
 import { backgroundGitSignal, createGitReadCoordinator } from './read-coordinator.js';
 import { assertCommitName, assertGitValue, assertOptionalCommitName, assertOptionalGitValue, assertWorktreeAddArgs, gitFlags, invalidArgument } from './arguments.js';
-import { openRealFile, readRealFile } from '../fs/real-file.js';
+import { openRealFile, readRealFile, withRealFolder } from '../fs/real-file.js';
 import { explainMissingObject, isPartialCloneError } from './partial-clone.js';
-import { diffPathspecs, hasLimitedAccess, projectPathspecs, resolveProjectPath } from './project-path.js';
+import { diffPathspecs, hasLimitedAccess, projectPathspecs, realProjectFolder, resolveProjectPath } from './project-path.js';
 import { assertProjectRepository } from './project-repository.js';
 import { withoutAddressUser, withoutAddressUsers } from './remote-address.js';
 import { parsePushResult, pushHookFailureDetails, pushHookFailureSummary, pushRejectedMessage, scrubGitOutput } from './push-result.js';
@@ -468,19 +468,27 @@ const TOKEN_COMMAND_CONFIG = [
 ].map((setting) => `'${setting}'`).join(' ');
 
 // A command's output, also when it fails, while the environment is still being built.
-const readGitOutput = (directory, args, env) => execFileAsync(getGitBinary(), args, { cwd: directory, env: { ...env, GIT_NO_LAZY_FETCH: '1' }, windowsHide: true })
-  .then(({ stdout }) => stdout, (error) => String(error?.stdout || ''))
-  .then((stdout) => stdout.replace(/\n$/, ''));
+// A folder that cannot be opened is not a failure of the command, and is reported.
+const readGitOutput = (directory, args, env) => withRealFolder(directory, (cwd) => (
+  execFileAsync(getGitBinary(), args, { cwd, env: { ...env, GIT_NO_LAZY_FETCH: '1' }, windowsHide: true })
+    .then(({ stdout }) => stdout, (error) => String(error?.stdout || ''))
+    .then((stdout) => stdout.replace(/\n$/, ''))
+));
+
+// The host's own folder, where only global settings are read, needs no check.
+const inGitFolder = (directory, work, options) => (
+  directory === globalGitDirectory ? work(directory) : withRealFolder(directory, work, options)
+);
 
 // Reads a repository's settings while its environment is still being built.
 const readGitSettings = async (directory, args, env) => {
   const cwd = normalizeDirectoryPath(directory);
   const signal = backgroundGitSignal();
   try {
-    const { stdout } = await execFileAsync(getGitBinary(), args, {
-      cwd: cwd && fs.existsSync(cwd) ? cwd : globalGitDirectory, env: { ...env, GIT_NO_LAZY_FETCH: '1' }, windowsHide: true, timeout: 10_000,
+    const { stdout } = await inGitFolder(cwd && fs.existsSync(cwd) ? cwd : globalGitDirectory, (place) => execFileAsync(getGitBinary(), args, {
+      cwd: place, env: { ...env, GIT_NO_LAZY_FETCH: '1' }, windowsHide: true, timeout: 10_000,
       ...(signal ? { signal, killSignal: 'SIGKILL' } : {}),
-    });
+    }));
     return String(stdout || '');
   } catch {
     return '';
@@ -510,11 +518,11 @@ const assertTokenSettingsAllowed = async (directory, env) => {
   };
   let output = '';
   try {
-    ({ stdout: output } = await execFileAsync(
+    ({ stdout: output } = await withRealFolder(cwd, (place) => execFileAsync(
       getGitBinary(),
       ['config', '--null', '--show-scope', '--name-only', '--get-regexp', TOKEN_REFUSED_SETTINGS],
-      { cwd, env, windowsHide: true, timeout: 10_000 },
-    ));
+      { cwd: place, env, windowsHide: true, timeout: 10_000 },
+    )));
   } catch (error) {
     // 1: no such setting.
     if (error?.code !== 1) refuse('Git could not read the repository\'s configuration.');
@@ -675,10 +683,12 @@ const createGit = async (directory, options = {}) => {
     // Otherwise the user's hooks could not shorten options; arguments.js keeps request values from becoming one.
     allowAbbreviatedOptions: true,
   };
+  // simple-git starts Git later, once or more often.
+  const baseDir = await inGitFolder(directoryPath, (place) => place, { lasting: true });
   // simple-git ignores an `env` option. Only `.env()` reaches the child, and it
   // replaces the child's environment, so it is given the complete set.
   const git = simpleGit({
-    baseDir: directoryPath,
+    baseDir,
     spawnOptions,
     binary,
     unsafe,
@@ -1031,14 +1041,14 @@ export const runGitCommand = async (cwd, args, options = {}) => withIndexLockRet
     const signal = backgroundGitSignal();
     signal?.throwIfAborted();
     const env = await buildGitEnv(cwd, options);
-    const command = execFileAsync(getGitBinary(), args, {
-      cwd, env, windowsHide: true, maxBuffer: 20 * 1024 * 1024,
-      ...(signal ? { signal, killSignal: 'SIGKILL' } : {}),
+    const { stdout, stderr } = await withRealFolder(cwd, async (place) => {
+      const command = execFileAsync(getGitBinary(), args, {
+        cwd: place, env, windowsHide: true, maxBuffer: 20 * 1024 * 1024,
+        ...(signal ? { signal, killSignal: 'SIGKILL' } : {}),
+      });
+      const closed = new Promise((resolve) => command.child.once('close', resolve));
+      try { return await command; } finally { await closed; }
     });
-    const closed = new Promise((resolve) => command.child.once('close', resolve));
-    let output;
-    try { output = await command; } finally { await closed; }
-    const { stdout, stderr } = output;
     return {
       success: true,
       exitCode: 0,
@@ -1830,7 +1840,7 @@ export async function setLocalIdentity(directory, profile) {
 
 const coordinateStatus = createGitReadCoordinator();
 export async function getBackgroundStatus(directory, options = {}) {
-  const root = await fsp.realpath(normalizeDirectoryPath(directory));
+  const root = await realProjectFolder(normalizeDirectoryPath(directory));
   return coordinateStatus(JSON.stringify([root, options.mode === 'light' ? 'light' : 'full']),
     () => getStatus(root, { ...options, background: true }));
 }
@@ -1899,7 +1909,7 @@ export async function getStatus(directory, options = {}) {
     const newFileStats = [];
 
     if (!lightMode) {
-      const realDirectory = await fsp.realpath(directoryPath);
+      const realDirectory = await realProjectFolder(directoryPath);
       for (const file of status.files) {
         signal?.throwIfAborted();
         if (newFileStats.length >= MAX_NEW_FILE_STATS) {
@@ -2316,13 +2326,14 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
     if (isImage) {
       // For images, use git show with raw output and convert to base64
       try {
-        const { stdout } = await execFileAsync(getGitBinary(), ['show', headFile], {
-          cwd: directoryPath,
-          env: await buildGitEnv(directoryPath, { read: true }),
+        const env = await buildGitEnv(directoryPath, { read: true });
+        const { stdout } = await withRealFolder(directoryPath, (cwd) => execFileAsync(getGitBinary(), ['show', headFile], {
+          cwd,
+          env,
           encoding: 'buffer',
           windowsHide: true,
           maxBuffer: 50 * 1024 * 1024, // 50MB max
-        });
+        }));
         if (stdout && stdout.length > 0) {
           original = `data:${mimeType};base64,${stdout.toString('base64')}`;
         }
@@ -2496,14 +2507,14 @@ const FILTERED_NAMES_SHOWN = 5;
 // Runs Git with `input` and discards its output, which can be whole files.
 const runGitDiscardingOutput = async (directory, args, input) => {
   const env = await buildGitEnv(directory);
-  return new Promise((resolve, reject) => {
-    const child = spawn(getGitBinary(), args, { cwd: directory, env, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  return withRealFolder(directory, (cwd) => new Promise((resolve, reject) => {
+    const child = spawn(getGitBinary(), args, { cwd, env, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
     child.once('error', reject);
     child.once('close', (code) => resolve(code === 0));
     // Git exits before it reads everything when a filter fails.
     child.stdin.on('error', () => {});
     child.stdin.end(input);
-  });
+  }));
 };
 
 // What a view answers when a file does not fit into the answer of Git.
@@ -2512,12 +2523,15 @@ const explainTooLarge = (error) => (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAX
   : error);
 
 const gitWithInput = async (directory, args, input, env) => {
-  const command = execFileAsync(getGitBinary(), args, {
-    cwd: directory, env: env ?? await buildGitEnv(directory), windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+  const environment = env ?? await buildGitEnv(directory);
+  return withRealFolder(directory, async (cwd) => {
+    const command = execFileAsync(getGitBinary(), args, {
+      cwd, env: environment, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    });
+    command.child.stdin.on('error', () => {});
+    command.child.stdin.end(input);
+    return String((await command).stdout || '');
   });
-  command.child.stdin.on('error', () => {});
-  command.child.stdin.end(input);
-  return String((await command).stdout || '');
 };
 
 // A required filter that cannot produce a file (Git LFS without a credential

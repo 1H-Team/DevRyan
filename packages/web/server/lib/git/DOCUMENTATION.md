@@ -299,6 +299,11 @@ Git never opens a file that it does not track yet by its name: `getDiff` reads i
 from `real` and gives Git the content, through the file's own filters and
 attributes, in an index and object store of that one diff.
 
+For somebody with limited access every Git command starts in the project's folder
+through `withRealFolder`, so a link that takes the folder's name after the check is
+not followed. The repository's own data is checked before the command and opened by
+Git itself afterwards: a change to `.git` between the two is not ruled out.
+
 ### The part of a repository that a project covers
 
 A project may be a folder of a larger repository. Somebody with limited access

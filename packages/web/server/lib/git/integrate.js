@@ -215,7 +215,7 @@ export async function integrateCommits(repoRoot, input, directory = repoRoot) {
   const plan = await computeIntegratePlan(repoRoot, input, { read: false });
   if (plan.commits.length === 0) return { kind: 'noop', reason: 'No commits to move' };
 
-  const tempWorktreePath = await fs.mkdtemp(path.join(os.tmpdir(), INTEGRATE_TMP_PREFIX));
+  const tempWorktreePath = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), INTEGRATE_TMP_PREFIX));
   try {
     await runGitCommandOrThrow(
       repoRoot,

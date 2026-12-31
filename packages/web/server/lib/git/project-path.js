@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import { isProtectedDotenvPath, shouldHideProtectedDotenv } from '../multi-user/dotenv-visibility.js';
+import { isDirectoryAllowed, isLimitedPrincipal } from '../multi-user/path-translation.js';
 import { getRequestPrincipal } from '../multi-user/request-context.js';
 import { invalidArgument } from './arguments.js';
 
@@ -27,6 +28,20 @@ const realFolder = async (folder) => {
 };
 
 /**
+ * The real path of a project's folder. The access gate handed on a real path, so
+ * for somebody with limited access a link in it was put there since, and may
+ * only lead into their own projects.
+ */
+export const realProjectFolder = async (directory) => {
+  const project = path.resolve(directory);
+  const home = await fsp.realpath(project);
+  if (home !== project && !await isDirectoryAllowed(getRequestPrincipal(), home)) {
+    throw Object.assign(new Error('The folder is outside your project'), { code: 'GIT_REPOSITORY_OUTSIDE_PROJECT', statusCode: 403 });
+  }
+  return home;
+};
+
+/**
  * Resolves `filePath` against the project's folder, or throws a 400 error.
  * `relative` is the plain path, `pathspec` the same path for Git's arguments
  * (a name is only a name, never a pattern), `absolute` its place on disk and
@@ -43,7 +58,7 @@ export const resolveProjectPath = async (directory, filePath) => {
   let real = absolute;
   if (inside) {
     try {
-      const home = await fsp.realpath(project);
+      const home = await realProjectFolder(project);
       const folder = relative ? await realFolder(path.dirname(absolute)) : home;
       const place = path.relative(home, folder);
       inside = isInside(place) && !isGitData(place) && !isGitData(home);
@@ -62,9 +77,7 @@ export const resolveProjectPath = async (directory, filePath) => {
 };
 
 /** Whether somebody works only with the projects an administrator assigned. */
-export const hasLimitedAccess = (principal = getRequestPrincipal()) => (
-  principal?.scope === 'managed' && principal.role !== 'admin'
-);
+export const hasLimitedAccess = (principal = getRequestPrincipal()) => isLimitedPrincipal(principal);
 
 // A repository's data, by Git's own rule: a valid HEAD, `objects` and `refs`.
 // Other programs keep files in a `.git` folder too: DevRyan and OpenCode write a
@@ -112,7 +125,7 @@ export const assignedFolder = async (directory) => (
  */
 export const projectPathspecs = async (directory) => {
   if (!hasLimitedAccess()) return [];
-  const home = await fsp.realpath(path.resolve(directory));
+  const home = await realProjectFolder(directory);
   const repository = await repositoryFolder(home);
   if (!repository) return [];
   const own = await assignedFolder(home);

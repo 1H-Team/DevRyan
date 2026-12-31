@@ -6,7 +6,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { assignedFolder, hasLimitedAccess, repositoryFolder } from './project-path.js';
+import { assignedFolder, hasLimitedAccess, realProjectFolder, repositoryFolder } from './project-path.js';
 
 const contains = (folder, file) => {
   const relative = path.relative(folder, file);
@@ -134,8 +134,8 @@ const assertOwnData = async (gitFolder, commonFolder, roots, git) => {
  * project. `git` runs a command there and answers its output, also when it fails. */
 export const assertProjectRepository = async (directory, git) => {
   if (!directory || !hasLimitedAccess()) return;
-  const home = await real(path.resolve(directory));
-  const assigned = home && await assignedFolder(home);
+  const home = await realProjectFolder(directory);
+  const assigned = await assignedFolder(home);
   if (!assigned) return;
   const answer = await git(['rev-parse', '--is-inside-work-tree', '--absolute-git-dir', '--git-common-dir', '--show-toplevel']);
   // Not a repository: the command itself says so.

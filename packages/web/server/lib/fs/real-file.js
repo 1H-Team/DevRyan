@@ -2,6 +2,10 @@
 // that file: a link put anywhere into the path since then is refused.
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
+import path from 'node:path';
+
+import { isDirectoryAllowed, isLimitedPrincipal } from '../multi-user/path-translation.js';
+import { getRequestPrincipal } from '../multi-user/request-context.js';
 
 // macOS: no link in any part of the path. Node has no name for it.
 const O_NOFOLLOW_ANY = 0x20000000;
@@ -51,4 +55,99 @@ export const readRealFile = async (file, platform) => {
   } finally {
     await handle.close();
   }
+};
+
+const sameFile = (left, right) => left.dev === right.dev && left.ino === right.ino;
+
+const openFolderHere = async (folder, platform) => {
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY;
+  if (platform !== 'darwin') {
+    const handle = await fs.open(folder, flags | constants.O_NOFOLLOW)
+      .catch((error) => { throw error.code === 'ELOOP' || error.code === 'ENOTDIR' ? denied() : error; });
+    if (await isStillAt(handle, folder, platform).catch(() => false)) return handle;
+    await handle.close();
+    throw denied();
+  }
+  return fs.open(folder, flags | O_NOFOLLOW_ANY).catch((error) => { throw error.code === 'ELOOP' ? denied() : error; });
+};
+
+// `handle` stays open until `close`.
+const placeOf = async (handle, text, { platform, lasting }) => {
+  const close = () => handle.close();
+  try {
+    const opened = await handle.stat({ bigint: true });
+    // The system's own name for the folder. Not every kind of volume has one.
+    const place = platform === 'darwin' ? `/.vol/${opened.dev}/${opened.ino}`
+      : platform === 'linux' && !lasting ? `/proc/self/fd/${handle.fd}` : null;
+    const known = place !== null && await fs.stat(place, { bigint: true }).then((found) => sameFile(found, opened), () => false);
+    return { place: known ? place : text, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+};
+
+/**
+ * Opens `folder` for a limited person and answers `place`, a path to exactly the
+ * folder that was opened: whatever takes its name later, `place` stays with it.
+ * No part of `folder` may be a link, unless it leads into the person's projects.
+ * For anybody else, and where the system has no such path, `place` is `folder`.
+ * `place` holds until `close`; `lasting` asks for one that needs no open file.
+ */
+export const openRealFolder = async (folder, { principal = getRequestPrincipal(), platform = process.platform, lasting = false } = {}) => {
+  if (!isLimitedPrincipal(principal) || platform === 'win32') return { place: folder, close: async () => {} };
+  const text = path.resolve(folder);
+  const handle = await openFolderHere(text, platform).catch(async (error) => {
+    if (error.status !== 403) throw error;
+    const real = await fs.realpath(text).catch(() => text);
+    if (real === text || !await isDirectoryAllowed(principal, real)) throw denied();
+    return openFolderHere(real, platform);
+  });
+  return placeOf(handle, text, { platform, lasting });
+};
+
+/** Runs `work` with the `place` of `folder` (see `openRealFolder`). */
+export const withRealFolder = async (folder, work, options) => {
+  const { place, close } = await openRealFolder(folder, options);
+  try {
+    return await work(place);
+  } finally {
+    await close();
+  }
+};
+
+// `place` is an opened folder, so only the new name itself could be a link.
+const insideNewFolders = async (place, [name, ...names], work, { platform = process.platform } = {}) => {
+  if (name === undefined) return work(place);
+  const folder = path.join(place, name);
+  await fs.mkdir(folder).catch((error) => { if (error.code !== 'EEXIST') throw error; });
+  const handle = await fs.open(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    .catch((error) => { throw error.code === 'ELOOP' || error.code === 'ENOTDIR' ? denied() : error; });
+  const inner = await placeOf(handle, folder, { platform });
+  try {
+    return await insideNewFolders(inner.place, names, work, { platform });
+  } finally {
+    await inner.close();
+  }
+};
+
+/**
+ * Runs `work` with the place of the file or folder `target`, reached through its
+ * opened parent folder. With `create`, missing parent folders are made first,
+ * one at a time, each inside the one before.
+ */
+export const withRealParent = async (target, work, { create = false, ...options } = {}) => {
+  const parent = path.dirname(target);
+  const name = path.basename(target);
+  if (create && isLimitedPrincipal(options.principal ?? getRequestPrincipal()) && process.platform !== 'win32') {
+    const missing = [];
+    let folder = parent;
+    while (!await fs.lstat(folder).catch((error) => { if (error.code !== 'ENOENT') throw error; })) {
+      missing.unshift(path.basename(folder));
+      folder = path.dirname(folder);
+    }
+    return withRealFolder(folder, (place) => insideNewFolders(place, missing, (last) => work(path.join(last, name)), options), options);
+  }
+  if (create) await fs.mkdir(parent, { recursive: true });
+  return withRealFolder(parent, (place) => work(path.join(place, name)), options);
 };

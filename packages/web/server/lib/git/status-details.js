@@ -2,6 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
+import { openRealFolder } from '../fs/real-file.js';
+
 export function parseNumstat(raw) {
   const fields = raw.split('\0'), result = {};
   for (let index = 0; index < fields.length; index++) {
@@ -26,10 +28,17 @@ export async function fileStatusVersion(directory, file) {
 /** Stream untracked names, with an environment for reading (`gitReadEnv`), and stop the owned read after the display bound.
  * Always wait for close, including timeout/abort and deliberate truncation. */
 export async function boundedUntracked({ binary, directory, env, signal, limit = 2000 }) {
-  signal?.throwIfAborted();
-  const child = spawn(binary, ['ls-files', '--others', '--exclude-standard', '-z'], {
-    cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-  });
+  const folder = await openRealFolder(directory);
+  let child;
+  try {
+    signal?.throwIfAborted();
+    child = spawn(binary, ['ls-files', '--others', '--exclude-standard', '-z'], {
+      cwd: folder.place, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    });
+  } finally {
+    // The child is in the folder as soon as it has started.
+    folder.close().catch(() => {});
+  }
   const names = []; let tail = '', truncated = false, error;
   const abort = () => child.kill('SIGKILL');
   signal?.addEventListener('abort', abort, { once: true });

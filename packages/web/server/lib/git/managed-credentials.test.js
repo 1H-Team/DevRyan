@@ -84,6 +84,7 @@ describe('managed Git credential isolation', () => {
   it('builds concurrent operation environments with distinct tokens and authors', async () => {
     const firstDirectory = path.join(temporaryDirectories[0], 'first');
     const secondDirectory = path.join(temporaryDirectories[0], 'second');
+    await Promise.all([firstDirectory, secondDirectory].map((directory) => fs.mkdir(directory)));
     accounts.set('account-first', account('first-user', 101, 'token-first'));
     accounts.set('account-second', account('second-user', 202, 'token-second'));
 

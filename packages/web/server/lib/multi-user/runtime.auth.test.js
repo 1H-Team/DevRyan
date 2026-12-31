@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1299,6 +1300,53 @@ describe('paths of a request behind the access gate', () => {
     for (const body of [{ directory: mine }, {}]) expect((await ask('post', 'startup/agent-runtime-warmup', { body })).status).toBe(200);
     expect(warmed).toEqual([mine, null]);
   });
+
+  it('stays with the folder it checked while another program swaps links in and out', async () => {
+    const { mine, other, ask, outside } = await createPathHarness('developer');
+    const at = (name) => path.join(mine, name);
+    await execFileAsync('git', ['init', '-q', at('swap')]);
+    await fs.writeFile(path.join(at('swap'), 'own.txt'), 'own\n');
+    await fs.symlink(other, at('other-link'));
+    const before = await outside();
+    const swapper = spawn(process.execPath, ['-e', `
+      const { renameSync } = require('node:fs'), root = ${JSON.stringify(mine + path.sep)};
+      const move = (from, to) => { try { renameSync(root + from, root + to); } catch {} };
+      const pause = () => { const end = performance.now() + Math.random(); while (performance.now() < end); };
+      process.stdout.write('ready');
+      for (;;) { move('swap', 'aside'); move('other-link', 'swap'); pause(); move('swap', 'other-link'); move('aside', 'swap'); pause(); }
+    `], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const answers = { own: 0, refused: 0 };
+    try {
+      await once(swapper.stdout, 'data');
+      const reads = [
+        [60, 'fs/list', () => ({ path: at('swap') })], [60, 'fs/stat', () => ({ path: at('swap/secret.txt'), allowOutsideWorkspace: 'true' })],
+        [60, 'fs/read', () => ({ path: at('swap/secret.txt'), allowOutsideWorkspace: 'true' })],
+        [40, 'git/status', () => ({ directory: at('swap') })], [15, 'git/file-diff', () => ({ directory: at('swap'), path: 'secret.txt' })],
+        [15, 'git/branches', () => ({ directory: at('swap') })], [15, 'git/log', () => ({ directory: at('swap') })],
+      ];
+      for (const [times, route, query] of reads) {
+        for (let turn = 0; turn < times; turn += 1) {
+          const answer = await ask('get', route, { query: query() });
+          // The own folder has no such file; a diff repeats the name it was asked for.
+          expect(answer.text, route).not.toMatch(/elsewhere|test: init/);
+          if (route !== 'git/file-diff') expect(answer.text, route).not.toContain('secret');
+          answers[answer.status === 200 ? 'own' : 'refused'] += 1;
+        }
+      }
+      for (let turn = 0; turn < 60; turn += 1) {
+        await ask('post', 'fs/mkdir', { body: { path: at(`swap/made/deep-${turn}`) } });
+        await ask('post', 'fs/write', { body: { path: at(`swap/new-${turn}/file.txt`), content: 'x' } });
+        await ask('post', 'fs/write', { body: { path: at('swap/secret.txt'), content: 'changed' } });
+        await ask('post', 'fs/rename', { body: { oldPath: at('swap/secret.txt'), newPath: at('taken.txt') } });
+        await ask('post', 'fs/delete', { body: { path: at('swap/secret.txt') } });
+      }
+    } finally {
+      swapper.kill('SIGKILL');
+      await once(swapper, 'close');
+    }
+    expect(await outside()).toEqual(before);
+    expect(answers.own).toBeGreaterThan(0);
+  }, 180_000);
 
   // About 40 requests, half of them real Git runs: 8 s alone, over 15 s on a busy machine.
   it('serves a limited person the own project, and an administrator every path as before', async () => {

@@ -1,7 +1,7 @@
 import { resolveDevRyanDataRoot } from '@devryan/shared-runtime/node/data-root.js';
 import { readVersionedFile, writeVersionedFile } from './file-versions.js';
-import { openRealFile, readRealFile } from './real-file.js';
-import { isLimitedPrincipal } from '../multi-user/path-translation.js';
+import { openRealFile, readRealFile, withRealFolder, withRealParent } from './real-file.js';
+import { isDirectoryAllowed, isLimitedPrincipal } from '../multi-user/path-translation.js';
 import { createDeterministicGitReadCache } from './git-read-cache.js';
 import { createFsWatchHandler, createFsWatchHub, FS_WATCH_MAX_DIRECTORIES } from './watch.js';
 import { isProtectedDotenvPath, shouldHideProtectedDotenv } from '../multi-user/dotenv-visibility.js';
@@ -279,6 +279,10 @@ const resolveMutationPathFromContext = async ({
 
   if (!canonical.ok) {
     return canonical;
+  }
+  // The project folder's own name may have led elsewhere since the access gate looked.
+  if (!await isDirectoryAllowed(req.principal, canonical.canonical)) {
+    return { ok: false, status: 403, error: CANONICAL_ESCAPE_ERROR };
   }
 
   return {
@@ -724,9 +728,11 @@ export const registerFsRoutes = (app, dependencies) => {
         resolvedPath = resolved.resolved;
       }
 
-      await fsPromises.mkdir(resolvedPath, { recursive: true });
+      if (!await isDirectoryAllowed(req.principal, resolvedPath)) return res.status(403).json({ error: CANONICAL_ESCAPE_ERROR });
+      await withRealParent(resolvedPath, (place) => fsPromises.mkdir(place, { recursive: true }), { principal: req.principal, create: true });
       return res.json({ success: true, path: resolvedPath });
     } catch (error) {
+      if (error?.status === 403) return res.status(403).json({ error: CANONICAL_ESCAPE_ERROR });
       console.error('Failed to create directory:', error);
       return res.status(500).json({ error: error.message || 'Failed to create directory' });
     }
@@ -902,14 +908,16 @@ export const registerFsRoutes = (app, dependencies) => {
         fsPromises.realpath(resolved.base).catch(() => path.resolve(resolved.base)),
       ]);
 
-      if (!isPathWithinRoot(canonicalPath, canonicalBase, path, os)) {
+      if (!isPathWithinRoot(canonicalPath, canonicalBase, path, os) || !await isDirectoryAllowed(req.principal, canonicalPath)) {
         if (optional) {
           return optionalMiss();
         }
         return res.status(403).json({ error: 'Access to file denied' });
       }
 
-      const stats = await fsPromises.stat(canonicalPath);
+      const stats = await withRealParent(canonicalPath, (place) => (
+        isLimitedPrincipal(req.principal) ? fsPromises.lstat(place) : fsPromises.stat(place)
+      ), { principal: req.principal });
       if (!stats.isFile()) {
         if (optional) {
           return optionalMiss();
@@ -963,7 +971,7 @@ export const registerFsRoutes = (app, dependencies) => {
         fsPromises.realpath(resolved.base).catch(() => path.resolve(resolved.base)),
       ]);
 
-      if (!isPathWithinRoot(canonicalPath, canonicalBase, path, os)) {
+      if (!isPathWithinRoot(canonicalPath, canonicalBase, path, os) || !await isDirectoryAllowed(req.principal, canonicalPath)) {
         return res.status(403).json({ error: 'Access to file denied' });
       }
 
@@ -1033,7 +1041,7 @@ export const registerFsRoutes = (app, dependencies) => {
           fsPromises.realpath(resolved.resolved),
           fsPromises.realpath(resolved.base).catch(() => path.resolve(resolved.base)),
         ]);
-        if (!isPathWithinRoot(resolvedCanonicalPath, canonicalBase, path, os)) {
+        if (!isPathWithinRoot(resolvedCanonicalPath, canonicalBase, path, os) || !await isDirectoryAllowed(req.principal, resolvedCanonicalPath)) {
           return res.status(403).json({ error: 'Access to file denied' });
         }
         canonicalPath = resolvedCanonicalPath;
@@ -1104,8 +1112,9 @@ export const registerFsRoutes = (app, dependencies) => {
         return res.status(resolved.status).json({ error: resolved.error });
       }
 
-      await fsPromises.mkdir(path.dirname(resolved.resolved), { recursive: true });
-      const version = await writeVersionedFile(resolved.resolved, content, expectedVersion);
+      const version = await withRealParent(resolved.resolved, (place) => writeVersionedFile(place, content, expectedVersion, {
+        name: resolved.resolved, noFollow: isLimitedPrincipal(req.principal),
+      }), { principal: req.principal, create: true });
       return res.json({ success: true, path: resolved.resolved, version });
     } catch (error) {
       const err = error;
@@ -1139,7 +1148,9 @@ export const registerFsRoutes = (app, dependencies) => {
         return res.status(resolved.status).json({ error: resolved.error });
       }
 
-      await fsPromises.rm(resolved.resolved, { recursive: true, force: true });
+      await withRealParent(resolved.resolved, (place) => fsPromises.rm(place, { recursive: true, force: true }), { principal: req.principal })
+        // Nothing to delete is no failure.
+        .catch((error) => { if (error.code !== 'ENOENT') throw error; });
       return res.json({ success: true, path: resolved.resolved });
     } catch (error) {
       const err = error;
@@ -1196,7 +1207,9 @@ export const registerFsRoutes = (app, dependencies) => {
         return res.status(400).json({ error: 'Source and destination must share the same workspace root' });
       }
 
-      await fsPromises.rename(resolvedOld.resolved, resolvedNew.resolved);
+      await withRealParent(resolvedOld.resolved, (from) => (
+        withRealParent(resolvedNew.resolved, (to) => fsPromises.rename(from, to), { principal: req.principal })
+      ), { principal: req.principal });
       return res.json({ success: true, path: resolvedNew.resolved });
     } catch (error) {
       const err = error;
@@ -1390,78 +1403,81 @@ export const registerFsRoutes = (app, dependencies) => {
     try {
       resolvedPath = path.resolve(normalizeDirectoryPath(rawPath));
 
-      const stats = await fsPromises.stat(resolvedPath);
-      if (!stats.isDirectory()) {
-        return res.status(400).json({ error: 'Specified path is not a directory' });
-      }
+      // What is listed is the folder that was opened, whatever takes its name meanwhile.
+      return await withRealFolder(resolvedPath, async (place) => {
+        const stats = await fsPromises.stat(place);
+        if (!stats.isDirectory()) {
+          return res.status(400).json({ error: 'Specified path is not a directory' });
+        }
 
-      const dirents = await fsPromises.readdir(resolvedPath, { withFileTypes: true });
-      const ignoredPaths = new Set();
-      if (respectGitignore) {
-        try {
-          const pathsToCheck = dirents.map((d) => d.name);
-          if (pathsToCheck.length > 0) {
-            try {
-              const { buildGitEnv } = await import('../git/index.js');
-              const gitEnv = await buildGitEnv(resolvedPath, { read: true });
-              const result = await new Promise((resolve) => {
-                const child = spawn(resolveGitBinaryForSpawn(), ['check-ignore', '--', ...pathsToCheck], {
-                  cwd: resolvedPath,
-                  env: gitEnv,
-                  windowsHide: true,
-                  stdio: ['ignore', 'pipe', 'pipe'],
+        const dirents = await fsPromises.readdir(place, { withFileTypes: true });
+        const ignoredPaths = new Set();
+        if (respectGitignore) {
+          try {
+            const pathsToCheck = dirents.map((d) => d.name);
+            if (pathsToCheck.length > 0) {
+              try {
+                const { buildGitEnv } = await import('../git/index.js');
+                const gitEnv = await buildGitEnv(resolvedPath, { read: true });
+                const result = await new Promise((resolve) => {
+                  const child = spawn(resolveGitBinaryForSpawn(), ['check-ignore', '--', ...pathsToCheck], {
+                    cwd: place,
+                    env: gitEnv,
+                    windowsHide: true,
+                    stdio: ['ignore', 'pipe', 'pipe'],
+                  });
+
+                  let stdout = '';
+                  child.stdout.on('data', (data) => { stdout += data.toString(); });
+                  child.on('close', () => resolve(stdout));
+                  child.on('error', () => resolve(''));
                 });
 
-                let stdout = '';
-                child.stdout.on('data', (data) => { stdout += data.toString(); });
-                child.on('close', () => resolve(stdout));
-                child.on('error', () => resolve(''));
-              });
-
-              result.split('\n').filter(Boolean).forEach((name) => {
-                const fullPath = path.join(resolvedPath, name.trim());
-                ignoredPaths.add(fullPath);
-              });
-            } catch {
+                result.split('\n').filter(Boolean).forEach((name) => {
+                  const fullPath = path.join(resolvedPath, name.trim());
+                  ignoredPaths.add(fullPath);
+                });
+              } catch {
+              }
             }
+          } catch {
           }
-        } catch {
         }
-      }
 
-      const entries = await Promise.all(
-        dirents.map(async (dirent) => {
-          const entryPath = path.join(resolvedPath, dirent.name);
-          if (respectGitignore && ignoredPaths.has(entryPath)) {
-            return null;
-          }
-
-          let isDirectory = dirent.isDirectory();
-          const isSymbolicLink = dirent.isSymbolicLink();
-
-          if (!isDirectory && isSymbolicLink) {
-            try {
-              const linkStats = await fsPromises.stat(entryPath);
-              isDirectory = linkStats.isDirectory();
-            } catch {
-              isDirectory = false;
+        const entries = await Promise.all(
+          dirents.map(async (dirent) => {
+            const entryPath = path.join(resolvedPath, dirent.name);
+            if (respectGitignore && ignoredPaths.has(entryPath)) {
+              return null;
             }
-          }
 
-          return {
-            name: dirent.name,
-            path: entryPath,
-            isDirectory,
-            isFile: dirent.isFile(),
-            isSymbolicLink,
-          };
-        })
-      );
+            let isDirectory = dirent.isDirectory();
+            const isSymbolicLink = dirent.isSymbolicLink();
 
-      return res.json({
-        path: resolvedPath,
-        entries: entries.filter(Boolean),
-      });
+            if (!isDirectory && isSymbolicLink) {
+              try {
+                const linkStats = await fsPromises.stat(path.join(place, dirent.name));
+                isDirectory = linkStats.isDirectory();
+              } catch {
+                isDirectory = false;
+              }
+            }
+
+            return {
+              name: dirent.name,
+              path: entryPath,
+              isDirectory,
+              isFile: dirent.isFile(),
+              isSymbolicLink,
+            };
+          })
+        );
+
+        return res.json({
+          path: resolvedPath,
+          entries: entries.filter(Boolean),
+        });
+      }, { principal: req.principal });
     } catch (error) {
       const err = error;
       const code = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
