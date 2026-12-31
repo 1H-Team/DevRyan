@@ -1721,6 +1721,9 @@ A start and the release of a hold (`recoverShellContinuations`, `releaseHold`, b
 the history without a reply after it (`isUnansweredNotice`) they leave the `shell.complete`
 intent alone; it holds nothing back, and `acknowledgeStartedContinuation` settles it with the
 next step that starts. If a reply follows it, they settle the intent and start nothing.
+A waiting notice is no competing input either: a retained prompt beside it can be resumed
+(`observeOwnedPrimaryInput`), and a model fallback that is still on its way is not taken for
+lost (`isRecoveryDispatchPending`).
 Each step names all the shell notices it answers (`consumedShellNotices`), so their
 `shell.complete` intents are settled with it. The controller announces this with
 `noticesAhead` on `session.synthetic`. A retained runtime does not announce it, and the
