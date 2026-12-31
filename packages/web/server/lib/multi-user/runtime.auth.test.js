@@ -1262,6 +1262,46 @@ describe('paths of a request behind the access gate', () => {
     const state = async (who) => (await runtime.getSnapshot({ rootSessionId: sessions[who] }));
     return { sessions, tasks, ask, state };
   };
+  it('starts a child session for a limited person only below a session of their own', async () => {
+    for (const role of ['developer', 'admin']) {
+      const directory = await createGitRepo();
+      const projectId = '65555555-5555-4555-8555-555555555555';
+      const row = (session_id, user_id, archived_at = null) => ({ session_id, user_id, project_id: projectId, branch_name: 'main', archived_at });
+      const harness = await createHarness({
+        profiles: [fixtureProfile(role)], signedInRole: role,
+        projects: [{ id: projectId, label: 'Project', repository_path: directory, remote_url: 'https://github.com/example/project.git', default_branch: 'main', status: 'active' }],
+        accessRows: [{ user_id: USER_IDS[role], project_id: projectId, is_default: true, github_account_id: null }],
+        branchRows: [{ user_id: USER_IDS[role], project_id: projectId, branch_name: 'main', workspace_path: directory, is_default: true }],
+        ownershipRows: [row('ses_own', USER_IDS[role]), row('ses_theirs', '99999999-9999-4999-8999-999999999999')],
+      });
+      const { cookie } = await passwordLogin(harness, { role });
+      const openCodeClient = domainClient(harness);
+      const create = vi.fn(async ({ parentID }) => ({ id: `ses_new_${create.mock.calls.length}`, directory, title: 'New', parentID, time: { created: 1, updated: 1 } }));
+      openCodeClient.sessions.create = create;
+      const handlers = registerAdminRoutes(harness, { openCodeClient });
+      const app = express();
+      app.use(express.json());
+      app.use('/api', (req, res, next) => harness.runtime.authController.requireAuth(req, res, next));
+      app.post('/api/session', handlers.get('POST /api/session'));
+      const start = async (body) => {
+        create.mockClear();
+        const { status, body: answer } = await request(app).post('/api/session').set('Cookie', cookie).set('X-DevRyan-CSRF', '1').send(body);
+        return { status, answer, sent: create.mock.calls.map(([input]) => input.parentID) };
+      };
+      expect(await start({ title: 'New' }), role).toMatchObject({ status: 200, sent: [undefined] });
+      expect(await start({ title: 'New', parentID: 'ses_own' }), role).toMatchObject({ status: 200, sent: ['ses_own'] });
+      if (role === 'admin') {
+        expect(await start({ title: 'New', parentID: 'ses_theirs' })).toMatchObject({ status: 200, sent: ['ses_theirs'] });
+        continue;
+      }
+      const refused = await start({ title: 'New', parentID: 'ses_theirs' });
+      expect(refused).toEqual({ status: 404, answer: expect.objectContaining({ error: 'Session not found' }), sent: [] });
+      for (const parentID of ['ses_unknown', ' ses_own', '', null, 7, ['ses_own'], { id: 'ses_own' }]) {
+        expect(await start({ title: 'New', parentID }), JSON.stringify(parentID)).toEqual(refused);
+      }
+    }
+  }, 60_000);
+
   const TASK_CALLS = [
     ['get', '', {}], ['post', '/cancel', {}], ['post', '/auto-resume', { enabled: false }],
     ['post', '/acknowledge', { action: 'abandon', idempotencyKey: 'ack-1' }],

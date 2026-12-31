@@ -53,7 +53,7 @@ import {
 } from './policy.js';
 import { normalizeNotificationTemplates } from '../opencode/notification-settings.js';
 import { namesOnly, redactCredentials } from '../opencode/v2/projection/catalog.js';
-import { runWithRequestPrincipal } from './request-context.js';
+import { getLimitedPrincipal, runWithRequestPrincipal } from './request-context.js';
 import { createSupabaseServerClient, SupabaseRequestError } from './supabase-client.js';
 import { createBranchPreviewVault } from './branch-preview-vault.js';
 import { createBranchPreviewService } from './branch-previews.js';
@@ -5510,6 +5510,14 @@ export async function createMultiUserRuntime({
 
       app.post('/api/session', express.json({ limit: '1mb' }), async (req, res, next) => {
         if (req.principal?.scope !== 'managed') return next();
+        // Before anything is created: a limited person starts a child only below a session of their own.
+        // The owner lookup trims an id, so a padded one is refused: it would be sent on as it came.
+        const parentID = req.body?.parentID;
+        if (parentID !== undefined && getLimitedPrincipal(req)) {
+          const owned = typeof parentID === 'string' && parentID !== '' && parentID === parentID.trim()
+            && await ownsSession(req.principal, parentID).catch(() => false);
+          if (owned !== true) return jsonError(res, 404, 'Session not found');
+        }
         const trace = beginSessionCreationTrace(req, recordCreationTiming);
         if (trace.remainingMs() <= 0) {
           trace.mark('deadline_before_creation');

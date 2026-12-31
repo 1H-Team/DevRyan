@@ -391,6 +391,9 @@ The secret key is sent only in Supabase's `apikey` header when it is a modern
 - Every branch visibility row stores the registered repository path. Runtime
   principals ignore legacy per-user workspace paths and derive the same shared
   OpenCode worktree container used by `/api/git/worktrees`.
+- `POST /api/session` with a `parentID` from a limited person needs a parent session
+  of their own. Another person's, an unknown or a malformed parent answers 404
+  before anything is created.
 - Resetting a user policy clears only policy and setting overrides. It preserves
   the same row's session-folder state.
 - After OpenCode becomes reachable, one single-flight reconciliation enumerates
