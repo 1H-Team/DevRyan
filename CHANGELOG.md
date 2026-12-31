@@ -4,7 +4,6 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- DevRyan did not start with many projects: from about 13, or from about 7 with many skills of your own. It now starts with 200 and more. If projects ever do not fit, DevRyan starts without them and says so, and you can remove projects from the list. When large skills, agents or instruction files prevent a start, the message now says what to do.
 - Fix the local server not shutting down properly when the terminal or program that read its log is gone.
 - Terminal: keep about 10,000 lines to scroll back through instead of a few hundred.
 - Terminal: after a dropped connection or a reopened page, show what was missed once, with the program's screen as it was. The last output and the exit code of a program that ended while you were away stay readable for 30 minutes.
