@@ -1,6 +1,7 @@
 import { DEFAULT_HELPER_MODEL_SELECTION, parseHelperModelSelection } from '@devryan/shared-runtime';
 import fs from 'node:fs/promises';
-import { projectLeftOutMessage } from './startup-notices.js';
+import path from 'node:path';
+import { projectLeftOutError } from './startup-notices.js';
 
 const fail = (code, status = 403) => Object.assign(new Error(code), { code, status, statusCode: status });
 const stable = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
@@ -9,17 +10,24 @@ const DETACHED = new Set(['runner.drain','store.claim','store.countResume','exec
 
 /** Original web callers and detached native work have separate, fresh grant checks. */
 export function createNativeAuthorization({ locations, manifest, getRequestPrincipal, getMultiUserRuntime, captureLocalAuthorization, readHelperSettings,
-  getProjectsLeftOut }) {
+  getProjectsLeftOut, waitForProjectCheck }) {
   if (!Array.isArray(locations) || !locations.length || !Array.isArray(manifest.inputs?.nativeRegistrations)
     || typeof getRequestPrincipal !== 'function' || typeof getMultiUserRuntime !== 'function') throw fail('native_authorization_configuration_invalid');
   const origins = new Map([...manifest.inputs.nativeRegistrations.map(origin => [{ kind: 'native', ...origin }, origin.id]),
     ...manifest.inputs.reviewedPlugins.map(origin => [{ kind: 'plugin', ...origin }, origin.id])].map(([origin, id]) => [id, stable(origin)]));
-  const directoryAllowed = async directory => {
+  const isOpen = directory => locations.some(location=>location.directory===directory);
+  const assertOpen = async directory => {
+    // A project just added may still be judged; until then nobody knows which answer it gets.
+    if (!isOpen(directory)) await waitForProjectCheck?.();
     // Registered, but not in this launch. Another user learns no more than for any other directory.
     if (getProjectsLeftOut?.()?.directories.includes(directory)
       && (!getMultiUserRuntime()?.enabled || getRequestPrincipal()?.role === 'admin'))
-      throw Object.assign(fail('native_project_left_out', 409), { message: projectLeftOutMessage });
-    if (!locations.some(location=>location.directory===directory) || await fs.realpath(directory) !== directory) throw fail('native_session_directory_mismatch');
+      throw projectLeftOutError();
+    if (!isOpen(directory)) throw fail('native_session_directory_mismatch');
+  };
+  const directoryAllowed = async directory => {
+    await assertOpen(directory);
+    if (await fs.realpath(directory) !== directory) throw fail('native_session_directory_mismatch');
   };
   const detached = async session => {
     if (!session?.id || session.time?.archived) throw fail('native_session_owner_required');
@@ -38,6 +46,12 @@ export function createNativeAuthorization({ locations, manifest, getRequestPrinc
     // detached work; a missing HTTP principal never creates a web grant.
   };
   const authorization = {
+    /** Before any request that makes the controller open a location. A released controller ends when it is asked
+     * for one outside its configuration, so the host never asks. */
+    assertOpenLocation: async directory => {
+      const resolved = path.resolve(directory);
+      if (!isOpen(resolved)) await assertOpen(await fs.realpath(resolved).catch(() => resolved));
+    },
     captureManagedCatalogAuthorization: async session => {
       if (!session?.id || session.parentID || session.time?.archived || session.revert) throw fail('native_managed_catalog_scope_invalid');
       await detached(session); return () => detached(session);

@@ -90,7 +90,8 @@ export async function createNativeControllerProcess(options) {
   // Reply frames carry fork maps above the command bound; claude-agent-protocol bounds them itself.
   options.claudeAgent?.attach(value => { if (child.stdin.writable) child.stdin.write(`${JSON.stringify(value)}\n`, cause => { if (cause) fail(cause); }); });
   const startedAt = Date.now(), pending = new Map(), decoder = new StringDecoder('utf8');
-  let buffer = '', bound, fatal, closing = false, closeWork, exitResult;
+  const beforeBound = [];
+  let beforeBoundBytes = 0, buffer = '', bound, fatal, closing = false, closeWork, exitResult;
   let resolveBound, rejectBound, resolveExit, rejectExit;
   const binding = new Promise((resolve, reject) => { resolveBound = resolve; rejectBound = reject; });
   void binding.catch(() => {});
@@ -165,11 +166,20 @@ export async function createNativeControllerProcess(options) {
         // The parser's own message quotes the line, and callers log the error.
         try { value = JSON.parse(line); } catch { throw failure('native_process_protocol_invalid'); }
         // Claude Code process frames go to the host that launches the user's own `claude`.
-        if (bound && value?.type === 'claude-agent' && options.claudeAgent) { options.claudeAgent.accept(value); continue; }
+        // With many projects the first of them can ask for one before the last is loaded; the controller reads
+        // no answer until it is bound, so the frame waits until then.
+        if (value?.type === 'claude-agent' && options.claudeAgent) {
+          if (bound) options.claudeAgent.accept(value);
+          else {
+            beforeBound.push(value); beforeBoundBytes += Buffer.byteLength(line);
+            if (beforeBoundBytes > NATIVE_PROCESS_LIMITS.recordBytes) throw failure('native_process_protocol_overflow');
+          }
+          continue;
+        }
         const reply = parseNativeReply(value);
         if (reply.type === 'bound') {
           if (bound || reply.bundleID !== boot.bundleID || reply.instanceID !== boot.instanceID || reply.buildId !== boot.buildId) throw failure('native_process_identity_mismatch');
-          bound = reply; resolveBound(reply); continue;
+          bound = reply; resolveBound(reply); for (const early of beforeBound.splice(0)) options.claudeAgent.accept(early); continue;
         }
         if (!bound && reply.id === 'boot' && !reply.ok) {
           const code = /^(?:native|opencode)_[a-z0-9_]{1,80}$/.test(reply.error.code) ? reply.error.code : 'native_process_failed';

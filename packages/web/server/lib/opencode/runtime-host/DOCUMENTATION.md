@@ -2194,18 +2194,42 @@ controller restores one object for each of them. The resolver returns that form 
 `wire`, beside the plain `locations` that the host itself reads.
 
 A controller announces that it reads this form with the compiled contract
-`devryan.shared-configuration/1`, and then takes a boot of 32 MiB and 512 projects. A
+`devryan.shared-configuration/1`, and then takes a boot of 32 MiB. A
 retained controller without it has 4 MiB compiled in and gets the plain form. It also
 answers the boot with one availability row for every selection in every project, in at
 most 64 KiB; nothing read those rows, so it is asked for none. A current controller
 keeps them behind `/devryan/ready`.
 
+A launch opens at most 200 projects and worktrees (`NATIVE_PROCESS_LIMITS.locations`). The
+number is measured: the controller needs about 12 MiB for each, 2.7 GB at 200.
+
 A project that does not fit is left out of that launch instead of stopping the start:
-`leftOut` in the snapshot, `getProjectsLeftOut()` on the owner, the startup notice
-`startup_projects_left_out`, and `native_project_left_out` (409) when it is opened. It
-stays registered and is tried again at every start. Projects are taken in the order of
-the project list, worktrees last. Only settings that do not fit for the first project
-alone refuse the start, with `native_configuration_snapshot_too_large`.
+too many projects, a boot message that would be too large, or more than 8192 settings
+files of its own. It is in `leftOut` of the snapshot, `getProjectsLeftOut()` on the
+owner, and the startup notice `startup_projects_left_out`; opening it answers
+`native_project_left_out` (409). It stays registered and is tried again at every start.
+Only settings that do not fit for the first project alone refuse the start.
+
+`native-project-locations.js` decides who comes first: the first project, those already
+open in this process (an added project never takes their place), the one that was open
+last, those with waiting work (an undone message, input in the inbox, an enabled
+scheduled task), then the last used (`native-location-use.js` reads the store; without an
+answer the list keeps its order).
+
+Each set of settings folders is stamped once before a snapshot and once after it: the
+shared folders, and those of each project.
+
+`canOpenProject()` answers for an added project beside the running controller, by
+resolving the configuration without a launch. `ensureNativeDirectory` restarts only when
+the answer is yes.
+
+No request may make the controller open a location outside its launch: the failure is
+logged by OpenCode on standard output, which is the protocol pipe, and the host then ends
+the controller. The requester asks `assertOpenLocation` first (`native-authorization.js`).
+Reads of stored sessions do not open a location and still work.
+
+A scheduled task of a project that is not open, or due while the runtime starts, stays due
+and unclaimed. `resumeWaitingProjects()` runs it after a start that opened its project.
 
 The controller loads every project before it answers, so its start deadline grows by
 half a second for each. `describeStartupCode` in `@devryan/shared-runtime` holds the

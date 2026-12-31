@@ -95,11 +95,30 @@ test('a project left out of the launch is refused by name, to another user like 
   let enabled = false, principal = { id: 'local-admin', scope: 'local-admin' };
   const leftOut = path.join(directory, 'left-out');
   const authorization = createNativeAuthorization({ locations: [{ directory }], manifest, getRequestPrincipal: () => principal,
-    getMultiUserRuntime: () => ({ enabled, connection: { configured: enabled } }), getProjectsLeftOut: () => ({ directories: [leftOut], registered: 2 }) });
+    getMultiUserRuntime: () => ({ enabled, connection: { configured: enabled } }), getProjectsLeftOut: () => ({ directories: [leftOut] }) });
   await expect(authorization.captureWebAuthorization({ directory: leftOut })).rejects.toMatchObject({ code: 'native_project_left_out', status: 409,
     message: expect.stringContaining('This project is not open') });
   enabled = true; principal = { id: 'member', role: 'member' };
   await expect(authorization.captureWebAuthorization({ directory: leftOut })).rejects.toMatchObject({ code: 'native_session_directory_mismatch' });
+}));
+
+test('no request may make the controller open a location outside its configuration', () => fixture(async directory => {
+  const leftOut = path.join(directory, 'left-out'), alias = `${directory}-alias`;
+  const authorization = createNativeAuthorization({ locations: [{ directory }], manifest, getRequestPrincipal: () => undefined,
+    getMultiUserRuntime: () => ({ enabled: false }), getProjectsLeftOut: () => ({ directories: [leftOut] }) });
+  await authorization.assertOpenLocation(directory);
+  await authorization.assertOpenLocation(`${directory}/`);
+  await fs.symlink(directory, alias);
+  try { await authorization.assertOpenLocation(alias); } finally { await fs.rm(alias); }
+  await expect(authorization.assertOpenLocation(leftOut)).rejects.toMatchObject({ code: 'native_project_left_out', status: 409 });
+  await expect(authorization.assertOpenLocation(path.dirname(directory))).rejects.toMatchObject({ code: 'native_session_directory_mismatch', status: 403 });
+}));
+
+test('a request for a project that was just added gets its answer once the project is judged', () => fixture(async directory => {
+  const added = path.join(directory, 'added'), directories = [];
+  const authorization = createNativeAuthorization({ locations: [{ directory }], manifest, getRequestPrincipal: () => undefined,
+    getMultiUserRuntime: () => ({ enabled: false }), getProjectsLeftOut: () => ({ directories }), waitForProjectCheck: async () => { directories.push(added); } });
+  await expect(authorization.assertOpenLocation(added)).rejects.toMatchObject({ code: 'native_project_left_out' });
 }));
 
 test('missing principals never become local administrators and selected locations stay exact', () => fixture(async directory => {

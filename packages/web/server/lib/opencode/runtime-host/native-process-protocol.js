@@ -6,7 +6,7 @@ import {nativeManagedJobInput,NATIVE_MANAGED_JOB_PHASES} from './native-managed-
 import { hasNativeSharedConfiguration, readSharedConfiguration } from './native-shared-configuration.js';
 
 export const NATIVE_PROCESS_PROTOCOL = 1;
-export const NATIVE_PROCESS_LIMITS = Object.freeze({ bootBytes: 32 * 1024 * 1024, locations: 512, migrationBytes: 4 * 1024 * 1024, messageBytes: 64 * 1024, recordBytes:32*1024*1024, inFlight: 32 });
+export const NATIVE_PROCESS_LIMITS = Object.freeze({ bootBytes: 32 * 1024 * 1024, locations: 200, migrationBytes: 4 * 1024 * 1024, messageBytes: 64 * 1024, recordBytes:32*1024*1024, inFlight: 32 });
 /** The boot message that a verified runtime accepts: 4 MiB before the shared form. */
 export const nativeBootBytes = manifest => hasNativeSharedConfiguration(manifest) ? NATIVE_PROCESS_LIMITS.bootBytes : 4 * 1024 * 1024;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);

@@ -1,3 +1,5 @@
+import { NATIVE_PROCESS_LIMITS } from './native-process-protocol.js';
+
 /** Process-local record of what startup isolated or deferred instead of
  * refusing. Rows carry codes and identifiers only, never record contents. */
 const findings = new Map();
@@ -29,8 +31,9 @@ const UPGRADE_ACTIONS = {
   queued_prompt: 'A prompt is still waiting in a session. Open that session, run or discard the prompt, then restart DevRyan.',
 };
 
-const LEFT_OUT = 'there are more projects, or larger settings in them, than this runtime can load. Remove projects you no longer need from the project list, or remove large skills and agents, then restart DevRyan.';
-export const projectLeftOutMessage = `This project is not open: ${LEFT_OUT}`;
+const LEFT_OUT = `there are more projects, or larger settings in them, than this runtime can load (at most ${NATIVE_PROCESS_LIMITS.locations} projects and worktrees). Remove projects you no longer need from the project list, or remove large skills and agents, then restart DevRyan.`;
+const projectLeftOutMessage = `This project is not open: ${LEFT_OUT}`;
+export const projectLeftOutError = () => Object.assign(new Error(projectLeftOutMessage), { code: 'native_project_left_out', status: 409, statusCode: 409 });
 
 /** What the open app tells its owner about a startup that continued. `projectsLeftOut` is the running launch's own count. */
 export function startupNotices({ projectsLeftOut = 0 } = {}) {

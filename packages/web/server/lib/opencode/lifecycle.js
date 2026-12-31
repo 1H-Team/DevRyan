@@ -85,7 +85,7 @@ export const createOpenCodeLifecycleRuntime = (deps) => {
     resolveSlimConfiguration=resolveSlimConfig,migrateAgentsConfiguration=migrateLegacyAgentsConfig,
     withManagedRuntimeRestart=action=>action(),
     onOpenCodeRestarted=()=>{},onStartupStatus=()=>{},assertExecutionReady=()=>{},getNativeRuntime=()=>null,getRuntimeBundle=()=>null,
-    probeOpenCodeReadiness=probeOpenCodeRuntime} = deps;
+    probeOpenCodeReadiness=probeOpenCodeRuntime,healthCheckIntervalMs=15000} = deps;
   const assertNative = () => {
     const native=getNativeRuntime(),bundle=getRuntimeBundle();
     if(!native||bundle?.descriptor.generation!==2||env.ENV_SKIP_OPENCODE_START||env.ENV_CONFIGURED_OPENCODE_HOST)throw unavailable();
@@ -317,6 +317,8 @@ export const createOpenCodeLifecycleRuntime = (deps) => {
         await onOpenCodeRestarted({restartStartedAt});
         await resumeManagedBrowserLeases(pausedBrowserLeases);
         browserLeasesPaused=false;pausedBrowserLeases=undefined;restartRecoveryRequired=false;
+        // The first start may have failed, or was still finishing: nothing else would notice this process ending.
+        if(!state.healthCheckInterval)startHealthMonitoring(healthCheckIntervalMs);
       }catch(error){restartRecoveryRequired=true;state.lastOpenCodeError=error.message;state.isOpenCodeReady=false;throw error;}
       finally{state.isRestartingOpenCode=false;syncToHmrState();}
       }));

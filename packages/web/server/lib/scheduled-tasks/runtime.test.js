@@ -124,6 +124,7 @@ const createRuntime = ({
   resolveTaskExecutionContext,
   resolveScheduledTaskAccess,
   maxRunDurationMs,
+  getProjectState,
 } = {}) => {
   const projectConfigRuntime = createTaskConfigRuntime(tasks || []);
   const client = createClient();
@@ -137,6 +138,7 @@ const createRuntime = ({
     resolveScheduledTaskAccess,
     recordTaskSessionOwnership,
     maxRunDurationMs,
+    getProjectState,
     openCodeClient: client,
     logger: { info: vi.fn(), warn: vi.fn() },
   });
@@ -917,4 +919,50 @@ describe('scheduled-tasks execution on gen 2 (openCodeClient)', () => {
     runtime.stop();
   });
 
+});
+
+describe('scheduled tasks of a project that is not open', () => {
+  const projects = [{ id: 'project-1', path: '/projects/one' }];
+  const due = Date.UTC(2026, 11, 31, 8);
+
+  it.each([
+    ['a one-time task', { kind: 'once', date: '2026-12-31', time: '08:00', timezone: 'UTC' }],
+    ['a repeating task', { kind: 'daily', times: ['08:00'], timezone: 'UTC' }],
+  ])('%s stays due, untouched and at rest, and runs once the project is open', async (_name, schedule) => {
+    vi.useFakeTimers({ now: due - 1000 });
+    let state = 'starting';
+    const getProjectState = vi.fn(() => state);
+    const task = createTask({ schedule, state: { nextRunAt: due } });
+    const { runtime, projectConfigRuntime, client } = createRuntime({ tasks: [task], projects, getProjectState });
+    try {
+      await runtime.start();
+      await vi.advanceTimersByTimeAsync(10_000);
+      state = 'left-out';
+      await runtime.resumeWaitingProjects();
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      // Asked once for each start, not again and again.
+      expect(getProjectState).toHaveBeenCalledTimes(2);
+      expect(await projectConfigRuntime.listScheduledTasks()).toEqual([task]);
+      expect(client.sessions.create).not.toHaveBeenCalled();
+
+      state = 'open';
+      await runtime.resumeWaitingProjects();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(client.sessions.create).toHaveBeenCalledTimes(1);
+      const [after] = await projectConfigRuntime.listScheduledTasks();
+      expect(after.state).toMatchObject({ lastStatus: 'success', lastScheduledFor: due });
+      expect(after.enabled).toBe(schedule.kind !== 'once');
+    } finally { runtime.stop(); vi.useRealTimers(); }
+  });
+
+  it('a run by hand answers with the sentence and changes nothing', async () => {
+    const task = createTask({ schedule: { kind: 'once', date: '2099-12-31', time: '08:00', timezone: 'UTC' }, state: { nextRunAt: Date.UTC(2099, 11, 31, 8) } });
+    const { runtime, projectConfigRuntime, client } = createRuntime({ tasks: [task], projects, getProjectState: () => 'left-out' });
+    await runtime.start();
+    try {
+      expect(await runtime.runNow('project-1', 'task-1')).toEqual({ ok: false, code: 'native_project_left_out', error: expect.stringContaining('This project is not open') });
+      expect(await projectConfigRuntime.listScheduledTasks()).toEqual([task]);
+      expect(client.sessions.create).not.toHaveBeenCalled();
+    } finally { runtime.stop(); }
+  });
 });

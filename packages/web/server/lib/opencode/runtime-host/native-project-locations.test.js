@@ -85,3 +85,22 @@ it('lists every one of 200 registered projects',async()=>{
  await Promise.all(directories.map(directory=>fs.mkdir(directory)));f.set(directories.map(directory=>({path:directory})));
  expect((await f.read()).map(location=>location.directory)).toEqual([f.base,...directories]);
 });
+
+it('orders the projects for a start: the one open last, waiting work, the last used; an added one never before an open one',async()=>{
+ const f=await fixture(),names=['never','older','waits','newest','last','added','tree'];
+ const at=name=>path.join(f.second,name);await Promise.all(names.map(name=>fs.mkdir(at(name))));
+ const launch={webDataDirectory:f.privateRoot,webConfigDirectory:f.privateRoot,opencodeConfigDirectory:f.privateRoot,global:{tmp:f.privateRoot,home:f.privateRoot}};
+ let projects=['never','older','waits','newest','last'].map(name=>({path:at(name)})),open=[],use=async()=>({last:at('last'),waiting:new Set([at('waits')]),used:new Map([[at('older'),1],[at('newest'),5],[at('tree'),9]])});
+ projects[1].lastOpenedAt=2;
+ const read=createNativeProjectLocations({baseLocations:[{directory:f.base,readRoots:[f.base],protectedRoots:[]}],launch,getRegisteredProjects:async()=>projects,
+  listProjectWorktrees:async directory=>directory===at('older')?[at('tree')]:[],getLocationUse:()=>use(),getOpenDirectories:()=>open});
+ const ordered=async()=>(await read({ordered:true})).map(location=>location.directory===f.base?'first':path.basename(location.directory));
+ expect(await ordered()).toEqual(['first','last','waits','tree','newest','older','never']);
+ // Everything above is open now; the project the person adds is the last one they opened.
+ open=['last','waits','tree','newest','older','never'].map(at);projects=[...projects,{path:at('added'),lastOpenedAt:99}];
+ const {waiting,used}=await use();use=async()=>({last:at('added'),waiting,used});
+ expect((await ordered()).at(-1)).toBe('added');
+ // Without an answer the list keeps its own order.
+ open=[];use=async()=>{throw new Error('unreadable');};projects.forEach(project=>delete project.lastOpenedAt);
+ expect(await ordered()).toEqual(['first','never','older','waits','newest','last','added','tree']);
+});

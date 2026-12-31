@@ -8,6 +8,7 @@ import { createNativeConfigurationSnapshotResolver, nativeCatalogModels, nativeC
 import { buildRuntimeHelperAgents } from '../runtime-helper-agents.js';
 import { readReviewedSkillResource, resolveReviewedSkillAlias, resolveReviewedSkillRequest, reviewedSkillNames, lookupReviewedSkillResourcePath } from './reviewed-skills.js';
 import { NATIVE_SHARED_CONFIGURATION_CONTRACT, readSharedConfiguration } from './native-shared-configuration.js';
+import { NATIVE_PROCESS_LIMITS } from './native-process-protocol.js';
 import {parseMdFile} from '../shared.js';
 import {getAgentConfig} from '../agents.js';
 
@@ -460,4 +461,57 @@ it('gives a retained controller the form and the amount it can read, and says wh
 
 it('refuses settings that are too large for a single project', async () => {
   await expect(manyProjects(1, { skillBytes: 120_000 })).rejects.toMatchObject({ code: 'native_configuration_snapshot_too_large' });
+}, 60_000);
+
+async function projectFolders(f, names) {
+  return Promise.all(names.map(async name => {
+    const directory = path.join(f.root, 'projects', name); await fs.mkdir(directory, { recursive: true });
+    return { directory, readRoots: [directory], protectedRoots: [f.root] };
+  }));
+}
+const names = directories => directories.map(directory => path.basename(directory));
+
+it('leaves out one project with too many files, and never counts the files of one against another', async () => {
+  const f = await fixture(), locations = await projectFolders(f, ['a', 'too-many', 'b', 'c']);
+  // `b` and `c` are below the limit alone and above it together.
+  for (const [index, count] of [[1, 8200], [2, 4200], [3, 4200]]) {
+    const folder = path.join(locations[index].directory, '.opencode'); await fs.mkdir(folder);
+    for (let start = 0; start < count; start += 200) await Promise.all(Array.from({ length: 200 }, (_, file) => fs.writeFile(path.join(folder, `file-${start + file}`), '')));
+  }
+  const readdir = vi.spyOn(fs, 'readdir');
+  try {
+    const snapshot = await createNativeConfigurationSnapshotResolver({ opencodeVersion: TARGET_OPENCODE_VERSION, getRuntimeLocations: async () => locations, loadLocation: async () => ({ ...f.loaded }) })(f.input);
+    expect(names(snapshot.leftOut)).toEqual(['too-many']);
+    expect(names(snapshot.locations.map(location => location.directory))).toEqual(['a', 'b', 'c']);
+    // The settings all projects share are read for the stamp once before and once after, not for each project.
+    expect(readdir.mock.calls.filter(([folder]) => folder === path.join(f.root, 'config'))).toHaveLength(2);
+  } finally { readdir.mockRestore(); }
+}, 60_000);
+
+it('refuses a first project with too many files, which nothing can start without', async () => {
+  const f = await fixture(), locations = await projectFolders(f, ['a']), folder = path.join(locations[0].directory, '.opencode'); await fs.mkdir(folder);
+  for (let start = 0; start < 8200; start += 200) await Promise.all(Array.from({ length: 200 }, (_, file) => fs.writeFile(path.join(folder, `file-${start + file}`), '')));
+  await expect(createNativeConfigurationSnapshotResolver({ opencodeVersion: TARGET_OPENCODE_VERSION, getRuntimeLocations: async () => locations, loadLocation: async () => ({ ...f.loaded }) })(f.input))
+    .rejects.toMatchObject({ code: 'native_configuration_sources_too_large' });
+}, 60_000);
+
+it('a project that is left out leaves nothing of its own in the boot message', async () => {
+  const f = await fixture(), locations = await projectFolders(f, ['a', 'large', 'b']);
+  const large = 'Only in the large project. '.repeat(Math.ceil(33 * 1024 * 1024 / 27));
+  const snapshot = await createNativeConfigurationSnapshotResolver({ opencodeVersion: TARGET_OPENCODE_VERSION, compiledContracts: [NATIVE_SHARED_CONFIGURATION_CONTRACT], getRuntimeLocations: async () => locations,
+    loadLocation: async ({ directory }) => ({ ...f.loaded, agents: { ...f.loaded.agents, ...(directory.endsWith('large') ? { own: { model: 'openai/model', prompt: large } } : {}) } }) })(f.input);
+  expect(names(snapshot.leftOut)).toEqual(['large']);
+  expect(names(snapshot.locations.map(location => location.directory))).toEqual(['a', 'b']);
+  expect(JSON.stringify(snapshot.wire)).not.toContain('Only in the large project');
+  expect(readSharedConfiguration(snapshot.wire.shared, snapshot.wire.locations)).toEqual(snapshot.locations);
+}, 60_000);
+
+it('opens at most the measured number of projects and names the rest', async () => {
+  const f = await fixture(), locations = await projectFolders(f, Array.from({ length: NATIVE_PROCESS_LIMITS.locations + 2 }, (_, index) => `project-${index}`));
+  const snapshot = await createNativeConfigurationSnapshotResolver({ opencodeVersion: TARGET_OPENCODE_VERSION, compiledContracts: [NATIVE_SHARED_CONFIGURATION_CONTRACT], getRuntimeLocations: async () => locations,
+    loadLocation: async () => ({ ...f.loaded }) })(f.input);
+  // Measured on a Mac with 16 GB: 2.7 GB for the controller. A higher number needs a new measurement.
+  expect(NATIVE_PROCESS_LIMITS.locations).toBe(200);
+  expect(snapshot.locations).toHaveLength(NATIVE_PROCESS_LIMITS.locations);
+  expect(names(snapshot.leftOut)).toEqual([`project-${NATIVE_PROCESS_LIMITS.locations}`, `project-${NATIVE_PROCESS_LIMITS.locations + 1}`]);
 }, 60_000);

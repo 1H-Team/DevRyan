@@ -85,6 +85,7 @@ const managedJobWait = value => {
   return value;
 };
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const locationKey = locations => JSON.stringify(locations.map(location => location.directory).sort());
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const startupFailureCodes = new Set(['native_catalog_mismatch', 'native_clone_evidence_invalid', 'native_configuration_sources_changed',
   'native_cursor_catalog_invalid', 'native_checkpoint_admission_held', 'native_process_boot_timeout', 'native_process_command_timeout',
@@ -128,7 +129,7 @@ export function createRuntimeBundleVerifier(binding) {
  * `verified` is the result of `verify()` that the caller has just awaited, so boot does
  * not stream every harness ledger or signed artifact twice. It must match the binding, otherwise loading fails closed.
  * Each launch still runs `verify` again. */
-export async function loadNativeRuntimeBundle({ binding, launcher, verify = createRuntimeBundleVerifier(binding), verified, getRegisteredProjects, listProjectWorktrees }) {
+export async function loadNativeRuntimeBundle({ binding, launcher, verify = createRuntimeBundleVerifier(binding), verified, getRegisteredProjects, listProjectWorktrees, getLocationUse }) {
   if (binding.admission === 'held') throw fail('runtime_bundle_reconciliation_required');
   if (binding.descriptor.generation !== 2) throw fail('native_runtime_generation_mismatch');
   if (verified === undefined) verified = await verify();
@@ -152,14 +153,18 @@ export async function loadNativeRuntimeBundle({ binding, launcher, verify = crea
   const reviewedConfiguration = await loadNativeReviewedConfiguration(artifacts);
   const locations=reviewed.locations.map(location=>({...location,readRoots:[...(location.readRoots??[location.directory]),
     nativeWebfetchBinaryDirectory(launch.global.tmp,location.directory)]}));
-  const deriveLocations=typeof getRegisteredProjects==='function'?createNativeProjectLocations({baseLocations:reviewed.locations,launch,getRegisteredProjects,listProjectWorktrees}):undefined;
+  let openDirectories=[];
+  const deriveLocations=typeof getRegisteredProjects==='function'?createNativeProjectLocations({baseLocations:reviewed.locations,launch,getRegisteredProjects,listProjectWorktrees,getLocationUse,
+    getOpenDirectories:()=>openDirectories}):undefined;
   const refreshLocations=async()=>{if(deriveLocations)locations.splice(0,locations.length,...await deriveLocations());};
   await refreshLocations();
   const resolveConfiguration=createNativeConfigurationSnapshotResolver({opencodeVersion:artifacts.manifest?.opencodeVersion,compiledContracts:artifacts.manifest?.compiledContracts,resolveSlimAgents:reviewedConfiguration?.resolveSlimAgents,
-    ...(deriveLocations?{getRuntimeLocations:()=>deriveLocations()}:{} )});
+    ...(deriveLocations?{getRuntimeLocations:deriveLocations}:{} )});
   return { descriptor, artifacts, controlRoot: binding.controlRoot, artifactPurpose: binding.selection.transition === 'rollback' ? 'bundle-rollback' : undefined,
     preparedManifestSha256: binding.selection.preparedManifestSha256, configuration: reviewed.configuration, locations,
     reviewedConfiguration, refreshLocations, prepareLocations:deriveLocations??(async()=>locations),
+    // What a launch opened keeps its place in every later start of this process.
+    keepOpen:directories=>{openDirectories=[...directories];},
     catalogRequirements: reviewed.catalogRequirements,
     reviewedPlugins: plugins.plugins.map(({ id, manifestDigest, capabilities }) => ({ id, manifestDigest, capabilities })), verify,
     resolveConfiguration: revision => resolveConfiguration({ binding, revision, expectedRegistrationDigest: hash(registrationBytes) }) };
@@ -216,7 +221,7 @@ export function createNativeRuntimeOwner(options) {
   let claudeAgentHost, copilotCatalog;
   const claudeAgentUsageFile = path.join(descriptor.launch.webDataDirectory, 'runtime', 'claude-agent-usage.json');
   const claudeAgentChoiceFile = path.join(descriptor.launch.webDataDirectory, 'runtime', 'claude-agent-connection.json');
-  let httpToken, lastExit, unsettledLaunch, configurationSnapshot, integrations, interviews, sessionContext, slim, slimContext, documents, images, cursor, nativeInstanceID, reviewedBrowser, observationOwner, hostOperations, projectsLeftOut = { directories: [], registered: 0 };
+  let httpToken, lastExit, unsettledLaunch, configurationSnapshot, integrations, interviews, sessionContext, slim, slimContext, documents, images, cursor, nativeInstanceID, reviewedBrowser, observationOwner, hostOperations, projectsLeftOut = { directories: [] }, judged, judging = Promise.resolve();
   const imageNotices=new Map();
   const imageGeneration=bundle.reviewedConfiguration?.reviewedImagegenOriginals?createNativeImageGeneration({
     originals:bundle.reviewedConfiguration.reviewedImagegenOriginals,
@@ -637,9 +642,12 @@ export function createNativeRuntimeOwner(options) {
       await timeStartupPhase('native_configuration_locations', async () => bundle.refreshLocations?.());
       configurationSnapshot = await timeStartupPhase('native_configuration_snapshot', async () => bundle.resolveConfiguration?.(++configurationRevision));
       // Projects that did not fit stay registered; this launch grants them no location.
-      const leftOut=new Set(configurationSnapshot?.leftOut??[]);
-      projectsLeftOut={directories:[...leftOut],registered:bundle.locations.length};
-      if(leftOut.size)bundle.locations.splice(0,bundle.locations.length,...bundle.locations.filter(location=>!leftOut.has(location.directory)));
+      projectsLeftOut={directories:[...configurationSnapshot?.leftOut??[]]};judged={registered:locationKey(bundle.locations),leftOut:projectsLeftOut.directories};
+      if(configurationSnapshot){
+        const leftOut=new Set(configurationSnapshot.leftOut??[]),order=new Map(configurationSnapshot.locations.map((location,index)=>[location.directory,index]));
+        bundle.locations.splice(0,bundle.locations.length,...bundle.locations.filter(location=>!leftOut.has(location.directory))
+          .sort((a,b)=>(order.get(a.directory)??Infinity)-(order.get(b.directory)??Infinity)));
+      }
       if(configurationSnapshot&&JSON.stringify(configurationSnapshot.locations.map(location=>location.directory))!==JSON.stringify(bundle.locations.map(location=>location.directory)))throw fail('native_configuration_sources_changed');
       slim=configurationSnapshot&&bundle.reviewedConfiguration?createNativeSlimOwner({admissionOwner:nativeOwner,openCodeClient,
         configurationSnapshot,locations:bundle.locations}):undefined;
@@ -887,7 +895,7 @@ export function createNativeRuntimeOwner(options) {
         nextStage('open');
         await child.call({ action: 'open' });
         if (checkpointHeld) throw fail('native_checkpoint_admission_held');
-        phase = 'ready';
+        phase = 'ready'; bundle.keepOpen?.(bundle.locations.map(location=>location.directory));
         for(const location of bundle.locations)sessionContext?.startResultWatch({directory:location.directory});
         launchIntegrations?.markReady();
         finishStage();
@@ -1046,6 +1054,21 @@ export function createNativeRuntimeOwner(options) {
     },
     getConfigurationSnapshot: () => configurationSnapshot,
     getProjectsLeftOut: () => projectsLeftOut,
+    /** Whether another start would open this registered project. The running controller is not touched;
+     * settings that would stop a start are refused here, while everything else is still open. */
+    canOpenProject: directory => {
+      const check=judging.catch(()=>{}).then(async()=>{
+        const registered=locationKey(await bundle.prepareLocations());
+        if(judged?.registered!==registered)judged={registered,leftOut:(await bundle.resolveConfiguration(configurationRevision+1)).leftOut??[]};
+        if(!judged.leftOut.includes(directory))return true;
+        if(!projectsLeftOut.directories.includes(directory))projectsLeftOut={directories:[...projectsLeftOut.directories,directory]};
+        return false;
+      });
+      judging=check;
+      return check;
+    },
+    /** Until the projects added so far are judged; a request for one of them then gets its answer. */
+    waitForProjectCheck: () => judging.then(()=>{},()=>{}),
     withProviderConfigurationAuthorization: createNativeProviderConfigurationOperation({
       descriptor, getSnapshot: () => configurationSnapshot,
       isReady: () => phase === 'ready' && Boolean(child && !child.hasExited()) && !stopping,

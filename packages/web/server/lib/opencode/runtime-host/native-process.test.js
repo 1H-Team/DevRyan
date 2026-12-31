@@ -8,16 +8,17 @@ import { createNativeControllerProcess, prepareSupervisedController } from './na
 import {encodeNativeProcessMessage,nativeBoundMessage,parseNativeBoot,parseNativeCommand,parseNativeReply} from './native-process-protocol.js';
 import { createSharedConfiguration } from './native-shared-configuration.js';
 
-const fixture = async (action, bootReply, stderr = '') => {
+const fixture = async (action, bootReply, stderr = '', delay = 20, early = []) => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-native-process-')));
   const binary = path.join(root, 'DevRyan-protocol-fixture');
   await fs.writeFile(binary, `#!/usr/bin/env node
+import fs from 'node:fs';
 import readline from 'node:readline';
 let boot, held;
 const send = value => process.stdout.write(JSON.stringify({protocol:1,...value})+'\\n');
 readline.createInterface({input:process.stdin}).on('line', line=>{
   const input=JSON.parse(line);
-  if(input.type==='boot') {boot=input;process.stderr.write(${JSON.stringify(stderr)});setTimeout(()=>send(${bootReply ? JSON.stringify(bootReply) : "{type:'bound',bundleID:boot.bundleID,instanceID:boot.instanceID,buildId:boot.buildId,url:'http://127.0.0.1:54321',port:54321,catalog:{asserted:true},migration:{v1:'not-needed'}}"}),20);return;}
+  if(input.type==='boot') {boot=input;fs.writeFileSync('received-boot.json',line);for(const frame of ${JSON.stringify(early)})send(frame);process.stderr.write(${JSON.stringify(stderr)});setTimeout(()=>send(${bootReply ? JSON.stringify(bootReply) : "{type:'bound',bundleID:boot.bundleID,instanceID:boot.instanceID,buildId:boot.buildId,url:'http://127.0.0.1:54321',port:54321,catalog:{asserted:true},migration:{v1:'not-needed'}}"}),${delay});return;}
   if(input.action==='hold'){held=input;return;}
   if(input.action==='release'){send({id:held.id,ok:true,result:'settled'});send({id:input.id,ok:true});return;}
   if(input.action==='open'){process.stderr.write('private-output native_observation_');setTimeout(()=>{process.stderr.write('unavailable private-output native_observation_unavailable');send({id:input.id,ok:true});},10);return;}
@@ -242,17 +243,40 @@ test('the answer to a boot stays small with 200 projects', async () => {
   });
 });
 
+const manyProjectsBoot = boot => {
+  const store = createSharedConfiguration(), text = 'x'.repeat(100_000), directories = Array.from({ length: 200 }, (_, index) => `${boot.directory}/project-${index}`);
+  const locations = directories.map(directory => store.add({ directory, configuration: { text }, skills: [{ id: directory, text }], aliases: [], activePlugins: [], compatibility: {},
+    requiredCatalogs: { agents: [], plugins: [], tools: [], models: [], skills: [], commands: [], mcp: [] } }));
+  const body = { schema: 2, revision: 1, sourceStamp: 'a'.repeat(64), registrationManifestDigest: 'b'.repeat(64), shared: store.shared, locations: locations.map(entry => entry.written) };
+  const wire = { ...body, digest: createHash('sha256').update(JSON.stringify(body)).digest('hex') };
+  const many = { ...boot, directory: directories[0], locations: directories.map(directory => ({ directory, readRoots: [directory], protectedRoots: [] })) };
+  return { store, locations, body, wire, many };
+};
+
 test('a boot restores the shared configuration of its projects and refuses a changed one', async () => {
   await fixture(async ({ boot }) => {
-    const store = createSharedConfiguration(), text = 'x'.repeat(100_000), directories = Array.from({ length: 200 }, (_, index) => `${boot.directory}/project-${index}`);
-    const locations = directories.map(directory => store.add({ directory, configuration: { text }, skills: [{ id: directory, text }], aliases: [], activePlugins: [], compatibility: {},
-      requiredCatalogs: { agents: [], plugins: [], tools: [], models: [], skills: [], commands: [], mcp: [] } }));
-    const body = { schema: 2, revision: 1, sourceStamp: 'a'.repeat(64), registrationManifestDigest: 'b'.repeat(64), shared: store.shared, locations: locations.map(entry => entry.written) };
-    const wire = { ...body, digest: createHash('sha256').update(JSON.stringify(body)).digest('hex') };
-    const many = { ...boot, directory: directories[0], locations: directories.map(directory => ({ directory, readRoots: [directory], protectedRoots: [] })) };
+    const { store, locations, body, wire, many } = manyProjectsBoot(boot);
     const read = parseNativeBoot(JSON.parse(encodeNativeProcessMessage({ ...many, configurationSnapshot: wire }))).configurationSnapshot;
     expect(read).toEqual({ schema: 1, revision: 1, sourceStamp: body.sourceStamp, registrationManifestDigest: body.registrationManifestDigest, digest: wire.digest, locations: locations.map(entry => entry.value) });
     for (const changed of [{ digest: 'c'.repeat(64) }, { shared: [...store.shared, 'more'] }, { locations: wire.locations.slice(1) }])
       expect(() => parseNativeBoot({ ...many, configurationSnapshot: { ...wire, ...changed } })).toThrow('Invalid native process protocol');
   });
+});
+
+test('sends the shared form as it is, and gives a start with many projects the time they take', async () => {
+  // The controller answers later than one project may take.
+  await fixture(async ({ root, boot, start }) => {
+    const { wire, many } = manyProjectsBoot(boot), sent = { ...many, configurationSnapshot: wire };
+    await start({ boot: sent, timeoutMs: 1000 });
+    expect(JSON.parse(await fs.readFile(path.join(root, 'received-boot.json'), 'utf8')).configurationSnapshot).toEqual(wire);
+  }, undefined, '', 2000);
+}, 20_000);
+
+test('a claude-agent frame sent while the last projects still load waits for the bound controller', async () => {
+  // Two for each of 200 projects.
+  const frames = Array.from({ length: 400 }, (_, id) => ({ type: 'claude-agent', action: 'end', id: String(id) })), accepted = [];
+  await fixture(async ({ start }) => {
+    await start({ claudeAgent: { attach: () => {}, accept: frame => accepted.push(frame) } });
+    expect(accepted).toMatchObject(frames);
+  }, undefined, '', 200, frames);
 });

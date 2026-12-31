@@ -7,6 +7,7 @@ import { createHmrStateRuntime } from './hmr-state-runtime.js';
 import { registerServerStatusRoutes } from './core-routes.js';
 import { registerOpenCodeRoutes } from './routes.js';
 import {createOpenCodeLifecycleRuntime} from './lifecycle.js';
+import {projectLeftOutError} from './runtime-host/startup-notices.js';
 import {createMemorySessionTitleOutbox} from './session-title-outbox.js';
 import {createStandardSessionTitleRuntime} from './standard-session-title-runtime.js';
 function fixture(overrides={}){
@@ -417,4 +418,46 @@ it('managed-task dispatch stays held across teardown, verification and readiness
  await f.runtime.startOpenCode();f.events.length=0;
  const start=f.native.start.getMockImplementation();f.native.start.mockImplementation(async options=>{expect(held).toBe(true);return start(options);});
  await f.runtime.restartOpenCode();expect(held).toBe(false);expect(f.events).toEqual(['pause','exit','verify','agents','probe','resume']);
+});
+
+// The composition's own function, so that a change of it is noticed here.
+function projectOpener({registered,open,leftOut=[],canOpen=async()=>true,afterRestart=()=>{}}){
+ const state={open:[...open],leftOut:[...leftOut],ready:true};
+ const restartOpenCode=vi.fn(async()=>{afterRestart(state);});
+ const nativeRuntime={isReady:()=>state.ready,getConfigurationSnapshot:()=>({locations:state.open.map(directory=>({directory}))}),
+  getProjectsLeftOut:()=>({directories:state.leftOut}),canOpenProject:vi.fn(canOpen)};
+ const source=readFileSync(new URL('../../application.js',import.meta.url),'utf8');
+ const composition=source.slice(source.indexOf('  const ensureNativeDirectory='),source.indexOf('  const waitForOpenCodeReady ='));
+ const ensure=runInNewContext(composition+';ensureNativeDirectory',{nativeBundle:{prepareLocations:async()=>registered.map(directory=>({directory}))},nativeRuntime,projectLeftOutError,
+  openCodeLifecycleRuntime:{waitForPendingStartup:async()=>{}},restartOpenCode,getAuthoritativeActiveSessionCount:async()=>0});
+ return {ensure,restartOpenCode,nativeRuntime};
+}
+const leftOutAnswer={code:'native_project_left_out',statusCode:409,message:expect.stringMatching(/^This project is not open: .*at most \d+ projects/)};
+it('an added project that cannot open is refused with the sentence, and OpenCode is not restarted for it',async()=>{
+ const f=projectOpener({registered:['/one','/added'],open:['/one'],canOpen:async()=>false});
+ await expect(f.ensure('/added')).rejects.toMatchObject(leftOutAnswer);
+ expect(f.restartOpenCode).not.toHaveBeenCalled();
+});
+it('settings of an added project that would stop a start are refused while OpenCode still runs',async()=>{
+ const f=projectOpener({registered:['/one','/added'],open:['/one'],canOpen:async()=>{throw Object.assign(Error('x'),{code:'native_skill_catalog_too_large'});}});
+ await expect(f.ensure('/added')).rejects.toMatchObject({code:'native_skill_catalog_too_large'});
+ expect(f.restartOpenCode).not.toHaveBeenCalled();
+});
+it('a project that fits is opened by one restart, and one a restart still left out gives the sentence',async()=>{
+ const fits=projectOpener({registered:['/one','/added'],open:['/one'],afterRestart:state=>{state.open.push('/added');}});
+ await fits.ensure('/added');expect(fits.restartOpenCode).toHaveBeenCalledTimes(1);
+ await fits.ensure('/added');expect(fits.restartOpenCode).toHaveBeenCalledTimes(1);
+ const grew=projectOpener({registered:['/one','/added'],open:['/one'],afterRestart:state=>{state.leftOut.push('/added');}});
+ await expect(grew.ensure('/added')).rejects.toMatchObject(leftOutAnswer);
+});
+it('a restart that overtakes the first start leaves the new process watched, and its end is repaired',async()=>{
+ vi.useFakeTimers();
+ try{
+  const f=fixture({healthCheckIntervalMs:1000});
+  await f.runtime.restartOpenCode();
+  const starts=f.native.start.mock.calls.length;f.children.at(-1).exited=true;
+  await vi.advanceTimersByTimeAsync(1500);
+  await vi.waitFor(()=>expect(f.native.start.mock.calls.length).toBe(starts+1));
+  clearInterval(f.state.healthCheckInterval);
+ }finally{vi.useRealTimers();}
 });

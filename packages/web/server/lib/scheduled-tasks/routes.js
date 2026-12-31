@@ -235,6 +235,9 @@ export const registerScheduledTaskRoutes = (app, dependencies) => {
       if (result.skipped) {
         return res.status(404).json({ error: 'Task not found or disabled' });
       }
+      if (result.code === 'native_project_left_out') {
+        return res.status(409).json({ error: result.error, code: result.code });
+      }
       if (!result.ok) {
         return res.status(500).json({
           error: result.error || 'Task run failed',

@@ -1,4 +1,5 @@
 import { resolveOpenCodeGeneration } from '../opencode/opencode-generation.js';
+import { projectLeftOutError } from '../opencode/runtime-host/startup-notices.js';
 import { DateTime } from 'luxon';
 import parser from 'cron-parser';
 
@@ -225,6 +226,7 @@ export const createScheduledTasksRuntime = (deps) => {
     emitTaskRunEvent,
     emitProjectMetadataChanged,
     resolveScheduledTaskAccess,
+    getProjectState,
     resolveTaskExecutionContext,
     recordTaskSessionOwnership,
     logger = console,
@@ -687,6 +689,24 @@ export const createScheduledTasksRuntime = (deps) => {
     throw lastError;
   };
 
+  const waitingProjectIDs = new Set();
+  const readProjectState = async (projectID, task) => {
+    if (typeof getProjectState !== 'function') return 'open';
+    const context = task.ownerUserId && typeof resolveTaskExecutionContext === 'function'
+      ? await resolveTaskExecutionContext({ ownerUserId: task.ownerUserId, projectId: projectID,
+          branchName: task.target?.branchName, taskId: task.id }).catch(() => null)
+      : null;
+    const directory = context?.directory || await ensureProjectPath(projectID);
+    return directory ? getProjectState(directory) : 'open';
+  };
+  const resumeWaitingProjects = async () => {
+    if (!started) return;
+    for (const projectID of [...waitingProjectIDs]) {
+      waitingProjectIDs.delete(projectID);
+      await syncProject(projectID);
+    }
+  };
+
   const claimScheduledOccurrence = async (projectID, taskID, scheduledFor) => {
     if (!Number.isFinite(scheduledFor) || scheduledFor < 0) {
       return { updated: false, task: null, tasks: [] };
@@ -765,6 +785,17 @@ export const createScheduledTasksRuntime = (deps) => {
     }
     if (accessState !== 'runnable') {
       return { ok: false, skipped: true, accessState };
+    }
+
+    // While the project is not open the occurrence stays due and unclaimed; the start that opens it runs it.
+    const projectState = await readProjectState(projectID, initialTask);
+    if (reason === 'scheduled' && projectState !== 'open') {
+      waitingProjectIDs.add(projectID);
+      return { ok: false, skipped: true };
+    }
+    if (projectState === 'left-out') {
+      const { code, message: error } = projectLeftOutError();
+      return { ok: false, code, error };
     }
 
     const taskKey = buildTaskKey(projectID, taskID);
@@ -1054,6 +1085,7 @@ export const createScheduledTasksRuntime = (deps) => {
     stop,
     syncAllProjects: admitCheckpointWork(syncAllProjects),
     syncProject: admitCheckpointWork(syncProject),
+    resumeWaitingProjects: admitCheckpointWork(resumeWaitingProjects),
     removeTasksForRevokedAccess: admitCheckpointWork(removeTasksForRevokedAccess),
     runNow: admitCheckpointWork(runNow),
     getStatus,

@@ -1,7 +1,8 @@
 import { selectedRuntimeBundle, getRuntimeHome } from './lib/opencode/runtime-host/runtime-bundle-binding.js';
 import { loadNativeRuntimeBundle, createNativeRuntimeOwner, createRuntimeBundleVerifier } from './lib/opencode/runtime-host/native-runtime-owner.js';
 import { startupUpgradeFailureOver } from './lib/opencode/runtime-host/bundle-startup-upgrade-status.js';
-import { projectLeftOutMessage, startupNotices } from './lib/opencode/runtime-host/startup-notices.js';
+import { readNativeLocationUse } from './lib/opencode/runtime-host/native-location-use.js';
+import { projectLeftOutError, startupNotices } from './lib/opencode/runtime-host/startup-notices.js';
 import { createRuntimeBundleLifecycle, createRuntimeBundleWorkFence, registerRuntimeBundleLifecycleRoutes } from './lib/opencode/runtime-host/runtime-bundle-lifecycle.js';
 import { createNativeAuthorization } from './lib/opencode/runtime-host/native-authorization.js';
 import { writeOpenCodeRuntimeSelection } from './lib/opencode/runtime-selection.js';
@@ -222,7 +223,8 @@ let activeHost = null;
 const nativeBundle = await loadNativeRuntimeBundle({binding:selectedRuntimeBundle,verify:verifySelectedRuntimeBundle,verified:bootVerifiedRuntimeBundle,
  launcher:executionArtifacts(path.dirname(selectedRuntimeBundle.descriptor.launch.artifactManifestPath)).launcher,
  getRegisteredProjects:async()=>(await activeHost?.getRegisteredProjects()) ?? [],
- listProjectWorktrees:async directory=>(await import('./lib/git/service.js')).listManagedWorktrees(directory)});
+ listProjectWorktrees:async directory=>(await import('./lib/git/service.js')).listManagedWorktrees(directory),
+ getLocationUse:async()=>activeHost?.getLocationUse()});
 const executionReadiness={state:'active',diagnostic:null,companion:{version:nativeBundle.artifacts.manifest.opencodeVersion},
  environment:{DEVRYAN_EXECUTION_BOUNDARY:'1',DEVRYAN_OPENCODE_ARTIFACT:nativeBundle.artifacts.controller,
  DEVRYAN_EXECUTION_LAUNCHER:nativeBundle.artifacts.launcher},assertReady(){}};
@@ -811,6 +813,7 @@ async function constructWebHost(options = {}) {
   let messageStreamRuntime = null;
   let managedOrchestrationRuntime = null;
   let nativeRuntime = null;
+  let nativeAuthorization = null;
   let browserLeaseRuntime = null;
   let managedBrowserEnvironmentProvider = null;
   let projectPrewarmRuntime = null;
@@ -961,6 +964,7 @@ async function constructWebHost(options = {}) {
     recordDiagnostic: (payload) => harnessRuntime.record({ type: 'lifecycle', event: 'opencode_client', payload }),
     nativeArchive: () => nativeArchiveMigration,
     ...(nativeBundle ? {
+      assertOpenLocation: directory => nativeAuthorization.assertOpenLocation(directory),
       withNativeWebOperation: (spec, action) => nativeRuntime.nativeOwner.withWebOperation(spec, action),
       removeNativeSession: (sessionID, options) => nativeRuntime.removeSession(sessionID, options),
     } : {}),
@@ -1465,7 +1469,10 @@ async function constructWebHost(options = {}) {
         console.warn(`[OpenCode] Restart reconciliation failed: ${error?.message || error}`);
       });
       sessionRuntime.resetAllSessionActivityToIdle();
-      if (!bundleWork.isHeld()) void projectPrewarmRuntime?.run('opencode-restart');
+      if (bundleWork.isHeld()) return;
+      void projectPrewarmRuntime?.run('opencode-restart');
+      // Tasks that waited for a project this start opened.
+      void scheduledTasksRuntime.resumeWaitingProjects().catch((error) => console.warn('[ScheduledTasks] Waiting tasks were not resumed:', error?.message || error));
     },
     onStartupStatus: (text) => onOpenCodeStartupStatus?.(text),
     assertExecutionReady: executionReadiness.assertReady,
@@ -1477,11 +1484,11 @@ async function constructWebHost(options = {}) {
     if(!locations.some(location=>location.directory===directory))throw Object.assign(new Error('native_project_directory_unregistered'),{code:'native_project_directory_unregistered',statusCode:403});
     await openCodeLifecycleRuntime.waitForPendingStartup();
     if(nativeRuntime?.isReady()&&nativeRuntime.getConfigurationSnapshot()?.locations.some(location=>location.directory===directory))return;
-    // It did not fit at the last start; without a shorter list another start cannot take it either.
-    const leftOut=nativeRuntime?.isReady()?nativeRuntime.getProjectsLeftOut?.():undefined;
-    if(leftOut?.directories.includes(directory)&&locations.length>=leftOut.registered)throw Object.assign(new Error(projectLeftOutMessage),{code:'native_project_left_out',statusCode:409});
+    // While OpenCode still runs: a start that cannot take the project, or would fail on it, never happens.
+    if(nativeRuntime?.isReady()&&await nativeRuntime.canOpenProject?.(directory)===false)throw projectLeftOutError();
     if(await getAuthoritativeActiveSessionCount()>0)throw Object.assign(new Error('Native project preparation requires idle sessions'),{code:'config_runtime_busy',statusCode:409});
     await restartOpenCode();
+    if(nativeRuntime?.isReady()&&nativeRuntime.getProjectsLeftOut?.().directories.includes(directory))throw projectLeftOutError();
     if(!nativeRuntime?.isReady()||!nativeRuntime.getConfigurationSnapshot()?.locations.some(location=>location.directory===directory))throw Object.assign(new Error('native_runtime_not_ready'),{code:'native_runtime_not_ready',statusCode:503});
   };
   const waitForOpenCodeReady = (...args) => openCodeLifecycleRuntime.waitForOpenCodeReady(...args);
@@ -1701,6 +1708,12 @@ async function constructWebHost(options = {}) {
     throw new Error('Selected runtime bundles require their owned controller');
   }
   if (nativeBundle) {
+    nativeAuthorization = createNativeAuthorization({ locations: nativeBundle.locations, manifest: nativeBundle.artifacts.manifest,
+      getRequestPrincipal, getMultiUserRuntime: () => multiUserRuntime, readHelperSettings: readSettingsFromDiskMigrated,
+      getProjectsLeftOut: () => nativeRuntime?.getProjectsLeftOut?.(),
+      waitForProjectCheck: () => nativeRuntime?.waitForProjectCheck?.(),
+      captureLocalAuthorization: principal => tunnelAuthController.captureAuthorization(principal)
+        ?? uiAuthController?.captureAuthorization?.(principal) });
     nativeRuntime = createNativeRuntimeOwner({ bundle: nativeBundle, openCodeClient, admission: openCodeAdmission,
       childAttempt: childAttemptFor,
       onPresentationProgress: input => sessionRuntime.updateSessionPresentation(input),
@@ -1740,11 +1753,7 @@ async function constructWebHost(options = {}) {
       onNativeObservation: observation => nativeProviderTiming.observe(observation),
       onProviderTiming: timing => nativeProviderTiming.response(timing),
       getManagedRuntime: () => managedOrchestrationRuntime,
-      authorization: createNativeAuthorization({ locations: nativeBundle.locations, manifest: nativeBundle.artifacts.manifest,
-        getRequestPrincipal, getMultiUserRuntime: () => multiUserRuntime, readHelperSettings: readSettingsFromDiskMigrated,
-        getProjectsLeftOut: () => nativeRuntime?.getProjectsLeftOut?.(),
-        captureLocalAuthorization: principal => tunnelAuthController.captureAuthorization(principal)
-          ?? uiAuthController?.captureAuthorization?.(principal) }),
+      authorization: nativeAuthorization,
       onBound: child => {
         openCodeLifecycleState.openCodeProcess = child;
         openCodeLifecycleState.openCodeBaseUrl = child.url;
@@ -1796,6 +1805,9 @@ async function constructWebHost(options = {}) {
   const scheduledTasksRuntime = createScheduledTasksRuntime({
     openCodeClient,
     projectConfigRuntime,
+    // A start with many projects can take minutes; a task that is due then waits for it.
+    getProjectState: directory => !nativeRuntime ? 'open' : !nativeRuntime.isReady() ? 'starting'
+      : nativeRuntime.getProjectsLeftOut().directories.includes(directory) ? 'left-out' : 'open',
     listProjects: async () => {
       const settings = await readSettingsFromDiskMigrated();
       return sanitizeProjects(settings?.projects || []);
@@ -1866,8 +1878,10 @@ async function constructWebHost(options = {}) {
         console.warn('[ManagedOrchestration] Deferred shell completions failed:', error?.code || error?.message || error);
       });
     }
+    void scheduledTasksRuntime.resumeWaitingProjects().catch(() => {});
     scheduleOpenCodeApiDetection();
-    if (openCodeLifecycleState.openCodeProcess && !openCodeLifecycleState.isExternalOpenCode) {
+    // Also while a restart that began in the meantime has no process yet.
+    if (!openCodeLifecycleState.isExternalOpenCode) {
       startHealthMonitoring();
     }
     void ensureGlobalWatcherStarted().catch((error) => {
@@ -2668,7 +2682,7 @@ async function constructWebHost(options = {}) {
           if (typeof normalized !== 'string' || !normalized.trim()) continue;
 
           const directory = path.resolve(normalized.trim());
-          if (seen.has(directory)) continue;
+          if (seen.has(directory) || nativeRuntime?.getProjectsLeftOut?.().directories.includes(directory)) continue;
 
           try {
             const stats = await fsPromises.stat(directory);
@@ -3007,6 +3021,15 @@ async function constructWebHost(options = {}) {
     restartOpenCode,
     observeHostStall,
     getRegisteredProjects: async () => sanitizeProjects((await readSettingsFromDisk())?.projects) ?? [],
+    getLocationUse: async () => {
+      const settings = await readSettingsFromDisk();
+      const { used, waiting } = readNativeLocationUse({ databasePath: nativeBundle.descriptor.launch.opencodeDatabasePath });
+      for (const project of sanitizeProjects(settings?.projects) ?? []) {
+        const tasks = await projectConfigRuntime.listScheduledTasks(project.id).catch(() => []);
+        if (tasks.some(task => task.enabled)) waiting.add(project.path);
+      }
+      return { last: settings?.lastDirectory, used, waiting };
+    },
   });
   try {
     return await main(options);

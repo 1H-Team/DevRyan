@@ -589,6 +589,24 @@ describe('openCodeClient contract (native v2 fixture)', () => {
         .toEqual([`/devryan/tools?directory=${encodeURIComponent('/allowed/project')}`, '/devryan/session', '/devryan/session']);
     });
 
+    it('asks before a request that opens a location, and sends nothing when it is refused', async () => {
+      const fetchImpl = vi.fn(async () => Response.json({ data: [] })), asked = [];
+      const refusal = Object.assign(new Error('not open'), { code: 'native_project_left_out', status: 409 });
+      const server = createV2AudienceRequester({ getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:9' }), fetchImpl,
+        assertOpenLocation: async (directory) => { asked.push(directory); if (directory === '/left-out') throw refusal; } }, { audience: 'server' });
+      for (const spec of [{ path: '/api/agent' }, { path: '/devryan/tools' }, { method: 'POST', path: '/api/session', body: { title: 'x' } }]) {
+        await expect(server({ label: 'test.open', ...spec, directory: '/left-out' })).rejects.toBe(refusal);
+        await server({ label: 'test.open', ...spec, directory: '/open' });
+      }
+      expect(asked).toEqual(['/left-out', '/open', '/left-out', '/open', '/left-out', '/open']);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      // The stored sessions of a project stay readable; the store is read without its location.
+      await server({ label: 'test.list', path: '/api/session', directory: '/left-out' });
+      await server({ label: 'test.message', path: '/api/session/ses_a/message', directory: '/left-out' });
+      expect(asked).toHaveLength(6);
+      expect(fetchImpl).toHaveBeenCalledTimes(5);
+    });
+
     it('questions.list cancels pending forms no question card can answer', async () => {
       const formVector = JSON.parse(readFileSync(new URL('../v2/__vectors__/05-question-form.json', import.meta.url), 'utf8'));
       const listBody = refusedLinkBody(formVector);

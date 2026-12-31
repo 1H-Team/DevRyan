@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { captureReviewedSkill, reviewedSkillAliases } from './reviewed-skills.js';
 import {translateNativeSkillPermissions} from './native-skill-permissions.js';
 import { nativeModelSelection, translateNativeConfiguration } from './native-configuration-data.js';
-import { captureConfigurationSourceStamp } from './configuration-source-stamps.js';
+import { captureSourceStamp, projectSourceRoots, sharedSourceRoots } from './configuration-source-stamps.js';
 import { captureNativeTextSettings, verifyNativeTextSettings } from './native-text-settings.js';
 import {configuredNativeSkillDirectories,discoverConfiguredNativeSkills} from './native-configured-skills.js';
 import { isRetiredDevRyanPluginSpec } from '../managed-plugins.js';
@@ -118,12 +118,15 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
     if (!policy.catalogRequirements || typeof policy.catalogRequirements !== 'object' || Array.isArray(policy.catalogRequirements)
       || explicitAgents !== undefined && (!Array.isArray(explicitAgents) || explicitAgents.some(id => typeof id !== 'string' || !id))) throw fail('native_snapshot_policy_invalid');
     const requiredAgents = explicitAgents ?? [];
-    const runtimeLocations=typeof getRuntimeLocations==='function'?await getRuntimeLocations():policy.locations;
+    const runtimeLocations=typeof getRuntimeLocations==='function'?await getRuntimeLocations({ordered:true}):policy.locations;
     if(!Array.isArray(runtimeLocations)||!runtimeLocations.length)throw fail('native_snapshot_location_unreviewed');
-    const sources = { launch, directories: runtimeLocations.map(location => location.directory), skillSources: policy.skillSources };
+    // Use changes the order while this reads; only another set of locations starts over.
+    const locationSet = rows => JSON.stringify([...rows].sort((a, b) => a.directory < b.directory ? -1 : 1));
     for (let attempt = 0; attempt < 3; attempt++) {
-    const sourceStamp = await captureConfigurationSourceStamp(sources);
-    const additionalStamps = [];
+    // Each root set once, however many projects read it; taken before its files are.
+    const stamps = new Map();
+    const stampSources = async roots => { const key = JSON.stringify(roots); if (!stamps.has(key)) stamps.set(key, { roots, stamp: await captureSourceStamp(roots) }); };
+    await stampSources(sharedSourceRoots({ launch, skillSources: policy.skillSources }));
     const locations = [], written = [], leftOut = [], textReferences = [], sharedParts = sharedForm ? createSharedConfiguration() : undefined;
     let rowBytes = 0, plainBytes = 0;
     for (const location of runtimeLocations) {
@@ -131,11 +134,13 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
       const directory = await fs.realpath(location.directory);
       if (directory !== location.directory || (typeof getRuntimeLocations!=='function'&&!descriptor.projectMap.some(value => value.targetDirectory === directory))
         || locations.some(value => value.directory === directory)) throw fail('native_snapshot_location_unreviewed');
+      // Too many files in this project leave out this project. In the first one they are the settings to repair.
+      const tooManyFiles = async roots => { try { await stampSources(roots); return false; }
+        catch (error) { if (error.code !== 'native_configuration_sources_too_large' || !locations.length) throw error; return true; } };
+      if (await tooManyFiles(projectSourceRoots(directory))) { leftOut.push(directory); continue; }
       const loaded = await loadLocation({ directory, launch });
       const additionalPaths = await configuredNativeSkillDirectories({settings:loaded.legacy.skills,directory,launch});
-      const additionalSources = {...sources,additionalPaths};
-      const additionalStamp = await captureConfigurationSourceStamp(additionalSources);
-      additionalStamps.push({sources:additionalSources,stamp:additionalStamp});
+      if (additionalPaths.length && await tooManyFiles(additionalPaths)) { leftOut.push(directory); continue; }
       loaded.skills.push(...await discoverConfiguredNativeSkills({directories:additionalPaths,directory,parseMarkdown:loaded.parseMarkdown}));
       const specs = loaded.legacy.plugin ?? loaded.legacy.plugins ?? [];
       if (!Array.isArray(specs)) throw fail('native_plugin_settings_invalid');
@@ -206,12 +211,11 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
     if (!locations.length || locations.length + leftOut.length !== runtimeLocations.length) throw fail('native_snapshot_location_unreviewed');
     try { await Promise.all(textReferences.map(verifyNativeTextSettings)); }
     catch(error) { if(error.code==='native_configuration_sources_changed') continue; throw error; }
-    if (typeof getRuntimeLocations==='function'&&JSON.stringify(runtimeLocations)!==JSON.stringify(await getRuntimeLocations()))continue;
-    if (sourceStamp !== await captureConfigurationSourceStamp(sources)) continue;
-    if ((await Promise.all(additionalStamps.map(async value=>value.stamp===await captureConfigurationSourceStamp(value.sources)))).some(value=>!value)) continue;
+    if (typeof getRuntimeLocations==='function'&&locationSet(runtimeLocations)!==locationSet(await getRuntimeLocations()))continue;
+    if ((await Promise.all([...stamps.values()].map(async ({ roots, stamp }) => stamp === await captureSourceStamp(roots).catch(error => { if (error.code === 'native_configuration_sources_too_large') return undefined; throw error; })))).some(same => !same)) continue;
     if (hash(await fs.readFile(launch.reviewedNativeConfigPath)) !== hash(policyBytes)) throw fail('native_configuration_policy_changed');
     if (hash(await fs.readFile(launch.reviewedPluginManifestPath)) !== expectedRegistrationDigest) throw fail('native_registration_revision_mismatch');
-    const body = { schema: 1, revision, sourceStamp:hash(JSON.stringify([sourceStamp,...additionalStamps.map(value=>value.stamp)])), registrationManifestDigest: expectedRegistrationDigest, locations };
+    const body = { schema: 1, revision, sourceStamp:hash(JSON.stringify([...stamps.values()].map(value=>value.stamp))), registrationManifestDigest: expectedRegistrationDigest, locations };
     if (!sharedParts) return freeze({ ...body, digest: hash(JSON.stringify(body)), leftOut });
     const wire = { ...body, schema: 2, shared: sharedParts.shared, locations: written }, digest = hash(JSON.stringify(wire));
     return freeze({ ...body, digest, leftOut, wire: { ...wire, digest } });

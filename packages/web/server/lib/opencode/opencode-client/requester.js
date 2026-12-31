@@ -130,6 +130,7 @@ const routeDenied = (operation, reason, detail) => createOpenCodeClientError(C.r
  * @property {typeof fetch} [fetchImpl]
  * @property {{ allowedRoots?: () => Iterable<string> }} [policy]
  * @property {(diagnostic: Record<string, unknown>) => void} [recordDiagnostic]
+ * @property {(directory: string) => void | Promise<void>} [assertOpenLocation] refuses a directory the runtime has no location for
  * @property {(spec: {operation:string,method:string,path:string,body?:unknown,directory?:string,elicitationSessionID?:string}, action:()=>Promise<unknown>)=>Promise<unknown>} [withNativeWebOperation]
  */
 
@@ -182,7 +183,7 @@ export const createV2AudienceRequester = (deps, { audience } = {}) => {
     const body = location.body;
     if (AUDIENCE_RANK[host.classify(body)] > AUDIENCE_RANK[audience]) throw deny(operation, 'audience_insufficient');
     bindRoots({ operation, route: { location: host.bind(body) }, search, headers: location.headers, body });
-    return { target: `${normalized.canonicalPath}${search}`, headers: location.headers, body };
+    return { target: `${normalized.canonicalPath}${search}`, headers: location.headers, body, opens: host.requireDirectory ? location.directory : null };
   };
 
   /** `/api/*` routes: the generated table, the route policy and root binding. */
@@ -198,15 +199,18 @@ export const createV2AudienceRequester = (deps, { audience } = {}) => {
       throw deny(operation, decision.reason, decision.keys ? { keys: decision.keys } : undefined);
     }
     bindRoots({ operation, route, search: decision.search, headers: location.headers, body });
-    return { target: `${decision.canonicalPath}${decision.search}`, headers: location.headers, body };
+    // A `query-directory` route filters the store and opens nothing.
+    return { target: `${decision.canonicalPath}${decision.search}`, headers: location.headers, body, opens: route.location === 'query-directory' ? null : location.directory };
   };
 
   return async (spec) => withOpenCodeRuntime(deps.getRuntime, spec.label, async () => {
     const operation = spec.label;
     const method = (spec.method ?? 'GET').toUpperCase();
-    const { target, headers, body } = spec.path.startsWith('/devryan/')
+    const { target, headers, body, opens } = spec.path.startsWith('/devryan/')
       ? resolveHostTarget(operation, method, spec)
       : resolveApiTarget(operation, method, spec);
+
+    if (opens !== null) await deps.assertOpenLocation?.(opens);
 
     const send = async () => {
     const baseUrl = String(readOpenCodeRuntime(deps.getRuntime).baseUrl ?? '').replace(/\/+$/, '');

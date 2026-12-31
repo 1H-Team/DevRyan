@@ -727,7 +727,7 @@ test('projects that do not fit are left out of the launch and named, and the boo
     try {
       await owner.start();
       expect(launch.boot.locations.map(location => location.directory)).toEqual([root]);
-      expect(owner.getProjectsLeftOut()).toEqual({ directories: [path.join(root, 'left-out')], registered: 2 });
+      expect(owner.getProjectsLeftOut()).toEqual({ directories: [path.join(root, 'left-out')] });
       expect(launch.boot.configurationSnapshot).not.toHaveProperty('leftOut');
       expect(launch.boot.configurationSnapshot).not.toHaveProperty('wire');
       expect(launch.boot.configurationSnapshot.schema).toBe(shared ? 2 : 1);
@@ -741,5 +741,56 @@ test('projects that do not fit are left out of the launch and named, and the boo
         compatibility: { legacy: {}, agents: {}, commands: {}, slim: {}, mcp: {} }, requiredCatalogs: { agents: [], plugins: [], tools: [], models: [], skills: [], commands: [], mcp: [] } }] };
     options.bundle.refreshLocations = async () => { options.bundle.locations.splice(0, options.bundle.locations.length, first, { ...first, directory: leftOut }); };
     options.bundle.resolveConfiguration = async () => ({ ...body, leftOut: [leftOut], ...(shared ? { wire: { ...body, schema: 2, shared: [] } } : {}) });
+  });
+});
+
+test('whether an added project can open is answered beside the running controller', async () => {
+  let registered, leftOut, reads = 0, kept;
+  await fixture(async ({ owner, root }) => {
+    let launch, exited = false;
+    const at = name => name ? path.join(root, name) : root;
+    transport.create.mockImplementation(async options => {
+      launch = options;
+      return { bound: { catalog: { asserted: true } }, hasExited: () => exited, call: async () => null,
+        close: async () => { exited = true; await launch.afterExit({}); }, killForRecovery: async () => {} };
+    });
+    registered = ['', 'out']; leftOut = ['out'];
+    try {
+      await owner.start();
+      expect(kept).toEqual([root]);
+      const start = reads;
+      // The answer of the last start holds while the list is the same.
+      expect(await owner.canOpenProject(at('out'))).toBe(false);
+      expect(reads).toBe(start);
+      registered = ['', 'out', 'added']; leftOut = ['out', 'added'];
+      const answers = Promise.all([owner.canOpenProject(at('added')), owner.canOpenProject(at('added'))]);
+      await owner.waitForProjectCheck();
+      expect(owner.getProjectsLeftOut().directories).toContain(at('added'));
+      expect(await answers).toEqual([false, false]);
+      expect(reads).toBe(start + 1);
+      expect(owner.getProjectsLeftOut().directories).toEqual([at('out'), at('added')]);
+      // One removed and one added: as many as before, and now there is room.
+      registered = ['', 'added', 'small']; leftOut = ['small'];
+      expect(await owner.canOpenProject(at('added'))).toBe(true);
+      registered = ['', 'broken']; leftOut = null;
+      await expect(owner.canOpenProject(at('broken'))).rejects.toMatchObject({ code: 'native_skill_catalog_too_large' });
+      expect(owner.isReady()).toBe(true);
+      expect(transport.create).toHaveBeenCalledTimes(1);
+    } finally { await owner.close(); }
+  }, undefined, (options, root) => {
+    options.withCredentialMutationQueue = async action => action();
+    options.bundle.descriptor.launch.global = { log: root, state: root, cache: root, tmp: root };
+    const first = options.bundle.locations[0], list = () => registered.map(name => ({ ...first, directory: name ? path.join(root, name) : root }));
+    options.bundle.refreshLocations = async () => { options.bundle.locations.splice(0, options.bundle.locations.length, ...list()); };
+    options.bundle.prepareLocations = async () => list();
+    options.bundle.keepOpen = directories => { kept = directories; };
+    options.bundle.resolveConfiguration = async () => {
+      reads += 1;
+      if (!leftOut) throw Object.assign(new Error('native_skill_catalog_too_large'), { code: 'native_skill_catalog_too_large' });
+      return { schema: 1, revision: 1, sourceStamp: 'a'.repeat(64), digest: 'b'.repeat(64), registrationManifestDigest: 'c'.repeat(64),
+        locations: [{ directory: root, configuration: {}, skills: [], aliases: [], instructions: [], textReferences: [], activePlugins: [], activeRegistrationIDs: [],
+          compatibility: { legacy: {}, agents: {}, commands: {}, slim: {}, mcp: {} }, requiredCatalogs: { agents: [], plugins: [], tools: [], models: [], skills: [], commands: [], mcp: [] } }],
+        leftOut: leftOut.map(name => path.join(root, name)) };
+    };
   });
 });
