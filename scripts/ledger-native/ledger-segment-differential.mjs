@@ -43,7 +43,7 @@ import { replayRecording } from '../ledger-dual-run/dual-run-runner.mjs';
 import { referenceModule } from './ledger-reference.mjs';
 import { createIdentityMap } from '../ledger-dual-run/dual-run-identity.mjs';
 import { copyOf, probeScenario, scenarioNamed } from '../ledger-dual-run/dual-run-scenarios.mjs';
-import { PORTED_METHODS, SEGMENT_SCENARIOS, crashedLedger, cutPoints, segmentReplay } from '../ledger-dual-run/dual-run-segments.mjs';
+import { PORTED_METHODS, SEGMENT_SCENARIOS, crashedLedger, cutPoints, ledgerRules, segmentReplay } from '../ledger-dual-run/dual-run-segments.mjs';
 import { productMethods } from './generate-methods.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -76,12 +76,14 @@ const explain = (name, row) => `${name} (${process.platform} ${process.arch}): $
 /**
  * One cut, which must pass. On the product build a row whose calls after the
  * cut draw identifiers that reach disk is not judged (`unseeded-draws`): it
- * is judged again on the test-hooks build, which must pass it.
+ * is judged again on the test-hooks build, which must pass it. `rules`: the
+ * intended differences (release-rules.mjs) that must cover it instead.
  */
-const replay = async (recorded, cut, label, implementation = native()) => {
+const replay = async (recorded, cut, label, implementation = native(), rules = []) => {
   let row = await within(segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut, implementation, label }), `the segment replay ${label}`);
   if (row.notJudgedReason === 'unseeded-draws') row = await within(segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut, implementation: nativeHooks(), label: `${label}-hooks` }), `the segment replay ${label} (test-hooks)`);
-  assert.equal(row.outcome, 'passed', explain(label, row));
+  assert.equal(row.outcome, rules.length ? 'intended' : 'passed', explain(label, row));
+  assert.deepEqual(row.rules, rules, `${label}: the intended differences it may use`);
   return row;
 };
 
@@ -238,12 +240,13 @@ describe('native ledger: segment replay', () => {
       return within(dualRun({ workspace, scenario, label: name, implementations: [] }), `recording ${name}`);
     };
     const leased = await segment('segment-lease');
-    const lease = await replay(leased, 1, 'segment-lease@1', nativeHooks());
+    const lease = await replay(leased, 1, 'segment-lease@1', nativeHooks(), ['same-place']);
     assert.ok(lease.compared >= 40, 'the lease calls were not compared');
     // After the first publication and its parked view: the second lease, without the standby (a new process), and the conflict.
     const parked = leased.recording.steps.findIndex((step) => step.op === 'await' && step.labels.includes('first:cleanup-again'));
     const later = cutPoints(leased.recording).find((at) => at > parked);
-    await replay(leased, later, `segment-lease@${later}`, nativeHooks());
+    await replay(leased, later, `segment-lease@${later}`, nativeHooks(), ['same-place']);
+    assert.deepEqual(ledgerRules.finish(['same-place']).problems, []);
     const kinds = await replay(await segment('segment-lease-kinds'), 1, 'segment-lease-kinds@1', nativeHooks());
     assert.ok(kinds.compared >= 50, 'the lease kinds were not compared');
     // Cross-reading, native to JavaScript: the replay pairs a view's stamps, identities and the view tree, so a wrong

@@ -104,11 +104,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { totals } = report;
     // Every cut of every scenario crosses a restore's proof: there the order rule must have been used.
     const full = !option('suite') && !option('scenario') && !option('cuts') && !option('crash');
-    const intended = ledgerRules.finish(full ? ['path-order'] : []);
+    const intended = ledgerRules.finish(full ? [...(releaseSelected() ? ['path-order'] : []), 'same-place'] : []);
     for (const [id, used] of Object.entries(intended.used)) console.log(`intended, by rule ${id}: ${used.join(', ')}`);
     for (const problem of intended.problems) console.log(`FAIL ${problem}`);
     totals.failed += intended.problems.length;
-    console.log(`ledger segment replay (${process.platform}, ${implementation.name}): ${totals.failed || !totals.cuts ? 'FAILED' : totals.inconclusive ? 'INCONCLUSIVE' : 'passed'} (${totals.scenarios} recordings, ${totals.cuts} cuts: ${totals.passed} passed, ${releaseSelected() ? `${totals.intended} intended, by rule, ` : ''}${totals.failed} failed, ${totals.inconclusive} inconclusive; ${totals.compared} calls compared after the cut, ${totals.notJudged} not judged; ${totals.rowsNotJudged} rows not judged (unseeded-draws); ${Math.round((Date.now() - started) / 1000)} s)`);
+    console.log(`ledger segment replay (${process.platform}, ${implementation.name}): ${totals.failed || !totals.cuts ? 'FAILED' : totals.inconclusive ? 'INCONCLUSIVE' : 'passed'} (${totals.scenarios} recordings, ${totals.cuts} cuts: ${totals.passed} passed, ${releaseSelected() || totals.intended ? `${totals.intended} intended, by rule, ` : ''}${totals.failed} failed, ${totals.inconclusive} inconclusive; ${totals.compared} calls compared after the cut, ${totals.notJudged} not judged; ${totals.rowsNotJudged} rows not judged (unseeded-draws); ${Math.round((Date.now() - started) / 1000)} s)`);
     // A sweep that judged nothing passed nothing.
     status = totals.failed || totals.inconclusive || !totals.cuts ? 'failed' : 'passed';
     process.exitCode = totals.failed || !totals.cuts ? 1 : totals.inconclusive ? 2 : 0;

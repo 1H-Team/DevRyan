@@ -3394,7 +3394,8 @@ impl Ledger {
         if !inactive.is_empty()
             && let (Some(snapshot), Some(base_inactive)) = (snapshot, base_inactive)
         {
-            for run in self.runs_for(ctx, snapshot, &id).await?.iter() {
+            let known = self.runs_for(ctx, snapshot, &id).await?;
+            for run in known.iter() {
                 for owner in run.owner.iter().chain(&run.deleted_by) {
                     if !base_inactive.contains(owner) {
                         inactive.remove(owner);

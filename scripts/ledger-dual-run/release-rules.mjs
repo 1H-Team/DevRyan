@@ -16,6 +16,13 @@
 // It never judges a scenario whose calls race (`row.concurrent`): there two
 // references differ by which call came first, and the row is replayed instead.
 //
+// The same-place rule (`same-place`) is of the second kind and holds against
+// the frozen JavaScript reference too: where two operations changed the same
+// place of a text the JavaScript mixed both texts and this build names a
+// conflict. It judges only the scenarios and paths of `SAME_PLACE_CASES`,
+// again against the reference with nothing changed but that its publication
+// names the conflict for exactly those paths (`namedConflictReference`).
+//
 // Every rule has `plants`: wrong results that must not pass under it. The
 // first row a rule covers is judged again with each plant applied to the
 // candidate; a plant that is not caught fails the run. `expected` says which
@@ -25,6 +32,12 @@ import path from 'node:path';
 import { releaseSelected } from '../ledger-native/ledger-reference.mjs';
 
 export const ORDER_RULE = 'path-order';
+export const SAME_PLACE_RULE = 'same-place';
+/** Each scenario in which two operations change the same place of a text, and the paths they do it at. */
+export const SAME_PLACE_CASES = Object.freeze({
+  // The third lease and an outside write each replace the whole text of the file.
+  'segment-lease': ['src/m8/f8.js'],
+});
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const error = (code, status) => ({ name: 'Error', message: code, code, status });
 const lost = (cause) => ({ ...error('session_changes_unavailable', 503), cause });
@@ -65,15 +78,31 @@ export const CHANGE_RULES = Object.freeze([
       ['a wrong error code', ({ calls }) => { failed(calls, 'summary_detail_expired').code = 'mutation_storage_corrupt'; }],
     ] },
 ]);
+const otherBytes = ({ dir }) => { const file = projectFile(path.join(dir, 'project')), bytes = readFileSync(file); writeFileSync(file, Buffer.concat([bytes, Buffer.from('x')])); return () => writeFileSync(file, bytes); };
 /** The rules of the mutation ledger's segment replay. Plants act on `{ run, after, dir }` (the replay, its calls after the cut, its parked stage) in place and return their undo. */
 export const LEDGER_RULES = Object.freeze([
   { id: ORDER_RULE,
     reason: 'X2a: a file restore\'s proof is a digest over its paths in order (v2.0.14 by locale, this build by code unit), so a proof one version took is stale to the other',
     plants: [
       ['a wrong error code', ({ run, after }) => undoable(refusal(run, after, 'restore_proof_stale'), 'code', 'mutation_storage_corrupt')],
-      ['a file left with other bytes', ({ dir }) => { const file = projectFile(path.join(dir, 'project')), bytes = readFileSync(file); writeFileSync(file, Buffer.concat([bytes, Buffer.from('x')])); return () => writeFileSync(file, bytes); }],
+      ['a file left with other bytes', otherBytes],
+    ] },
+  { id: SAME_PLACE_RULE,
+    reason: 'the JavaScript mixed the texts of two operations that changed the same place, letter by letter, and named nothing; this build keeps the present text and names a conflict',
+    plants: [
+      ['a conflict not named', ({ run, after }) => { const value = conflicted(run, after); return undoable(value, 'conflicts', value.conflicts.slice(1)); }],
+      ['a file left with other bytes', otherBytes],
     ] },
 ]);
+/** The first published call after the cut whose answer names a conflict. */
+const conflicted = (run, after) => {
+  for (const name of after) {
+    const call = run.calls[name];
+    const entry = call && run.generations[call.generation]?.entries.find(({ dir, message }) => dir === 'w2h' && message.type === 'result' && message.id === call.seamID && !message.failed && message.value?.conflicts?.length);
+    if (entry) return entry.message.value;
+  }
+  throw new NotHere();
+};
 const undoable = (object, key, value) => { const old = object[key]; object[key] = value; return () => { object[key] = old; }; };
 /** The first file of the parked project, outside its .git. */
 const projectFile = (project) => {
@@ -136,36 +165,67 @@ export function codeUnitRelease(workspace, libDir) {
   return target;
 }
 
+/** The reference's last ground for a conflict; the named conflict is added before it. */
+const LAST_GROUND = '          || changesMode && permissions(current) !== permissions(before)';
+const namedLibs = new Map();
+/** A copy of the reference's `libDir` whose publication names a conflict where `paths` were changed since by another operation, nothing else changed. */
+export function namedConflictReference(workspace, libDir, paths) {
+  const key = `${workspace.dir}\0${libDir}\0${paths.join('\0')}`;
+  if (namedLibs.has(key)) return namedLibs.get(key);
+  const target = path.join(workspace.dir, 'named-conflict-reference', String(namedLibs.size), 'lib');
+  rmSync(target, { recursive: true, force: true });
+  cpSync(libDir, target, { recursive: true });
+  cpSync(path.join(libDir, '../package.json'), path.join(target, '../package.json'));
+  const file = path.join(target, 'session-mutations.js'), parts = readFileSync(file, 'utf8').split(LAST_GROUND);
+  if (parts.length !== 2) throw new Error(`named-conflict reference: ${parts.length - 1} places to name a conflict, expected 1`);
+  writeFileSync(file, parts.join(`          || entry && changesContent && ${JSON.stringify(paths)}.includes(file) && (current?.hash ?? null) !== (before?.hash ?? null) && current?.hash !== entry.hash\n${LAST_GROUND}`));
+  namedLibs.set(key, target);
+  return target;
+}
+
 /**
- * Judges rows by `rules`. `judge(row, compare)`: `compare({ ordered, plant })`
- * resolves the differences of the candidate against the release (or, with
- * `ordered`, the code-unit release) with `plant` applied to the candidate, or
- * null when the row has no code-unit reference; `referencesDiffer()` whether
- * the two references differ. Resolves `{ rules, differences }`: what no rule
- * covers. Inactive unless the run's reference is the release.
+ * Judges rows by `rules`. `judge(row, compare)`: `compare({ ordered, named, plant })`
+ * resolves the differences of the candidate against the reference (with
+ * `ordered` the code-unit release, with `named` the reference naming the
+ * conflicts of `row.scenario`'s same-place paths) with `plant` applied to the
+ * candidate, or null when the row has no such reference;
+ * `referencesDiffer(which)` whether that reference differs from the unchanged
+ * one. Resolves `{ rules, differences }`: what no rule covers. Unless the
+ * run's reference is the release only the same-place rule is active.
  */
-export function createRuleJudge(rules, { log = () => {} } = {}) {
+export function createRuleJudge(rules, { log = () => {}, samePlace = SAME_PLACE_CASES } = {}) {
   const used = new Map(), planted = new Set(), failures = [];
+  const has = (id) => rules.some((rule) => rule.id === id);
   const exact = (differences, row) => {
     const names = new Set(), rest = [];
     for (const difference of differences) {
-      const rule = rules.find((entry) => entry.matches?.(difference, row));
+      const rule = releaseSelected() && rules.find((entry) => entry.matches?.(difference, row));
       if (rule) names.add(rule.id); else rest.push(difference);
     }
     return { names, rest };
   };
+  /** The changed references a row may be judged against, the smallest change first. */
+  const references = (row) => {
+    if (row.concurrent) return [];
+    const ordered = releaseSelected() && has(ORDER_RULE), named = has(SAME_PLACE_RULE) && Object.hasOwn(samePlace, row.scenario ?? '');
+    return [...(ordered ? [{ ordered: true, named: false }] : []), ...(named ? [{ ordered: false, named: true }] : []), ...(ordered && named ? [{ ordered: true, named: true }] : [])];
+  };
   const verdict = async (row, compare, plant) => {
-    const first = exact(await compare({ ordered: false, plant }), row);
-    if (!first.rest.length || row.concurrent || !rules.some(({ id }) => id === ORDER_RULE)) return first;
-    const differences = await compare({ ordered: true, plant });
-    if (!differences || !(await compare.referencesDiffer())) return first;
-    const again = exact(differences, row);
-    return again.rest.length ? { ...first, ordered: again.rest } : { names: new Set([...first.names, ORDER_RULE]), rest: [] };
+    const first = exact(await compare({ ordered: false, named: false, plant }), row);
+    if (!first.rest.length) return first;
+    let left;
+    for (const which of references(row)) {
+      const differences = await compare({ ...which, plant });
+      if (!differences || !(await compare.referencesDiffer(which))) continue;
+      const again = exact(differences, row);
+      if (!again.rest.length) return { names: new Set([...first.names, ...(which.ordered ? [ORDER_RULE] : []), ...(which.named ? [SAME_PLACE_RULE] : [])]), rest: [] };
+      left = again.rest;
+    }
+    return left ? { ...first, ordered: left } : first;
   };
   return {
     get active() { return releaseSelected(); },
     async judge(row, compare) {
-      if (!releaseSelected()) return { rules: [], differences: await compare({ ordered: false }) };
       const { names, rest, ordered } = await verdict(row, compare);
       if (rest.length) return { rules: [], differences: rest, ...(ordered ? { ordered } : {}) };
       for (const id of names) {
@@ -185,7 +245,6 @@ export function createRuleJudge(rules, { log = () => {} } = {}) {
     },
     /** `{ used: {rule: rows}, problems }`: `expected` rule ids must have been used, each used rule's plants all applied and caught. */
     finish(expected = []) {
-      if (!releaseSelected()) return { used: {}, problems: [] };
       const problems = [...failures];
       for (const id of expected) if (!used.has(id)) problems.push(`rule ${id} covered no row: remove it`);
       for (const id of used.keys()) for (const [what] of rules.find((rule) => rule.id === id).plants) if (!planted.has(`${id}: ${what}`)) problems.push(`rule ${id}: no row could hold its plant (${what})`);

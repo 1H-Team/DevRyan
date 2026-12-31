@@ -449,7 +449,7 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
     for (const [id, state] of Object.entries(coverage.crashPoints)) if (state === 'not reached') coverage.gaps.push(`crash point ${id} not reached`);
   }
   // A rule an unfiltered run of its suites never used is an error, as is a planted defect a rule let through.
-  const expected = names || cuts || !arm.product ? [] : CHANGE_RULES.filter((rule) => rule.suites.some((suite) => suites.includes(suite))).map((rule) => rule.id);
+  const expected = !judge.active || names || cuts || !arm.product ? [] : CHANGE_RULES.filter((rule) => rule.suites.some((suite) => suites.includes(suite))).map((rule) => rule.id);
   const intended = judge.finish(expected);
   coverage.gaps.push(...intended.problems);
   const failed = rows.filter((row) => row.outcome === 'failed').length, inconclusive = rows.filter((row) => row.outcome === 'inconclusive').length;

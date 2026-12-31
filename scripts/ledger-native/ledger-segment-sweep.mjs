@@ -17,6 +17,7 @@ import { after, before, test } from 'node:test';
 import { LEDGER_HOOKS_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { createWorkspace } from '../ledger-dual-run/dual-run.mjs';
 import { runSegmentSuites } from '../ledger-dual-run/dual-run-segment-sweep.mjs';
+import { ledgerRules } from '../ledger-dual-run/dual-run-segments.mjs';
 
 let binary = process.env[LEDGER_HOOKS_VARIABLE];
 let dispose = () => {};
@@ -35,8 +36,12 @@ test('segment replay: every recording at three cuts, the native process answerin
     cuts: 'ends', log: (line) => { lines.push(line); process.stdout.write(`# ${line}\n`); } });
   const { totals } = report;
   process.stdout.write(`# segment replay (${process.platform} ${process.arch}): ${totals.scenarios} recordings, ${totals.cuts} cuts, ${totals.compared} calls compared after the cut, ${totals.notJudged} not judged\n`);
-  const bad = report.rows.filter((row) => row.outcome !== 'passed');
+  // `intended`: covered whole by a rule of release-rules.mjs, judged byte for byte against a reference changed only there.
+  const bad = report.rows.filter((row) => !['passed', 'intended'].includes(row.outcome));
   assert.equal(bad.length, 0, bad.map((row) => `${row.name}: ${row.outcome}; not judged: ${row.notJudged.join(', ') || 'none'}\n${row.differences.slice(0, 8).map((difference) => `  ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail)}`).join('\n')}`).join('\n'));
+  const intended = ledgerRules.finish(['same-place']);
+  assert.deepEqual(intended.problems, []);
+  assert.deepEqual(Object.keys(intended.used), ['same-place']);
   assert.ok(totals.compared > 0);
   status = 'passed';
 });

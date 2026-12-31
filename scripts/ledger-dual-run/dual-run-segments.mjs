@@ -33,7 +33,7 @@ import { createIdentityMap } from './dual-run-identity.mjs';
 import { armEnvironment, referenceLib, replayRecording, resultMessage } from './dual-run-runner.mjs';
 import { gitIn, writeProject } from './dual-run-fixture.mjs';
 import { copyOf, probeScenario } from './dual-run-scenarios.mjs';
-import { LEDGER_RULES, codeUnitRelease, createRuleJudge } from './release-rules.mjs';
+import { LEDGER_RULES, SAME_PLACE_CASES, codeUnitRelease, createRuleJudge, namedConflictReference } from './release-rules.mjs';
 import { runGit } from './dual-run-snapshot.mjs';
 
 /** The read-only methods (the L3e set). */
@@ -1443,7 +1443,8 @@ const signatureOf = (log, stage, storage, dir) => commitSignature({ moves: refMo
  * Against the previous release (`LEDGER_REFERENCE_SELECT=release`) a row that
  * differs is judged again by the order rule (release-rules.mjs), the side the
  * native ledger stands on replayed by the code-unit release: `intended`, with
- * its `rules`, when nothing differs then.
+ * its `rules`, when nothing differs then. A scenario of `SAME_PLACE_CASES` is
+ * judged again so against either reference, by the same-place rule.
  */
 export async function segmentReplay({ workspace, recording, fixture, cut, implementation, before = null, label, concurrent = false, attempts = concurrent ? SERIAL_ATTEMPTS : 1 }) {
   const plan = segmentPlan(recording, cut);
@@ -1497,18 +1498,24 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
     return { differences, notes: compared.notes, reproduced };
   };
   const { differences: first, notes, reproduced } = await compareWith(reference, candidate);
-  let ordered = null;
-  const compare = async ({ ordered: byCodeUnit, plant }) => {
-    if (!byCodeUnit && !plant) return first;
+  const changed = new Map();
+  const compare = async ({ ordered = false, named = false, plant }) => {
+    if (!ordered && !named && !plant) return first;
     const undo = plant?.({ run: candidate.run, after: plan.after, dir: candidate.dir });
-    try { return (await compareWith(byCodeUnit ? await orderedReference() : reference, candidate)).differences; } finally { undo?.(); }
+    try { return (await compareWith(ordered || named ? await changedReference({ ordered, named }) : reference, candidate)).differences; } finally { undo?.(); }
   };
-  const orderedReference = async () => {
-    const lib = codeUnitRelease(workspace, referenceLib());
-    return (ordered ??= await run(`${before ? 'back-' : ''}ordered`, { endpoint: { kind: 'worker' }, ...(before ? {} : { libDir: lib }) }, before ? { prefixLib: lib } : {}));
+  /** The reference with only what a rule names changed, on the side the native ledger stands on. */
+  const changedReference = async ({ ordered, named }) => {
+    const key = `${ordered ? 'ordered' : ''}${named ? 'named' : ''}`;
+    if (!changed.has(key)) {
+      let lib = ordered ? codeUnitRelease(workspace, referenceLib()) : referenceLib();
+      if (named) lib = namedConflictReference(workspace, lib, SAME_PLACE_CASES[recording.scenario]);
+      changed.set(key, await run(`${before ? 'back-' : ''}${key}`, { endpoint: { kind: 'worker' }, ...(before ? {} : { libDir: lib }) }, before ? { prefixLib: lib } : {}));
+    }
+    return changed.get(key);
   };
-  compare.referencesDiffer = async () => (await compareWith(reference, await orderedReference())).differences.length > 0;
-  const { rules, differences } = await ledgerRules.judge({ name: label, concurrent }, compare);
+  compare.referencesDiffer = async (which) => (await compareWith(reference, await changedReference(which))).differences.length > 0;
+  const { rules, differences } = await ledgerRules.judge({ name: label, scenario: recording.scenario, concurrent }, compare);
   // A refused call leaves out what the reference did (its result, its effects on disk): the row is not judged
   // as a whole, its differences still listed, and it never passes.
   // A candidate that draws its identifiers at random (the product build) cannot match the reference where the calls after
