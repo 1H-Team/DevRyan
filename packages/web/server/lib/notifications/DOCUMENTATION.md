@@ -28,7 +28,7 @@ an HTTP response or event stream does not establish completion.
 ### Route registration API (routes.js)
 - `registerNotificationRoutes(app, dependencies)`: Registers notification-owned endpoints:
   - `GET /api/push/vapid-public-key`
-  - `POST /api/push/subscribe`
+  - `POST /api/push/subscribe`: stores the subscription under the caller's sign-in. The first origin sent becomes the host's `publicOrigin` when that is empty, but never from a limited person: the host trusts it for requests and passkeys. Without one, VAPID falls back to a local contact address.
   - `DELETE /api/push/subscribe`
   - `POST /api/push/visibility`
   - `GET /api/push/visibility`

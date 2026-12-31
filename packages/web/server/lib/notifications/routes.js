@@ -1,4 +1,5 @@
 import { resolveEventDialect } from '../event-stream/event-dialect.js';
+import { getLimitedPrincipal } from '../multi-user/request-context.js';
 
 const parsePushSubscribeBody = (body) => {
   if (!body || typeof body !== 'object') return null;
@@ -114,7 +115,8 @@ export const registerNotificationRoutes = (app, dependencies) => {
     if (origin.startsWith('http://') || origin.startsWith('https://')) {
       try {
         const settings = await readSettingsFromDiskMigrated();
-        if (typeof settings?.publicOrigin !== 'string' || settings.publicOrigin.trim().length === 0) {
+        // The host trusts this origin for requests and passkeys, so a limited person never sets it.
+        if (!getLimitedPrincipal(req) && (typeof settings?.publicOrigin !== 'string' || settings.publicOrigin.trim().length === 0)) {
           await writeSettingsToDisk({
             ...settings,
             publicOrigin: origin,

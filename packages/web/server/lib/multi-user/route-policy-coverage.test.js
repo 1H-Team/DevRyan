@@ -333,7 +333,7 @@ const CLASSES = [
       '* /api/bug-reports/**',
       'POST /api/client-errors',
       'POST /api/analytics/events',
-      // Per-UI-session push subscription and visibility.
+      // Per-UI-session push subscription and visibility; a limited person's subscription never sets the host's public origin.
       '* /api/push/**',
     ],
   },
