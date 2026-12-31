@@ -485,6 +485,18 @@ test('a shell whose command replaced ignored folders settles with them named, ne
   } finally { f.terminated.resolve(f.receipt); await f.host.drain(); }
 });
 
+test('a write whose file changed meanwhile names the file and says to read it again', async () => {
+  const f = await nativePublicationFixture();
+  mocks.runtime.finish.mockResolvedValue({ files: [], operationID: 'published_partial', outcome: 'partial', conflicts: [{ path: 'fixture.txt' }] });
+  try {
+    const { handle } = await f.start(); await f.launched.promise;
+    f.terminated.resolve(f.receipt);
+    const { result } = await f.settled(handle);
+    expect(JSON.stringify(result.content)).toContain('these files changed during execution: fixture.txt. Proposed contents were retained for recovery. Read these files again and repeat the edit.');
+    expect(result.metadata.publication).toEqual({ outcome: 'partial', conflicts: [{ path: 'fixture.txt' }] });
+  } finally { f.terminated.resolve(f.receipt); await f.host.drain(); }
+});
+
 test('a shell settles with a manifest of what it left in its artifact folder, without following links', async () => {
   const native = await import('@devryan/harness-runtime/lib/session-execution.js');
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-artifacts-host-')));

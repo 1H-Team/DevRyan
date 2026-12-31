@@ -36,9 +36,18 @@ until both are undone. An operation undone since the base was taken is no
 change: publishing after the undo gives what undoing after the publication
 gives. The decision is made at the publication
 (`native/ledger-core/src/text/merge.rs`) and is never repeated when a ledger is
-read, so texts mixed by a release up to v2.0.16 stay as they are stored. A Redo
-is not checked: redoing an operation whose place another one changed after the
-Undo still shows both texts.
+read, so texts mixed by a release up to v2.0.16 stay as they are stored.
+
+Not covered:
+
+- Two commands that each create the same new file with different text: the one
+  published later replaces the first one's text, and nothing is said.
+- A Redo: redoing an operation whose place another one changed after the Undo
+  still shows both texts.
+- A publication after an Undo of the text it was based on. One command writes a
+  line, a second one starts from that line and changes it, the first is undone,
+  and then the second publishes: the file can hold a mixture, the same one that
+  undoing the first after that publication gives.
 
 ## Execution and persistence
 

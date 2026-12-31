@@ -138,7 +138,7 @@ const nativePublicationResult = (result, publication, lease, tool, served) => {
       : `${result.content ?? ''}\n\n${notice}`, metadata: { ...result.metadata, ignoredInputs: publication.ignoredInputs } };
   }
   if (!result || publication?.outcome !== 'partial') return result;
-  const notice = `Some changes were not published because these files changed during execution: ${(publication.conflicts ?? []).map(item => item.path).join(', ')}. Proposed contents were retained for recovery.`;
+  const notice = `Some changes were not published because these files changed during execution: ${(publication.conflicts ?? []).map(item => item.path).join(', ')}. Proposed contents were retained for recovery. Read these files again and repeat the edit.`;
   return { ...result, content: Array.isArray(result.content) ? [...result.content, { type: 'text', text: notice }]
     : `${result.content ?? ''}\n\n${notice}`, metadata: { ...result.metadata,
       publication: { outcome: 'partial', conflicts: publication.conflicts ?? [] } } };

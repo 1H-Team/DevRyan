@@ -624,7 +624,7 @@ if (process.env.DEVRYAN_SHELL_FIXTURE === '1') for (const scenario of [
       expect(result.metadata?.exitCode).toBe(scenario.receipt?.exitCode);
       expect(result.metadata?.publication).toEqual(scenario.partial ? { outcome: 'partial', conflicts: ['conflict.txt'] }
         : { outcome: 'complete', conflicts: [], ...(scenario.ignored ? { ignoredInputs: scenario.ignored } : {}) });
-      if (scenario.partial) expect(result.content).toContain('conflict.txt');
+      if (scenario.partial) expect(result.content).toContain('conflict.txt. Proposed contents were retained for recovery. Read these files again and repeat the edit.');
       // Dropped output is reported, never passed off as published.
       if (scenario.ignored) expect(String(result.content)).toContain('so what it wrote inside them was dropped: test-results.');
       else expect(String(result.content)).not.toContain('Not published');

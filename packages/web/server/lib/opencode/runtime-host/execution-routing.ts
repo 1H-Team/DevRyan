@@ -283,7 +283,7 @@ export function createExecutionRouting(options: { readonly rpc: ExecutionRpc; re
           const notice = [
             ...(settlement.requiredCheckHints?.map(hint => hint.message) ?? []),
             ...(settlement.publication.outcome === 'partial'
-              ? [`Some changes were not published because these files changed during execution: ${settlement.publication.conflicts.join(', ')}. Proposed contents were retained for recovery.`] : []),
+              ? [`Some changes were not published because these files changed during execution: ${settlement.publication.conflicts.join(', ')}. Proposed contents were retained for recovery. Read these files again and repeat the edit.`] : []),
             ...(ignored.length ? [`Not published: this command replaced these ignored folders, so what it wrote inside them was dropped: ${ignored.slice(0, 20).join(', ')}${ignored.length > 20 ? ` (${ignored.length - 20} more)` : ''}. Write output to a new path instead of deleting and recreating these folders.`] : []),
             // Evidence the call left in $DEVRYAN_ARTIFACT_DIR, readable byte for byte.
             ...(settlement.artifacts?.files.length ? [`Artifacts in ${settlement.artifacts.directory}: ${settlement.artifacts.files.slice(0, 20)
