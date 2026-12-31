@@ -3395,6 +3395,7 @@ impl Ledger {
             && let (Some(snapshot), Some(base_inactive)) = (snapshot, base_inactive)
         {
             let known = self.runs_for(ctx, snapshot, &id).await?;
+            // port: for-of over an awaited value
             for run in known.iter() {
                 for owner in run.owner.iter().chain(&run.deleted_by) {
                     if !base_inactive.contains(owner) {
