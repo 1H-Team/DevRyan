@@ -1,10 +1,13 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Database } from 'bun:sqlite';
 import { createMigrationFixture } from './migration-fixture.mjs';
 import { runMigrationRequest } from '../../packages/web/server/lib/opencode/runtime-host/migration-mode.ts';
 import { sha256 } from '../../packages/web/server/lib/opencode/runtime-host/bundle-migration-inventory.js';
+
+// Each case makes real Git folders and databases, which takes seconds on a busy machine.
+setDefaultTimeout(60_000);
 
 const roots=[];
 const fixtureDirectory=path.resolve(import.meta.dirname,'../../.cache/v2-validation');
