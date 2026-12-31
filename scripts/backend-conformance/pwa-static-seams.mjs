@@ -13,7 +13,7 @@ import { namedTexts } from './composition.mjs';
  */
 export const SEAM_PINS = Object.freeze([
   Object.freeze({ file: 'application.js', declaration: 'staticRoutesRuntime', digest: '394ae1fbaf95abaa', reason: 'the group\'s runtime and the dependencies application.js gives it' }),
-  Object.freeze({ file: 'application.js', declaration: 'openCodeClientDeps', digest: '08b2d9b49196638f', reason: 'the client\'s deps (runtime identity, auth headers, projector, diagnostics, archive index, the native wrapper)' }),
+  Object.freeze({ file: 'application.js', declaration: 'openCodeClientDeps', digest: '155e94f11da939e1', reason: 'the client\'s deps (runtime identity, auth headers, projector, diagnostics, archive index, the native wrapper)' }),
   Object.freeze({ file: 'application.js', declaration: 'openCodeClient', digest: '9098e82e32c585df', reason: 'the public client from those deps' }),
   Object.freeze({ file: 'application.js', declaration: 'getOpenCodeAuthHeaders', digest: '1d0feed3a1f3f725', reason: 'the auth headers come from the native runtime with a bundle (a fixed harness value here)' }),
   Object.freeze({ file: 'application.js', declaration: 'settingsNormalizationRuntime', digest: 'dd54af7eedf4be6f', reason: 'the normalization runtime: os, the runtime HOME, path, the process and the tunnel TTLs' }),

@@ -488,6 +488,18 @@ it('leaves out one project with too many files, and never counts the files of on
   } finally { readdir.mockRestore(); }
 }, 60_000);
 
+it('stamps a folder that several projects name once, not for each of them', async () => {
+  const f = await fixture(), locations = await projectFolders(f, ['a', 'b', 'c']);
+  const { global } = f.input.binding.descriptor.launch, folder = path.join(global.home, 'named-skills'); await fs.mkdir(folder, { recursive: true });
+  // Only a stamp reads the times of a folder as big integers.
+  const lstat = vi.spyOn(fs, 'lstat');
+  try {
+    await createNativeConfigurationSnapshotResolver({ opencodeVersion: TARGET_OPENCODE_VERSION, getRuntimeLocations: async () => locations,
+      loadLocation: async () => ({ ...f.loaded, legacy: { ...f.loaded.legacy, skills: { paths: ['~/named-skills'], urls: [] } } }) })(f.input);
+    expect(lstat.mock.calls.filter(([file, options]) => file === folder && options?.bigint)).toHaveLength(2);
+  } finally { lstat.mockRestore(); }
+});
+
 it('refuses a first project with too many files, which nothing can start without', async () => {
   const f = await fixture(), locations = await projectFolders(f, ['a']), folder = path.join(locations[0].directory, '.opencode'); await fs.mkdir(folder);
   for (let start = 0; start < 8200; start += 200) await Promise.all(Array.from({ length: 200 }, (_, file) => fs.writeFile(path.join(folder, `file-${start + file}`), '')));
