@@ -83,12 +83,14 @@ const world = async ({ multiUser = localMode(), access, execution, record, manag
     execution: { prompt: 'hello', providerID: 'fixture', modelID: 'model', agent: 'builder', variant: 'high' }, ...task }, options);
   const task = async () => (await store.listScheduledTasks('project-1'))[0];
   // The file work of a run takes real time, its timers do not: go on once nothing has changed for a while.
+  // An open file request is a disk that takes longer, not a run that has ended.
   const pass = async ms => {
     await vi.advanceTimersByTimeAsync(ms);
     for (let quiet = 0, last; quiet < 15;) {
       await realPause(10); await vi.advanceTimersByTimeAsync(0);
       const now = await task(), next = JSON.stringify([now, calls]);
-      quiet = next === last && now?.state.lastStatus !== 'running' ? quiet + 1 : 0; last = next;
+      const waiting = process.getActiveResourcesInfo().some(name => name.startsWith('FSReq'));
+      quiet = !waiting && next === last && now?.state.lastStatus !== 'running' ? quiet + 1 : 0; last = next;
     }
   };
   const count = kind => calls.filter(([name]) => name === kind).length;
