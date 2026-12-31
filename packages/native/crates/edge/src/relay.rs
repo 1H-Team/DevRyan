@@ -451,15 +451,21 @@ impl Relay {
                 // An answer to a call the shell cancelled is dropped.
                 let call = self.lock().shell_calls.remove(&id);
                 if let Some(call) = call {
-                    self.lock().lost = None;
+                    let stop = call.row == STOP_ROW;
+                    {
+                        let mut state = self.lock();
+                        state.lost = None;
+                        // Before the shell hears it, so nobody who knows the answer still finds it missing here.
+                        if stop {
+                            state.stop_unanswered = None;
+                        }
+                    }
                     if call.wanted {
                         let _ = channel.send(&message);
                     }
-                    if call.row == STOP_ROW {
-                        self.lock().stop_unanswered = None;
-                        if message.get("result").is_some() {
-                            self.stopped.store(true, Ordering::SeqCst);
-                        }
+                    // After it: a granted stop ends the edge, which must not close the channel on its answer.
+                    if stop && message.get("result").is_some() {
+                        self.stopped.store(true, Ordering::SeqCst);
                     }
                 }
             }
