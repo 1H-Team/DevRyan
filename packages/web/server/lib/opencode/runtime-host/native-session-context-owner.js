@@ -293,6 +293,16 @@ export function createNativeSessionContextOwner({admissionOwner,taskContext,open
       }
       const assistant=await openCodeClient.sessions.message(input.sessionID,input.messageID,{directory:input.directory});
       const tool=toV1ToolName(input.tool);
+      // The person steered while this call ran: it belongs to the earlier message, the record to the new one. The call
+      // did its work, so its result stands; it is not tracked, and nothing new starts under the earlier message.
+      if(input.phase==='tool_after'&&primary.sessionID===session.id&&primary.directory===session.directory
+        &&assistant?.info?.role==='assistant'&&assistant.info.sessionID===session.id&&assistant.info.id===input.messageID
+        &&!assistant.info.time?.completed&&assistant.turnOwnership?.source==='native-sequence'
+        &&typeof assistant.info.parentID==='string'&&assistant.turnOwnership.userMessageID===assistant.info.parentID
+        &&assistant.info.parentID!==currentObjectiveUser(primary)
+        &&assistant.parts?.some(part=>part.type==='tool'&&part.tool===tool&&part.callID===input.callID&&part.state?.status==='running')){
+        await recheck();return {tracked:false};
+      }
       if(primary.sessionID!==session.id||primary.directory!==session.directory||primary.stepID!==input.messageID
         ||assistant?.info?.role!=='assistant'||assistant.info.sessionID!==session.id||assistant.info.id!==input.messageID
         ||assistant.info.time?.completed||assistant.turnOwnership?.source!=='native-sequence'

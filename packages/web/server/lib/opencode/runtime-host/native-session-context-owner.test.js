@@ -119,6 +119,22 @@ it('primary tool observations use exact native-sequence calls and static native 
  assistant.turnOwnership.source='display';await expect(owner.observeTool({...invocation,tool:'patch',phase:'tool_after'})).rejects.toThrow('native_primary_tool_call_stale');
  expect(events).toHaveLength(1);
 });
+it('a finished call keeps its result after the person steered: only its end is taken, untracked',async()=>{
+ const events=[],primary={sessionID:'ses_root',directory:'/project',stepID:'msg_step',anchorID:'msg_user'};let revoked=false;
+ const assistant={info:{id:'msg_step',sessionID:'ses_root',role:'assistant',parentID:'msg_user'},turnOwnership:{source:'native-sequence',userMessageID:'msg_user'},
+  parts:[{type:'tool',tool:'bash',callID:'call_todo',state:{status:'running'}}]};
+ const owner=createNativeSessionContextOwner({admissionOwner:{recheckExecution:async()=>{if(revoked)throw Error('revoked');}},instanceID:'controller',
+  openCodeClient:{sessions:{get:async()=>({id:'ses_root',directory:'/project'}),message:async()=>assistant}},
+  primaryRuntime:{readRecord:async()=>primary,plugin:async event=>{events.push(event);return {allowed:true};}}});
+ const observe=phase=>owner.observeTool({...invocation,tool:'shell',phase});
+ expect(await observe('tool_before')).toEqual({allowed:true});
+ for(const stepID of [null,'msg_next']){Object.assign(primary,{anchorID:'msg_steer',stepID});expect(await observe('tool_after')).toEqual({tracked:false});}
+ // Nothing new starts under the earlier message, and the record of the present one is not touched.
+ await expect(observe('tool_before')).rejects.toThrow('native_primary_tool_call_stale');expect(events).toHaveLength(1);
+ for(const change of [()=>{assistant.parts[0].state.status='completed';},()=>{assistant.parts[0].state.status='running';assistant.turnOwnership.userMessageID='msg_other';},
+  ()=>{assistant.turnOwnership={source:'display',userMessageID:'msg_user'};}]){change();await expect(observe('tool_after')).rejects.toThrow('native_primary_tool_call_stale');}
+ assistant.turnOwnership.source='native-sequence';revoked=true;await expect(observe('tool_after')).rejects.toThrow('revoked');
+});
 
 const sessionLock=()=>{let tail=Promise.resolve();return async(_sessionID,action)=>{
  const previous=tail;let release;tail=new Promise(resolve=>{release=resolve;});
