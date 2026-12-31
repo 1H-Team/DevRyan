@@ -102,6 +102,13 @@
       ]
     },
     {
+      "file": "packages/web/server/lib/fs/real-file.test.js",
+      "ciJobs": ["native-tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(!['darwin', 'linux'].includes(process.platform))", "condition": "runs on macOS and Linux", "ci": "yes" }
+      ]
+    },
+    {
       "file": "packages/web/server/lib/fs/routes.clone-credentials.test.js",
       "ciJobs": ["tests"],
       "guards": [
@@ -117,6 +124,13 @@
     },
     {
       "file": "packages/web/server/lib/fs/routes.managed-exec.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
+      ]
+    },
+    {
+      "file": "packages/web/server/lib/fs/routes.test.js",
       "ciJobs": ["tests"],
       "guards": [
         { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }

@@ -8,6 +8,7 @@ export const CI_LANES = Object.freeze(['portable-1', 'portable-2', 'native-1', '
 /** Tests of the built assets: they run in the CI build job, right after the build, not in a lane. */
 export const BUILD_JOB_TESTS = Object.freeze(['scripts/built-web-assets.test.mjs']);
 export const MAC_WEB_TESTS = [
+  'server/lib/fs/real-file.test.js',
   'server/lib/opencode/native-readonly-shell.test.js',
   'server/lib/opencode/native-served-identity.test.js',
   'server/default-config/plugins/devryan-browser.test.mjs',
