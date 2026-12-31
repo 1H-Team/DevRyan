@@ -2179,6 +2179,8 @@ all at once: at a connect or disconnect, and at a start while no models are stor
   after the `bound` message), comes before core's 30 seconds start.
 - Sessions do not wait for any of this, and the host counts their processes apart
   (32 of each kind).
+- Frames sent before `bound` wait at the host, 32 MiB at most. Of a start that OpenCode gave
+  up on meanwhile only the `kill` is kept, and the host answers it with the process's end.
 - It uses core's modules from the chunks the provider loads anyway (`claude-agent-core.d.ts`),
   so the core digest stays the released one. A release with another digest at the same OpenCode
   version upgrades by a cloned database instead of new artifacts on the same one, and refuses

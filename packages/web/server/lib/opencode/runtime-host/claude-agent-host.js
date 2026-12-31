@@ -279,6 +279,8 @@ export function createClaudeAgentHost({ usageFile, resolveExecutable = resolveCl
       if (request.action === 'session') return void sessionOperation(request).then(result => reply({ id: request.id, action: 'result', result }), refuse);
       const state = processes.get(request.id);
       if (state) deliver(state, request);
+      // A process that never started, or is gone, has ended. Its owner ignores a second end.
+      else if (request.action === 'kill') reply({ id: request.id, action: 'exit', code: null, signal: null, error: 'claude_agent_closed' });
     },
     /** Usage from Claude Code's last reported rate-limit event, in memory or persisted. */
     usage: () => usage ?? readClaudeAgentUsage(usageFile),

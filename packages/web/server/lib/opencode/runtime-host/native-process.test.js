@@ -280,3 +280,25 @@ test('a claude-agent frame sent while the last projects still load waits for the
     expect(accepted).toMatchObject(frames);
   }, undefined, '', 200, frames);
 });
+
+test('a Claude Code start that OpenCode gave up on while the projects load never reaches the host', async () => {
+  // 60 asked and 40 given up, as when the last projects take longer than core's 30 seconds.
+  const frames = [], accepted = [], frame = (action, id, fields = {}) => ({ type: 'claude-agent', action, id: String(id), ...fields });
+  for (let id = 0; id < 60; id += 1) frames.push(frame('spawn', id), frame('stdin', id));
+  for (let id = 0; id < 40; id += 1) frames.push(frame('end', id), frame('kill', id, { signal: 'SIGTERM' }));
+  for (let id = 0; id < 40; id += 1) frames.push(frame('kill', id, { signal: 'SIGKILL' }));
+  await fixture(async ({ start }) => {
+    await start({ claudeAgent: { attach: () => {}, accept: value => accepted.push(value) } });
+    expect(accepted.filter(value => value.action === 'spawn').map(value => Number(value.id))).toEqual(Array.from({ length: 20 }, (_, index) => index + 40));
+    // Each one given up still gets its end, once.
+    expect(accepted.filter(value => value.action === 'kill').map(value => Number(value.id))).toEqual(Array.from({ length: 40 }, (_, id) => id));
+    expect(accepted).toHaveLength(80);
+  }, undefined, '', 200, frames);
+});
+
+test('claude-agent frames kept for the bound controller are bounded, without those of a start given up', async () => {
+  const chunk = 'x'.repeat(60_000), frames = count => Array.from({ length: count }, (_, id) => ({ type: 'claude-agent', action: 'stdin', id: String(id), chunk }));
+  const claudeAgent = { attach: () => {}, accept: () => {} };
+  await expect(fixture(({ start }) => start({ claudeAgent }), undefined, '', 2000, frames(600))).rejects.toMatchObject({ code: 'native_process_protocol_overflow' });
+  await fixture(({ start }) => start({ claudeAgent }), undefined, '', 200, frames(600).flatMap(frame => [frame, { type: 'claude-agent', action: 'kill', id: frame.id }]));
+}, 20_000);

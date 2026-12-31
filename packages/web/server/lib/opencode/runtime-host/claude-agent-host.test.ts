@@ -182,6 +182,14 @@ test('listing models never takes the place of a session or holds up its stop', a
   } finally { await host.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
 
+test('the end of a process that never started still reaches its owner', async () => {
+  const { host } = connect({ resolveExecutable: () => undefined }), sent: unknown[] = [];
+  host.attach(frame => { sent.push(frame); });
+  const id = '0b6c5f8e-6a0e-4f0f-9a43-0f1c2d3e4f50';
+  host.accept({ protocol: 1, type: 'claude-agent', action: 'kill', id, signal: 'SIGTERM' });
+  expect(sent).toEqual([{ protocol: 1, type: 'claude-agent-reply', id, action: 'exit', code: null, signal: null, error: 'claude_agent_closed' }]);
+});
+
 test('session files are read and written on the host', async () => {
   const calls: string[] = [];
   const sessionID = '0b6c5f8e-6a0e-4f0f-9a43-0f1c2d3e4f50', copy = '1b6c5f8e-6a0e-4f0f-9a43-0f1c2d3e4f51';
