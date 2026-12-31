@@ -467,6 +467,12 @@ test('queued and cancelled fallback prompt aliases use only the exact validated 
  const old=f.record();f.setRecord({...old,instanceID:'epoch',state:'recovering'});
  expect(await owner.isRecoveryDispatchPending(f.record(),{itemHash:scope.payloadHash})).toBe(true);
  expect(await owner.isRecoveryDispatchPending(f.record(),{itemHash:'0'.repeat(64)})).toBe(false);
+ // A background command's notice that waits beside it is no second input; another prompt is.
+ waiting(f,'msg_waiting','synthetic',notice,9);
+ expect(await owner.isRecoveryDispatchPending(f.record(),{itemHash:scope.payloadHash})).toBe(true);
+ waiting(f,'msg_other','user',{text:'another prompt'},10);
+ expect(await owner.isRecoveryDispatchPending(f.record(),{itemHash:scope.payloadHash})).toBe(false);
+ f.db.exec("DELETE FROM session_inbox WHERE id IN ('msg_waiting','msg_other')");
  f.db.prepare('UPDATE session_inbox SET payload=? WHERE id=?').run(JSON.stringify({text:'changed'}),f.messageID);
  expect(await owner.isRecoveryDispatchPending(f.record(),{itemHash:scope.payloadHash})).toBe(false);
  f.db.prepare('UPDATE session_inbox SET payload=? WHERE id=?').run(JSON.stringify({text:'retained input'}),f.messageID);f.setRecord(old);

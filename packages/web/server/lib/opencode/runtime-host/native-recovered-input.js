@@ -290,7 +290,8 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
         }else if(!liveDispatch?.itemHash)return false;
         const current=await primaryRuntime.readRecord(record.sessionID);
         if(!current || current.revision!==record.revision || canonicalJSON(tuple(current))!==canonicalJSON(tuple(record)))return false;
-        const inputs=read(db=>readRecoveredNativeInputs(db,[record.recoveryID],record.sessionID));
+        // A background command's notice beside it is no second input.
+        const inputs=read(db=>readRecoveredNativeInputs(db,[record.recoveryID],record.sessionID)).filter(holds);
         const input=inputs.find(item=>item.messageID===record.recoveryID);
         if(inputs.length!==1 || !input || input.session.revert || input.settled || input.type!=='user'
           || input.payloadHash!==(grant?grant.input.payloadHash:liveDispatch.itemHash))return false;
