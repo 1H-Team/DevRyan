@@ -1300,6 +1300,7 @@ describe('paths of a request behind the access gate', () => {
     expect(warmed).toEqual([mine, null]);
   });
 
+  // About 40 requests, half of them real Git runs: 8 s alone, over 15 s on a busy machine.
   it('serves a limited person the own project, and an administrator every path as before', async () => {
     const own = await createPathHarness('developer');
     for (const place of [own.mine, `${own.mine}/sub`, `${own.mine}/sub/`, `${own.mine}/sub/../sub`]) {
@@ -1317,7 +1318,7 @@ describe('paths of a request behind the access gate', () => {
       }
     }
     expect(JSON.parse((await admin.ask('get', 'fs/list')).text).path).toBe(admin.other);
-  });
+  }, 60_000);
 });
 
 describe('multi-user failure projection runtime', () => {

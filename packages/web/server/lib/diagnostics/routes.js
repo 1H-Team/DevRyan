@@ -7,7 +7,7 @@ import {
   writeDiagnosticsZip,
 } from '@devryan/harness-runtime';
 
-import { requireUnlimitedAccess } from '../multi-user/request-context.js';
+import { requireSettingsPageEdit } from '../multi-user/request-context.js';
 
 const CLEAR_RANGE_MS = Object.freeze({
   '24h': 24 * 60 * 60 * 1000,
@@ -88,7 +88,7 @@ export const registerDiagnosticsRoutes = (app, options = {}) => {
     }
   });
 
-  app.delete('/api/diagnostics', requireUnlimitedAccess, async (req, res) => {
+  app.delete('/api/diagnostics', requireSettingsPageEdit('about'), async (req, res) => {
     try {
       const clearOptions = normalizeClearRange(req.query?.range, (options.now ?? Date.now)());
       res.json(await runtime.journal.clear(clearOptions));

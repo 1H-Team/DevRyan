@@ -1,5 +1,5 @@
 import { ManagedRemoteTunnelTokenValidationError } from './managed-token.js';
-import { requireUnlimitedAccess } from '../multi-user/request-context.js';
+import { requireSettingsPageEdit } from '../multi-user/request-context.js';
 import { TUNNEL_LINK_TTL_MS, TUNNEL_SESSION_TTL_MS } from './access-control.js';
 
 export const createTunnelRoutesRuntime = (dependencies) => {
@@ -359,14 +359,14 @@ export const createTunnelRoutesRuntime = (dependencies) => {
       return res.json({ providers });
     });
 
-    app.post('/api/devryan/tunnel/links', requireUnlimitedAccess, async (req, res) => {
+    app.post('/api/devryan/tunnel/links', requireSettingsPageEdit('tunnel'), async (req, res) => {
       try {
         const link = await tunnelAuthController.issueBootstrapToken({ ttlMs: TUNNEL_LINK_TTL_MS });
         return res.json({ connectUrl: `https://${tunnelAuthController.getActiveTunnelHost()}/tunnel/connect#t=${link.token}`, expiresAt: link.expiresAt });
       } catch (error) { return res.status(error.statusCode || 503).json({ error: error.message, code: error.code || 'tunnel_link_unavailable' }); }
     });
 
-    app.delete('/api/devryan/tunnel/grants/:grantId', requireUnlimitedAccess, async (req, res) => {
+    app.delete('/api/devryan/tunnel/grants/:grantId', requireSettingsPageEdit('tunnel'), async (req, res) => {
       try { await tunnelAuthController.revokeGrant(req.params.grantId); return res.sendStatus(204); }
       catch (error) { return res.status(error.statusCode || 503).json({ error: 'Tunnel grant could not be revoked' }); }
     });
@@ -487,7 +487,7 @@ export const createTunnelRoutesRuntime = (dependencies) => {
       }
     });
 
-    app.put('/api/devryan/tunnel/managed-remote-token', requireUnlimitedAccess, async (req, res) => {
+    app.put('/api/devryan/tunnel/managed-remote-token', requireSettingsPageEdit('tunnel'), async (req, res) => {
       try {
         const presetId = typeof req?.body?.presetId === 'string' ? req.body.presetId.trim() : '';
         const presetName = typeof req?.body?.presetName === 'string' ? req.body.presetName.trim() : '';
@@ -520,7 +520,7 @@ export const createTunnelRoutesRuntime = (dependencies) => {
       }
     });
 
-    app.post('/api/devryan/tunnel/start', requireUnlimitedAccess, async (_req, res) => {
+    app.post('/api/devryan/tunnel/start', requireSettingsPageEdit('tunnel'), async (_req, res) => {
       try {
         if (tunnelAuthController.hasOwner && ((_req.body?.connectTtlMs !== undefined && _req.body.connectTtlMs !== TUNNEL_LINK_TTL_MS)
           || (_req.body?.sessionTtlMs !== undefined && _req.body.sessionTtlMs !== TUNNEL_SESSION_TTL_MS))) {
@@ -712,7 +712,7 @@ export const createTunnelRoutesRuntime = (dependencies) => {
       }
     });
 
-    app.post('/api/devryan/tunnel/stop', requireUnlimitedAccess, async (_req, res) => {
+    app.post('/api/devryan/tunnel/stop', requireSettingsPageEdit('tunnel'), async (_req, res) => {
       let revokedBootstrapCount = 0;
       let invalidatedSessionCount = 0;
       const activeTunnelId = tunnelAuthController.getActiveTunnelId();

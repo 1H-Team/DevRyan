@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { isLimitedPrincipal } from './path-translation.js';
+import { canEditSettingsPage } from './policy.js';
 
 const requestPrincipalStorage = new AsyncLocalStorage();
 
@@ -14,6 +15,13 @@ export const getRequestPrincipal = () => requestPrincipalStorage.getStore()?.pri
 export const requireUnlimitedAccess = (req, res, next) => (
   [req.principal, getRequestPrincipal()].some(isLimitedPrincipal)
     ? res.status(403).json({ error: 'Administrator access required' })
+    : next()
+);
+
+/** For handlers behind a settings page: an administrator, local access, or a limited person with edit access to that page. */
+export const requireSettingsPageEdit = (page) => (req, res, next) => (
+  [req.principal, getRequestPrincipal()].some((principal) => isLimitedPrincipal(principal) && !canEditSettingsPage(principal, page))
+    ? res.status(403).json({ error: `Edit access to ${page} settings is disabled by policy` })
     : next()
 );
 

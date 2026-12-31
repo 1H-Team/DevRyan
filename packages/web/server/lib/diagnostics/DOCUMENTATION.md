@@ -14,7 +14,7 @@ session mutation ledger's worker thread, or `null` when the ledger runs inline;
 `DELETE /api/diagnostics?range=24h|7d|14d|all`
 removes records in the selected recent window (or every session/runtime bucket
 plus legacy segments for `all`) while leaving chat history untouched, for an
-administrator or local access only;
+administrator, local access or edit access to the About settings page;
 `POST /api/diagnostics/export` streams a branded task- or runtime-scoped ZIP;
 and `POST /api/diagnostics/sanitize` lets existing support text use the same
 redactor.

@@ -126,9 +126,11 @@ The secret key is sent only in Supabase's `apikey` header when it is a modern
 - The gate rewrites only the query of a request, never its path, and asks for a
   login whatever the method, `OPTIONS` included.
 - Handlers that act on the host as its owner also refuse a limited person
-  themselves (`requireUnlimitedAccess`): shell commands, clones, clearing
-  diagnostics, and changing or sharing a tunnel. A delegated Tunnel or About
-  settings page does not open these.
+  themselves. Shell commands and clones are for an administrator or local access
+  only (`requireUnlimitedAccess`). Changing or sharing a tunnel and clearing
+  diagnostics ask for the right the gate asks for (`requireSettingsPageEdit`):
+  edit access to the Tunnel or About settings page also opens them, read access
+  does not.
 - A limited person's path is refused when it, its decoded form or the real path
   behind it starts or ends with white space: later code trims paths, and the
   trimmed text would be a path that nobody checked. It is also refused when it
