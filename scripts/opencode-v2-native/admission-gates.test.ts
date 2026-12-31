@@ -106,6 +106,18 @@ test('primary reconciliation requires the exact native user input and rejects ne
   message=undefined;
   pending=[Schema.decodeUnknownSync(SessionInbox.User)({type:'user',id:user.id,sessionID,payload:{text:'Continue the same open TODO'},delivery:'queue',time:{created:1}})];
   expect(await observe()).toEqual({kind:'pending',messageID:user.id,location:'queued'});
+  // A background command's notice waits for a prompt: it never keeps one from being resumed. Any other synthetic input does.
+  const waits = (id: string, metadata: Record<string, string>) => Schema.decodeUnknownSync(SessionInbox.Synthetic)({type:'synthetic',id,sessionID,
+    payload:{text:'A command ended',metadata},delivery:'steer',time:{created:1}});
+  const own = pending;
+  pending=[waits('msg_notice',{source:'shell',jobID:'sh_1',shellID:'sh_1'}),...own];
+  expect(await observe()).toEqual({kind:'pending',messageID:user.id,location:'queued'});
+  const queuedMessage = message; message={sessionID,message:user};
+  expect(await observe()).toEqual({kind:'pending',messageID:user.id,location:'promoted'});
+  message=queuedMessage;
+  pending=[waits('msg_foreign',{source:'other'}),...own];
+  expect(await observe()).toEqual({kind:'blocked',messageID:user.id});
+  pending=own;
   pending.push(Schema.decodeUnknownSync(SessionInbox.User)({type:'user',id:'msg_new_user',sessionID,payload:{text:'New objective'},delivery:'queue',time:{created:2}}));
   expect(await observe()).toEqual({kind:'blocked',messageID:user.id});
   pending=[Schema.decodeUnknownSync(SessionInbox.Synthetic)({type:'synthetic',id:user.id,sessionID,payload:{text:'A shell notification'},delivery:'steer',time:{created:1}})];

@@ -69,7 +69,7 @@ export function queuedPublicationWitnesses(deps:QueuedInputDependencies&{readonl
 
 const shellNoticeJob=(item:typeof SessionInbox.Info.Type)=>item.type==='synthetic'&&item.delivery==='steer'&&item.payload.metadata?.source==='shell'
  &&typeof item.payload.metadata.jobID==='string'&&item.payload.metadata.shellID===item.payload.metadata.jobID?item.payload.metadata.jobID:'';
-const isShellNotice=(item:typeof SessionInbox.Info.Type)=>shellNoticeJob(item)!=='';
+export const isShellNotice=(item:typeof SessionInbox.Info.Type)=>shellNoticeJob(item)!=='';
 /** A notice left waiting by a Stop would get a model step of its own: core takes every steer before the queue, while the
  * durable record already belongs to the prompt behind it. So before a fresh turn takes input, the notices alone go into the
  * conversation, by core's own delivery event and in one transaction, and core then takes the prompt with all of its checks.

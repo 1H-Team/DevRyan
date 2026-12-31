@@ -1,4 +1,4 @@
-import {assertQueuedInputIdle,isQueuedPrimaryInput,queuedPublicationWitnesses,wakeQueuedInputParents,deliverNoticesAhead,QueuedInputWitnesses} from './native-queued-input.js';
+import {assertQueuedInputIdle,isShellNotice,isQueuedPrimaryInput,queuedPublicationWitnesses,wakeQueuedInputParents,deliverNoticesAhead,QueuedInputWitnesses} from './native-queued-input.js';
 import {quietNativeRetention} from './native-retention-quiet.js';
 import {NativeHelperTitleRef,assertNativeHelperTitle} from './native-helper-title.js';
 import type {NativeHelperTitleInput} from './native-helper-contract.js';
@@ -94,11 +94,13 @@ async function observeOwnedInput(store: Pick<SessionStore.Interface, 'message' |
   type: 'synthetic' | 'user', operation: 'shell.continue' | 'primary.continue'): Promise<NativeShellReconciliation | { readonly kind: 'pending'; readonly messageID: string; readonly location: 'queued' | 'promoted' }> {
   const sessionID = SessionSchema.ID.make(input.sessionID), messageID = SessionMessage.ID.make(input.messageID);
   const message = await runControllerEffect(store.message(messageID));
+  // A command's notice waits for a prompt, and the turn that resumes it takes the notice along (`deliverNoticesAhead`).
+  const competes = (item: SessionInbox.Info) => item.id !== messageID && !(type === 'user' && isShellNotice(item));
   if (!message) {
     const pending = await runControllerEffect(inbox.list(sessionID));
     const queued = pending.find(item => item.id === messageID);
     if (!queued || queued.sessionID !== sessionID || queued.type !== type) throw new HostRefusal('native_continuation_notification_unavailable', 409, operation, sessionID);
-    if (type === 'user' && pending.some(item => item.id !== messageID)) return {kind:'blocked',messageID};
+    if (type === 'user' && pending.some(competes)) return {kind:'blocked',messageID};
     return { kind: 'pending', messageID, location: 'queued' };
   }
   if (message.sessionID !== sessionID || message.message.type !== type) throw new HostRefusal('native_continuation_notification_unavailable', 409, operation, sessionID);
@@ -112,7 +114,7 @@ async function observeOwnedInput(store: Pick<SessionStore.Interface, 'message' |
     return { kind: 'consumed', messageID, assistantMessageID: following[assistantIndex].id };
   }
   if (following.some(item => ['user', 'synthetic', 'compaction'].includes(item.type))) return { kind: 'blocked', messageID };
-  if ((await runControllerEffect(inbox.list(sessionID))).some(item => item.id !== messageID)) return { kind: 'blocked', messageID };
+  if ((await runControllerEffect(inbox.list(sessionID))).some(competes)) return { kind: 'blocked', messageID };
   return { kind: 'pending', messageID, location: 'promoted' };
 }
 export const observeOwnedShellNotification = (store: Pick<SessionStore.Interface, 'message' | 'messages'>,
