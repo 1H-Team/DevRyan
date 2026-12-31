@@ -1,3 +1,5 @@
+import { getLimitedPrincipal } from '../multi-user/request-context.js';
+
 const writeError = (response, error) => {
   const hasCode = typeof error?.code === 'string' && error.code.length > 0;
   const statusCode = Number.isSafeInteger(error?.statusCode)
@@ -58,6 +60,24 @@ export const registerManagedOrchestrationRoutes = (app, options = {}) => {
   if (!express || typeof express.json !== 'function') {
     throw new TypeError('express runtime is required');
   }
+  // An owner check that is missing or fails counts as no.
+  const ownsSession = async (person, sessionId) => {
+    if (typeof sessionId !== 'string' || !sessionId || typeof options.ownsSession !== 'function') return false;
+    try {
+      return await options.ownsSession(person, sessionId) === true;
+    } catch {
+      return false;
+    }
+  };
+  /** The task's id. For a limited person a task of somebody else's session answers like one that does not exist. */
+  const ownTaskId = async (request) => {
+    const { taskId } = request.params;
+    const person = getLimitedPrincipal(request);
+    if (person && !await ownsSession(person, await runtime.readTaskRootSession?.(taskId))) {
+      throw Object.assign(new Error(`managed task ${queryString(taskId) || '(missing)'} was not found`), { code: 'task_not_found', statusCode: 404 });
+    }
+    return taskId;
+  };
   const jsonParser = express.json({ limit: options.jsonLimit ?? '128kb' });
   const parseJson = (request, response, next) => {
     jsonParser(request, response, (error) => {
@@ -85,21 +105,36 @@ export const registerManagedOrchestrationRoutes = (app, options = {}) => {
 
   app.get('/api/orchestration/snapshot', run(async (request) => {
     const rootSessionId = queryString(request.query?.rootSessionId);
-    return await runtime.getSnapshot(rootSessionId ? { rootSessionId } : {});
+    const snapshot = await runtime.getSnapshot(rootSessionId ? { rootSessionId } : {});
+    const person = getLimitedPrincipal(request);
+    if (!person) return snapshot;
+    // Only named fields go to a limited person: a new one may speak of other people. The host's warning can quote the ledger.
+    const { available, bridgeReady, dispatchReady, recoveryWarning, tasks, resultEnvelopes } = snapshot;
+    const own = new Map();
+    for (const { rootSessionId: root } of [...tasks, ...resultEnvelopes]) {
+      if (!own.has(root)) own.set(root, await ownsSession(person, root));
+    }
+    const isOwn = (entry) => own.get(entry.rootSessionId);
+    return { available, bridgeReady, dispatchReady,
+      recoveryWarning: recoveryWarning ? 'Managed orchestration needs an administrator.' : null,
+      tasks: tasks.filter(isOwn), resultEnvelopes: resultEnvelopes.filter(isOwn) };
   }));
 
-  app.post('/api/orchestration/handoff', parseJson, run(async (request) => (
-    await runtime.handleRpc({
-      method: 'handoff',
-      params: request.body ?? {},
-    })
-  )));
+  app.post('/api/orchestration/handoff', parseJson, run(async (request) => {
+    const params = request.body ?? {};
+    const person = getLimitedPrincipal(request);
+    // `rootSessionId` is the only session that a handoff reads.
+    if (person && !await ownsSession(person, queryString(params.rootSessionId))) {
+      throw Object.assign(new Error('Session not found'), { code: 'session_not_found', statusCode: 404 });
+    }
+    return await runtime.handleRpc({ method: 'handoff', params });
+  }));
 
   app.get('/api/orchestration/task/:taskId', run(async (request) => (
     await runtime.handleRpc({
       method: 'status',
       params: {
-        taskId: request.params.taskId,
+        taskId: await ownTaskId(request),
         rootSessionId: queryString(request.query?.rootSessionId),
         directory: queryString(request.query?.directory),
       },
@@ -111,7 +146,7 @@ export const registerManagedOrchestrationRoutes = (app, options = {}) => {
       method: 'cancel',
       params: {
         ...(request.body ?? {}),
-        taskId: request.params.taskId,
+        taskId: await ownTaskId(request),
       },
     }, { userStoppedRecovery: true })
   )));
@@ -121,7 +156,7 @@ export const registerManagedOrchestrationRoutes = (app, options = {}) => {
       method: 'set_auto_resume',
       params: {
         ...(request.body ?? {}),
-        taskId: request.params.taskId,
+        taskId: await ownTaskId(request),
       },
     })
   )));
@@ -131,7 +166,7 @@ export const registerManagedOrchestrationRoutes = (app, options = {}) => {
       method: 'acknowledge',
       params: {
         ...(request.body ?? {}),
-        taskId: request.params.taskId,
+        taskId: await ownTaskId(request),
       },
     }, { userStoppedRecovery: true })
   )));
@@ -191,7 +226,7 @@ export const registerManagedOrchestrationRoutes = (app, options = {}) => {
   }));
 
   app.post('/api/orchestration/task/:taskId/verification/waive', parseJson, run(async request => {
-    const params = { ...(request.body ?? {}), taskId: request.params.taskId };
+    const params = { ...(request.body ?? {}), taskId: await ownTaskId(request) };
     const authority = await options.authorizeUserWaiver?.(request, params);
     if (!authority || typeof authority.userId !== 'string' || typeof authority.recheck !== 'function') {
       throw Object.assign(new Error('An authenticated UI user must waive verification'), { code: 'user_waiver_required', statusCode: 403 });

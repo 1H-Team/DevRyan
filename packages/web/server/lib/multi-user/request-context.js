@@ -11,9 +11,12 @@ export const runWithRequestPrincipal = (principal, callback, context = {}) => (
 
 export const getRequestPrincipal = () => requestPrincipalStorage.getStore()?.principal || null;
 
+/** The person of a request, when they are limited to their own projects and sessions; null for anybody else. */
+export const getLimitedPrincipal = (req) => [req.principal, getRequestPrincipal()].find(isLimitedPrincipal) ?? null;
+
 /** For handlers that only an administrator or local access may use, whatever a gate in front let through. */
 export const requireUnlimitedAccess = (req, res, next) => (
-  [req.principal, getRequestPrincipal()].some(isLimitedPrincipal)
+  getLimitedPrincipal(req)
     ? res.status(403).json({ error: 'Administrator access required' })
     : next()
 );

@@ -1663,6 +1663,12 @@ export const createWebManagedOrchestrationRuntime = (options = {}) => {
       return inScope(task) ? { taskId: task.taskId, status: task.status, childSessionId: task.childSessionId ?? null } : null;
     },
     getSnapshot,
+    /** The session that a task was stored under; null when there is no such task. */
+    async readTaskRootSession(taskId) {
+      await ensureInitialized();
+      const id = typeof taskId === 'string' ? taskId.trim() : '';
+      return (id ? scheduler.getTask(id)?.rootSessionId : null) ?? null;
+    },
     inspectRequiredChecks,
     discardObjectiveChecks: (scope, authorize) => scheduler.discardObjectiveChecks(scope, authorize),
     observeNativeRequiredCheck: input => input.phase === 'before' ? requiredCheckObserver.before(input) : requiredCheckObserver.after(input),

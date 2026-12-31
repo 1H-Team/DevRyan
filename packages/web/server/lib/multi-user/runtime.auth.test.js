@@ -23,6 +23,8 @@ import { createOpenCodeClient } from '../opencode/opencode-client/index.js';
 import { registerQuestionRoutes } from '../opencode/question-routes.js';
 import { registerAgentRuntimeWarmupRoute } from '../opencode/agent-runtime-warmup.js';
 import { registerFsRoutes } from '../fs/routes.js';
+import { registerManagedOrchestrationRoutes } from '../orchestration/routes.js';
+import { createWebManagedOrchestrationRuntime } from '../orchestration/runtime.js';
 import { createNativeAuthorization } from '../opencode/runtime-host/native-authorization.js';
 import { createOpenCodeV2FacadeRouter } from '../opencode/v2/facade-routes.js';
 
@@ -1219,6 +1221,107 @@ describe('paths of a request behind the access gate', () => {
       expect([inQuery.passed, inBody.passed], name).toEqual(who === 'gate' ? [0, 0] : who === 'gate, body' ? [1, 0] : [1, 1]);
     }
   });
+
+  /** The real accounts edge and orchestration routes over a real task ledger, with one task of each person. */
+  const createTaskHarness = async (role, { ownsSession } = {}) => {
+    const directory = await createGitRepo();
+    const projectId = '64444444-4444-4444-8444-444444444444';
+    const sessions = { own: 'ses_own', theirs: 'ses_theirs' };
+    const row = (session_id, user_id) => ({ session_id, user_id, project_id: projectId, branch_name: 'main', archived_at: null });
+    const harness = await createHarness({
+      profiles: [fixtureProfile(role)], signedInRole: role,
+      projects: [{ id: projectId, label: 'Project', repository_path: directory, remote_url: 'https://github.com/example/project.git', default_branch: 'main', status: 'active' }],
+      accessRows: [{ user_id: USER_IDS[role], project_id: projectId, is_default: true, github_account_id: null }],
+      branchRows: [{ user_id: USER_IDS[role], project_id: projectId, branch_name: 'main', workspace_path: directory, is_default: true }],
+      ownershipRows: [row(sessions.own, USER_IDS[role]), row(sessions.theirs, '99999999-9999-4999-8999-999999999999')],
+    });
+    const { cookie } = await passwordLogin(harness, { role });
+    let ledger = null;
+    const runtime = createWebManagedOrchestrationRuntime({
+      readAgentCatalog: async () => [{ name: 'explorer', mode: 'all' }], validateAgentExecution: async () => true,
+      persistence: { load: async () => ledger, save: async (next) => { ledger = next; }, getDiagnostics: () => ({ recoveryWarning: 'quarantined: ses_theirs' }) },
+      executor: { start: () => new Promise(() => {}), abort: async () => true, stop: async () => true, reconcile: async () => ({ state: 'running' }) },
+    });
+    await runtime.initialize();
+    const tasks = {};
+    for (const [who, rootSessionId] of Object.entries(sessions)) {
+      const made = await runtime.handleRpc({ method: 'submit', params: {
+        idempotencyKey: who, rootSessionId, parentTaskId: null, directory, mode: 'orchestrator', providerId: 'github-copilot',
+        modelId: 'gpt-4.1', agent: 'explorer', variant: null, label: `label of ${who}`, prompt: `prompt of ${who}`,
+      } });
+      tasks[who] = (made.task ?? made).taskId;
+    }
+    const app = express();
+    app.use('/api', (req, res, next) => harness.runtime.authController.requireAuth(req, res, next));
+    registerManagedOrchestrationRoutes(app, { runtime, express, ownsSession: ownsSession === undefined ? harness.runtime.ownsSession : ownsSession });
+    const ask = async (method, route, values = {}) => {
+      const call = request(app)[method](`/api/orchestration/${route}`).set('Cookie', cookie).set('X-DevRyan-CSRF', '1');
+      const { status, body } = await (method === 'get' ? call.query(values) : call.send(values));
+      return { status, body };
+    };
+    const state = async (who) => (await runtime.getSnapshot({ rootSessionId: sessions[who] }));
+    return { sessions, tasks, ask, state };
+  };
+  const TASK_CALLS = [
+    ['get', '', {}], ['post', '/cancel', {}], ['post', '/auto-resume', { enabled: false }],
+    ['post', '/acknowledge', { action: 'abandon', idempotencyKey: 'ack-1' }],
+    ['post', '/verification/waive', { checks: [], reason: 'none' }],
+  ];
+  const HANDOFF = { fromMode: 'orchestrator', toMode: 'builder', confirm: true, idempotencyKey: 'handoff-1' };
+
+  const expectNothingOfOthers = async ({ sessions, tasks, ask, state }) => {
+    const before = await state('theirs');
+    expect(before.tasks).toHaveLength(1);
+    const unknown = 'dvr_task_unknown';
+    for (const [method, route, values] of TASK_CALLS) {
+      for (const rootSessionId of [sessions.theirs, sessions.own, undefined]) {
+        const theirs = await ask(method, `task/${tasks.theirs}${route}`, { ...values, rootSessionId });
+        const missing = await ask(method, `task/${unknown}${route}`, { ...values, rootSessionId });
+        expect.soft(theirs.status, `${method} ${route} ${rootSessionId}`).toBe(404);
+        expect.soft(JSON.stringify(theirs).replaceAll(tasks.theirs, unknown)).toBe(JSON.stringify(missing));
+      }
+    }
+    expect.soft(await ask('post', 'handoff', { ...HANDOFF, rootSessionId: sessions.theirs }))
+      .toEqual(await ask('post', 'handoff', { ...HANDOFF, rootSessionId: 'ses_unknown' }));
+    expect.soft((await ask('post', 'handoff', { ...HANDOFF, rootSessionId: sessions.theirs })).status).toBe(404);
+    expect.soft(await ask('get', 'snapshot', { rootSessionId: sessions.theirs })).toEqual(await ask('get', 'snapshot', { rootSessionId: 'ses_unknown' }));
+    const all = await ask('get', 'snapshot');
+    expect(all.status).toBe(200);
+    expect.soft(JSON.stringify(all.body)).not.toContain('theirs');
+    expect.soft(await state('theirs')).toEqual(before);
+    return all.body;
+  };
+
+  it('shows and changes a limited person only the managed tasks of their own sessions', async () => {
+    const harness = await createTaskHarness('developer');
+    const { sessions, tasks, ask, state } = harness;
+    const seen = await expectNothingOfOthers(harness);
+    expect(seen.tasks.map((task) => task.taskId)).toEqual([tasks.own]);
+    const own = (method, route, values) => ask(method, `task/${tasks.own}${route}`, { ...values, rootSessionId: sessions.own });
+    expect((await ask('get', 'snapshot', { rootSessionId: sessions.own })).body.tasks).toHaveLength(1);
+    expect((await own('get', '')).status).toBe(200);
+    expect((await own('post', '/cancel')).status).toBe(200);
+    expect((await state('own')).tasks[0].status).not.toBe('running');
+    // Both reach the task itself: its own rules answer, not the owner check.
+    expect((await own('post', '/auto-resume', { enabled: false })).status).not.toBe(404);
+    expect((await own('post', '/acknowledge', { action: 'abandon', idempotencyKey: 'ack-1' })).status).not.toBe(404);
+    expect(await ask('post', 'handoff', { ...HANDOFF, rootSessionId: sessions.own })).toMatchObject({ status: 200, body: { state: 'clear' } });
+  }, 60_000);
+
+  it.each([['missing', null], ['failing', async () => { throw new Error('not reachable'); }], ['unclear', async () => 'yes']])(
+    'shows a limited person no managed task when the owner check is %s', async (_name, ownsSession) => {
+      const harness = await createTaskHarness('developer', { ownsSession });
+      expect((await expectNothingOfOthers(harness)).tasks).toEqual([]);
+      expect((await harness.ask('get', `task/${harness.tasks.own}`, { rootSessionId: harness.sessions.own })).status).toBe(404);
+    }, 60_000);
+
+  it('leaves an administrator every managed task, without an owner check', async () => {
+    const { sessions, tasks, ask } = await createTaskHarness('admin', { ownsSession: async () => false });
+    expect((await ask('get', 'snapshot')).body.tasks.map((task) => task.taskId).sort()).toEqual(Object.values(tasks).sort());
+    expect((await ask('get', `task/${tasks.theirs}`, { rootSessionId: sessions.theirs })).status).toBe(200);
+    expect((await ask('post', `task/${tasks.theirs}/cancel`, { rootSessionId: sessions.theirs })).status).toBe(200);
+    expect((await ask('post', 'handoff', { ...HANDOFF, rootSessionId: sessions.theirs })).status).toBe(200);
+  }, 60_000);
 
   it('names the project as a limited person\'s home, and nothing of the host', async () => {
     const limited = await createPathHarness('developer');

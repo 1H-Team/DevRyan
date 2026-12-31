@@ -312,7 +312,9 @@ const CLASSES = [
       'GET /api/session-activity',
       'GET /api/notifications/stream',
       'POST /api/notifications/auto-accept',
-      // authorizeObjectiveRead / ownsSession: orchestration routes.
+      // Orchestration routes: ownTaskId (the task's stored session), the snapshot filter and the handoff check ask
+      // ownsSession; objective verification asks authorizeObjectiveRead / authorizeUserWaiver. runtime.auth.test.js
+      // calls them as a limited person with somebody else's session.
       '* /api/orchestration/**',
       // resolveManagedProject: project runtime routes.
       'POST /api/projects/:projectId/branch-target',

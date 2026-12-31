@@ -2587,6 +2587,7 @@ async function constructWebHost(options = {}) {
     registerManagedOrchestrationRoutes(app, {
       runtime: managedOrchestrationRuntime,
       express,
+      ownsSession: (principal, sessionID) => multiUserRuntime.ownsSession(principal, sessionID),
       authorizeObjectiveRead: (req, scope) => authorizeObjectiveRead(req, scope, {
         enabled: multiUserRuntime.enabled, connection: multiUserRuntime.connection, authController: uiAuthController,
         resolvePrincipal: request => multiUserRuntime.resolvePrincipal?.(request),
