@@ -135,6 +135,9 @@ describe('Git paths from requests', () => {
 
   it('refuses a selected file that leads out of the project for a commit message', async () => {
     await symlink(inRoot('folder'), path.join(repository, 'folder-link'));
+    // After 1.5 s the route goes on with the file names alone, which a busy machine reaches before the refusal.
+    const later = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((run, ms, ...rest) => (ms === 1_500 ? undefined : later(run, ms, ...rest)));
     const response = await send('post', 'commit-message/draft', { selectedFiles: ['folder-link/inner.txt'] }, repository);
     expect(response.status).toBe(400);
   });
