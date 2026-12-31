@@ -330,17 +330,18 @@ test('leaving the queue is progress: a long queue wait is never expired right af
     const started = new Promise((resolve) => { entered = resolve; });
     const f = await fixture({ onMaterialize: async () => {
       entered();
-      // The holder works (with progress) for well over the queued caller's idle window.
-      for (let n = 0; n < 120; n++) { await new Promise((resolve) => setTimeout(resolve, 5)); executionProgress(); }
+      // The holder works (with progress) for longer than the queued caller's idle window. The window also has to
+      // outlast one step without progress, a disk write, on a busy machine.
+      for (let n = 0; n < 340; n++) { await new Promise((resolve) => setTimeout(resolve, 5)); executionProgress(); }
     } });
     await f.write('x', 'old');
     const owner = await f.begin('owner', 'p0', 'c0');
     await fs.writeFile(path.join(owner.viewDirectory, 'x'), 'new');
-    const publication = withExecutionAdmission({ sessionID: 'owner' }, () => f.finish(owner), { timeoutMs: 10_000 });
+    const publication = withExecutionAdmission({ sessionID: 'owner' }, () => f.finish(owner), { timeoutMs: 20_000 });
     await started;
     // A rejection names its code and run, not only that the promise rejected.
     const queued = await withExecutionAdmission({ sessionID: 'queued' }, () => f.runtime.registerPrompt({
-      directory: f.directory, sessionID: 'queued', userMessageID: 'q1' }), { timeoutMs: 10_000, idleMs: 250 })
+      directory: f.directory, sessionID: 'queued', userMessageID: 'q1' }), { timeoutMs: 20_000, idleMs: 1_500 })
       .catch((error) => { throw new Error(`queued registration rejected in run ${run}: ${error?.code ?? 'no code'} ${error?.message ?? error}`, { cause: error }); });
     expect(queued).toMatchObject({ sequence: expect.any(Number) });
     await publication;
