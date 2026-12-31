@@ -242,6 +242,7 @@ const createHarness = async ({
   onScheduledTaskAccessChanged = vi.fn(),
   ownershipWriteFailures = 0,
   ownershipWriteGate = null,
+  ownershipAnswersLost = 0,
   childOwnershipRetry = {},
 } = {}) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-runtime-auth-'));
@@ -497,14 +498,21 @@ const createHarness = async ({
           error.name = 'TimeoutError';
           throw error;
         }
-        if (!mutableOwnershipRows.some((row) => row.session_id === body.session_id)) {
-          mutableOwnershipRows.push({ ...body, archived_at: body.archived_at || null });
+        const existing = mutableOwnershipRows.find((row) => row.session_id === body.session_id);
+        const prefer = new Headers(init.headers).get('prefer') || '';
+        if (existing && prefer.includes('resolution=merge-duplicates')) Object.assign(existing, body);
+        if (!existing) mutableOwnershipRows.push({ ...body, archived_at: body.archived_at || null });
+        if (ownershipAnswersLost > 0) {
+          ownershipAnswersLost -= 1;
+          throw Object.assign(new Error('Session ownership answer was lost'), { name: 'TimeoutError' });
         }
-        return jsonResponse([]);
+        return jsonResponse(prefer.includes('return=representation') && !existing ? [body] : []);
       }
       if (method === 'DELETE') {
+        const userIdFilter = url.searchParams.get('user_id');
         for (let index = mutableOwnershipRows.length - 1; index >= 0; index -= 1) {
-          if (!sessionFilter || mutableOwnershipRows[index].session_id === sessionFilter.replace(/^eq\./, '')) {
+          if ((!sessionFilter || mutableOwnershipRows[index].session_id === sessionFilter.replace(/^eq\./, ''))
+            && (!userIdFilter || mutableOwnershipRows[index].user_id === userIdFilter.replace(/^eq\./, ''))) {
             mutableOwnershipRows.splice(index, 1);
           }
         }
@@ -779,6 +787,7 @@ const createHarness = async ({
     getOpenCodeSessionCreateCount: () => openCodeSessionCreateCount,
     getOwnershipWriteAttemptCount: () => ownershipWriteAttemptCount,
     getProfile: (userId) => profileById(userId),
+    addOwnership: (row) => { mutableOwnershipRows.push({ ...row }); },
     getOwnership: (sessionId) => mutableOwnershipRows.find((row) => row.session_id === sessionId) || null,
     getAppSession: (sessionId) => sessions.get(sessionId),
     getOpenCodeSession: (sessionId) => mutableOpenCodeSessions.find((session) => session.id === sessionId) || null,
@@ -1301,6 +1310,105 @@ describe('paths of a request behind the access gate', () => {
       }
     }
   }, 60_000);
+
+  describe('the owner of a session that exists', () => {
+    const OTHER = '99999999-9999-4999-8999-999999999999';
+    const OWN_PROJECT = '65555555-5555-4555-8555-555555555555';
+    const OTHER_PROJECT = '67777777-7777-4777-8777-777777777777';
+
+    const createOwnedHarness = async ({ role = 'developer', project = OWN_PROJECT, known = true, ...options } = {}) => {
+      const directory = await createGitRepo();
+      const otherDirectory = project === OWN_PROJECT ? directory : await createGitRepo();
+      const projectRow = (id, repository_path) => ({ id, label: id, repository_path, remote_url: 'https://github.com/example/project.git', default_branch: 'main', status: 'active' });
+      const theirs = { session_id: 'ses_theirs', user_id: OTHER, project_id: project, branch_name: 'main', public_directory: '/projects/theirs/main', archived_at: null };
+      const harness = await createHarness({
+        profiles: [fixtureProfile(role)], signedInRole: role,
+        projects: [projectRow(OWN_PROJECT, directory), ...(project === OWN_PROJECT ? [] : [projectRow(project, otherDirectory)])],
+        accessRows: [{ user_id: USER_IDS[role], project_id: OWN_PROJECT, is_default: true, github_account_id: null }],
+        branchRows: [{ user_id: USER_IDS[role], project_id: OWN_PROJECT, branch_name: 'main', workspace_path: directory, is_default: true }],
+        ownershipRows: known ? [theirs] : [],
+        ...options,
+      });
+      const { cookie } = await passwordLogin(harness, { role });
+      const openCodeClient = domainClient(harness);
+      let answeredId = null;
+      // OpenCode answers a known id with the session that has it.
+      const create = vi.fn(async ({ id }) => {
+        const session = id ?? answeredId ?? 'ses_new';
+        return { id: session, directory: session === 'ses_theirs' ? otherDirectory : directory, title: 'T', time: { created: 1, updated: 1 } };
+      });
+      const remove = vi.fn(async () => true);
+      const fork = vi.fn();
+      Object.assign(openCodeClient.sessions, { create, remove, fork });
+      const handlers = registerAdminRoutes(harness, { openCodeClient });
+      const app = express();
+      app.use(express.json());
+      app.use('/api', (req, res, next) => harness.runtime.authController.requireAuth(req, res, next));
+      for (const route of ['/api/session', '/api/session/:sessionID/fork']) app.post(route, handlers.get(`POST ${route}`));
+      const theirPrincipal = { scope: 'managed', role: 'developer', id: OTHER, assignments: [{
+        projectId: project, branchName: 'main', publicDirectory: '/projects/theirs/main', repositoryPath: otherDirectory, isDefault: true }] };
+      return {
+        harness, create, remove, fork, theirs,
+        answerWith: (id) => { answeredId = id; },
+        start: (body, route = '') => request(app).post(`/api/session${route && `/${route}`}`).set('Cookie', cookie).set('X-DevRyan-CSRF', '1').send(body),
+        expectUntouched: async ({ local = true } = {}) => {
+          expect.soft(harness.getOwnership('ses_theirs')).toMatchObject(theirs);
+          expect.soft(remove).not.toHaveBeenCalled();
+          if (local) expect.soft(await harness.runtime.ownsSession(theirPrincipal, 'ses_theirs')).toBe(true);
+        },
+      };
+    };
+
+    const CASES = [
+      ['in the same project', {}], ['in another project', { project: OTHER_PROJECT }],
+      ['when the owner cannot be written', { ownershipWriteFailures: 4 }],
+    ];
+
+    it.each(CASES.flatMap(([name, options]) => ['developer', 'admin'].map((role) => [role, name, { ...options, role }])))(
+      'refuses a new session with an id from a %s %s', async (_role, _name, options) => {
+        const { create, start, expectUntouched } = await createOwnedHarness(options);
+        for (const id of ['ses_theirs', 'ses_unused', null, '']) {
+          const answer = await start({ title: 'New', id });
+          expect.soft(answer.status, String(id)).toBe(400);
+        }
+        expect.soft(create).not.toHaveBeenCalled();
+        await expectUntouched();
+      }, 60_000);
+
+    it.each(CASES)('keeps the owner when the server answers with a session that exists, %s', async (_name, options) => {
+      const { harness, start, answerWith, expectUntouched } = await createOwnedHarness(options);
+      answerWith('ses_theirs');
+      expect.soft((await start({ title: 'New' })).status).toBe(502);
+      await expectUntouched();
+      expect.soft(harness.onManagedSessionOwnershipCommitted).not.toHaveBeenCalled();
+    }, 60_000);
+
+    it.each([['the write is refused', {}], ['the owner cannot be written', { ownershipWriteFailures: 4 }]])(
+      'keeps an owner only the accounts service knows when %s', async (_name, options) => {
+        const { harness, theirs, start, answerWith, expectUntouched } = await createOwnedHarness({ known: false, ...options });
+        harness.addOwnership(theirs);
+        answerWith('ses_theirs');
+        expect.soft((await start({ title: 'New' })).status).toBeGreaterThanOrEqual(500);
+        await expectUntouched({ local: false });
+      }, 60_000);
+
+    it('records the owner once when the answer to the first write is lost', async () => {
+      const { harness, start, remove } = await createOwnedHarness({ ownershipAnswersLost: 1 });
+      expect((await start({ title: 'New' })).status).toBe(200);
+      expect(harness.getOwnership('ses_new')).toMatchObject({ user_id: USER_IDS.developer });
+      expect(remove).not.toHaveBeenCalled();
+    }, 60_000);
+
+    it('neither takes over nor deletes a session that a fork answers with', async () => {
+      const { harness, start, fork, expectUntouched } = await createOwnedHarness();
+      expect((await start({ title: 'New' })).status).toBe(200);
+      fork.mockResolvedValue({ id: 'ses_theirs', title: 'T', time: { created: 1, updated: 1 } });
+      expect.soft((await start({}, 'ses_new/fork')).status).toBe(502);
+      expect(fork).toHaveBeenCalledTimes(1);
+      await expectUntouched();
+      expect(harness.getOwnership('ses_new')).toMatchObject({ user_id: USER_IDS.developer });
+    }, 60_000);
+  });
 
   const TASK_CALLS = [
     ['get', '', {}], ['post', '/cancel', {}], ['post', '/auto-resume', { enabled: false }],

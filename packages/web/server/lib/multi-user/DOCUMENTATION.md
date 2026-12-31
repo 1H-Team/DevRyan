@@ -394,6 +394,12 @@ The secret key is sent only in Supabase's `apikey` header when it is a modern
 - `POST /api/session` with a `parentID` from a limited person needs a parent session
   of their own. Another person's, an unknown or a malformed parent answers 404
   before anything is created.
+- `POST /api/session` takes no `id` from anybody with an account (400): the server
+  picks it. Recording an owner never replaces one: the row is written with
+  `ignore-duplicates` and counts only when it is this person's, so a repeated write
+  after a lost answer works. The clean-up of a failed creation withdraws only this
+  person's row, and deletes the session upstream only once the accounts service
+  confirms that nobody owns it; until then it stays hidden and is tried again.
 - Resetting a user policy clears only policy and setting overrides. It preserves
   the same row's session-folder state.
 - After OpenCode becomes reachable, one single-flight reconciliation enumerates

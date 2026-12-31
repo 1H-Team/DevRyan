@@ -525,6 +525,11 @@ const summarizeDependencyError = (error) => {
   };
 };
 
+const SESSION_OWNER_CONFLICT = 'session_owner_conflict';
+const sessionOwnerConflict = () => Object.assign(new Error('Session could not be created'), {
+  status: 409, statusCode: 409, code: SESSION_OWNER_CONFLICT,
+});
+
 const isTransientDependencyError = (error) => {
   const { code } = summarizeDependencyError(error);
   if (code && TRANSIENT_DEPENDENCY_ERROR_CODES.has(code)) return true;
@@ -3006,17 +3011,45 @@ export async function createMultiUserRuntime({
     return { projectId: project.id, branchName, publicDirectory: repositoryPath };
   };
 
+  // The first owner of a session stays its owner: the write never replaces a
+  // row, and a row that is already there counts only when it is this person's.
+  const claimDurableSessionOwnership = async (row, { timeoutMs } = {}) => {
+    const written = await supabase.rest('opencode_session_ownership', {
+      method: 'POST',
+      body: row,
+      prefer: 'resolution=ignore-duplicates,return=representation',
+      timeoutMs,
+    });
+    if (Array.isArray(written) && written.length > 0) return row;
+    const durable = await readDurableSessionOwnership(row.session_id, { timeoutMs });
+    if (!durable) throw new Error('Session ownership was not recorded');
+    if (durable.archived_at || durable.user_id !== row.user_id) throw sessionOwnerConflict();
+    return durable;
+  };
+
+  const readDurableSessionOwnership = (sessionId, { timeoutMs } = {}) => supabase.rest('opencode_session_ownership', {
+    query: { session_id: `eq.${escapeFilterValue(sessionId)}`, limit: 1 },
+    maybeSingle: true,
+    timeoutMs,
+  });
+
+  // Withdraws a row of this person only; another person's row stays.
+  const withdrawDurableSessionOwnership = (row, { timeoutMs } = {}) => supabase.rest('opencode_session_ownership', {
+    method: 'DELETE',
+    query: { session_id: `eq.${escapeFilterValue(row.session_id)}`, user_id: `eq.${escapeFilterValue(row.user_id)}` },
+    prefer: 'return=minimal',
+    timeoutMs,
+  });
+
+  const withdrawLocalSessionOwnership = async (row) => {
+    if ((await sessionOwnership(row.session_id))?.user_id === row.user_id) await ownershipIndex.delete(row.session_id);
+  };
+
   const writeDurableSessionOwnership = async (row) => {
     let lastError = null;
     for (let attempt = 0; attempt < sessionOwnershipWriteAttempts; attempt += 1) {
       try {
-        await supabase.rest('opencode_session_ownership', {
-          method: 'POST',
-          body: row,
-          prefer: 'resolution=merge-duplicates,return=minimal',
-          timeoutMs: sessionOwnershipWriteTimeoutMs,
-        });
-        return;
+        return await claimDurableSessionOwnership(row, { timeoutMs: sessionOwnershipWriteTimeoutMs });
       } catch (error) {
         lastError = error;
         if (!isTransientDependencyError(error) || attempt === sessionOwnershipWriteAttempts - 1) {
@@ -3036,6 +3069,8 @@ export async function createMultiUserRuntime({
   const recordSessionOwnership = async (principal, session) => {
     const sessionId = typeof session?.id === 'string' ? session.id : '';
     if (!sessionId) throw new Error('OpenCode session response did not include an id');
+    const known = await sessionOwnership(sessionId);
+    if (known && (known.archived_at || known.user_id !== principal.id)) throw sessionOwnerConflict();
     const requestedDirectory = typeof session.directory === 'string' ? session.directory : '';
     let assignment = requestedDirectory
       ? resolveAssignmentForValue(principal, requestedDirectory)
@@ -3051,23 +3086,13 @@ export async function createMultiUserRuntime({
       branch_name: assignment.branchName,
       public_directory: assignment.publicDirectory,
     };
-    await writeDurableSessionOwnership(row);
-    try {
-      await ownershipIndex.set(row);
-      await audit(principal, 'session.created', {
-        targetType: 'session', targetId: sessionId, sessionId, projectId: assignment.projectId,
-      });
-    } catch (error) {
-      await supabase.rest('opencode_session_ownership', {
-        method: 'DELETE',
-        query: { session_id: `eq.${sessionId}` },
-        prefer: 'return=minimal',
-        timeoutMs: sessionOwnershipWriteTimeoutMs,
-      }).catch(() => {});
-      await ownershipIndex.delete(sessionId).catch(() => {});
-      throw error;
-    }
-    return row;
+    // The caller withdraws both rows when a later step fails.
+    const durable = await writeDurableSessionOwnership(row);
+    await ownershipIndex.set(durable);
+    await audit(principal, 'session.created', {
+      targetType: 'session', targetId: sessionId, sessionId, projectId: durable.project_id,
+    });
+    return durable;
   };
 
   const resolveScheduledTaskExecution = async ({ ownerUserId, projectId, branchName, taskId }) => {
@@ -3209,24 +3234,27 @@ export async function createMultiUserRuntime({
   const childOwnershipCommits = new Map();
   const commitChildSessionOwnership = async (principal, row, parentId) => {
     const current = () => sessionOwnership(row.session_id);
+    const ownRow = { session_id: `eq.${escapeFilterValue(row.session_id)}`, user_id: `eq.${escapeFilterValue(row.user_id)}` };
     // A child removed or archived locally (a rolled-back fork, a deletion, an
     // archive) while a write may have reached Supabase must not stay active
     // remotely: an archive is mirrored, anything else withdraws the row.
     const settleRemoved = async () => {
       const local = await current();
       await supabase.rest('opencode_session_ownership', local?.archived_at
-        ? { method: 'PATCH', query: { session_id: `eq.${row.session_id}` }, body: { archived_at: local.archived_at }, prefer: 'return=minimal' }
-        : { method: 'DELETE', query: { session_id: `eq.${row.session_id}` }, prefer: 'return=minimal' }).catch(() => {});
+        ? { method: 'PATCH', query: ownRow, body: { archived_at: local.archived_at }, prefer: 'return=minimal' }
+        : { method: 'DELETE', query: ownRow, prefer: 'return=minimal' }).catch(() => {});
       return false;
     };
     const active = async () => { const local = await current(); return Boolean(local && !local.archived_at); };
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await supabase.rest('opencode_session_ownership', {
-          method: 'POST', body: row, prefer: 'resolution=merge-duplicates,return=minimal',
-        });
+        await claimDurableSessionOwnership(row);
         break;
       } catch (error) {
+        if (error?.code === SESSION_OWNER_CONFLICT) {
+          await withdrawLocalSessionOwnership(row).catch(() => {});
+          return false; // Nothing was written, so nothing is withdrawn remotely.
+        }
         if (!isTransientDependencyError(error) || attempt >= CHILD_OWNERSHIP_RETRY_MS.length) {
           await ownershipIndex.delete(row.session_id).catch(() => {});
           logger.warn?.('[MultiUser] Child session ownership was not recorded:', summarizeDependencyError(error));
@@ -3250,6 +3278,8 @@ export async function createMultiUserRuntime({
     const sessionId = typeof session?.id === 'string' ? session.id : '';
     const parent = await sessionOwnership(parentId);
     if (!sessionId || !parent || parent.user_id !== principal.id) return false;
+    const known = await sessionOwnership(sessionId);
+    if (known && known.user_id !== parent.user_id) return false;
     const row = {
       session_id: sessionId,
       user_id: parent.user_id,
@@ -3329,7 +3359,7 @@ export async function createMultiUserRuntime({
         if (pathname === '/session' && method === 'GET') {
           payload = await client.sessions.list(readFacadeSessionQuery(req), options);
         } else if (pathname === '/session' && method === 'POST') {
-          const input = validateFacadeBody(body ?? {}, ['id', 'directory', 'title', 'parentID', 'agent', 'model']);
+          const input = validateFacadeBody(body ?? {}, ['directory', 'title', 'parentID', 'agent', 'model']);
           if (input.directory !== undefined && (typeof input.directory !== 'string' || !input.directory
             || (options.directory && options.directory !== input.directory))) {
             throw Object.assign(new Error('Request directories do not agree'), { statusCode: 400, code: 'opencode_invalid_input' });
@@ -5442,35 +5472,31 @@ export async function createMultiUserRuntime({
       ['/find', '/find/file', '/find/symbol', '/file', '/file/status'].forEach(registerFilteredFileRead);
 
       const cleanupProvisionalSession = async ({ req, sessionId }) => {
-        const cleanupResults = await Promise.allSettled([
-          supabase.rest('opencode_session_ownership', {
-            method: 'DELETE',
-            query: { session_id: `eq.${sessionId}` },
-            prefer: 'return=minimal',
-            timeoutMs: sessionOwnershipWriteTimeoutMs,
-          }),
-          ownershipIndex.delete(sessionId),
-          fetchUpstreamJson({
+        const row = { session_id: sessionId, user_id: req.principal.id };
+        const timeoutMs = sessionOwnershipWriteTimeoutMs;
+        try {
+          await withdrawDurableSessionOwnership(row, { timeoutMs });
+          await withdrawLocalSessionOwnership(row);
+          // A session that somebody still owns was not made by this request, and
+          // stays. Until the accounts service can say so, nothing is deleted.
+          if (await sessionOwnership(sessionId) || await readDurableSessionOwnership(sessionId, { timeoutMs })) return true;
+          const { response } = await fetchUpstreamJson({
             req,
-                            pathname: `/session/${encodeURIComponent(sessionId)}`,
+            pathname: `/session/${encodeURIComponent(sessionId)}`,
             method: 'DELETE',
             body: undefined,
-          }).then(({ response }) => {
-            if (!response.ok && response.status !== 404) {
-              throw new Error(`OpenCode session rollback failed (${response.status})`);
-            }
-          }),
-        ]);
-        const failures = cleanupResults
-          .filter((result) => result.status === 'rejected')
-          .map((result) => result.reason?.message || String(result.reason));
-        if (failures.length > 0) {
+          });
+          if (!response.ok && response.status !== 404) {
+            throw new Error(`OpenCode session rollback failed (${response.status})`);
+          }
+          return true;
+        } catch (error) {
           logger.error?.('[MultiUser] Provisional session cleanup incomplete:', {
             sessionId,
-            failures,
+            failures: [error?.message || String(error)],
           });
+          return false;
         }
-        return failures.length === 0;
       };
 
       const scheduleProvisionalSessionCleanup = ({ req, sessionId, attempt = 1 }) => {
@@ -5510,7 +5536,12 @@ export async function createMultiUserRuntime({
 
       app.post('/api/session', express.json({ limit: '1mb' }), async (req, res, next) => {
         if (req.principal?.scope !== 'managed') return next();
-        // Before anything is created: a limited person starts a child only below a session of their own.
+        // Before anything is created: OpenCode answers a known id with the session that
+        // has it, so nobody names the id of a new session.
+        if (Object.hasOwn(Object(req.body), 'id')) {
+          return jsonError(res, 400, 'A new session gets its id from the server', { code: 'opencode_invalid_input' });
+        }
+        // A limited person starts a child only below a session of their own.
         // The owner lookup trims an id, so a padded one is refused: it would be sent on as it came.
         const parentID = req.body?.parentID;
         if (parentID !== undefined && getLimitedPrincipal(req)) {
@@ -5538,12 +5569,20 @@ export async function createMultiUserRuntime({
           const sessionId = typeof payload?.id === 'string' ? payload.id : '';
           if (!sessionId) return res.status(502).json(creationUnknownPayload());
           trace.mark('upstream_created', sessionId);
-          provisionalSessionIds.add(sessionId);
+          // Hidden until its owner is recorded, but never hidden from somebody who has it already.
+          const knownOwner = (await sessionOwnership(sessionId))?.user_id;
+          if (!knownOwner || knownOwner === req.principal.id) provisionalSessionIds.add(sessionId);
           try {
             trace.mark('ownership_commit_started', sessionId);
             await recordSessionOwnership(req.principal, payload);
             trace.mark('ownership_committed', sessionId);
           } catch (error) {
+            if (error?.code === SESSION_OWNER_CONFLICT) {
+              // Not a session of this request: nothing was written, nothing is cleaned up.
+              provisionalSessionIds.delete(sessionId);
+              trace.mark('ownership_refused', sessionId);
+              return res.status(502).json(creationUnknownPayload());
+            }
             const cleanupComplete = await cleanupProvisionalSession({ req, sessionId });
             if (cleanupComplete) {
               provisionalSessionIds.delete(sessionId);
@@ -5596,7 +5635,8 @@ export async function createMultiUserRuntime({
               throw new Error('Fork ownership could not be registered');
             }
           } catch (error) {
-            if (typeof payload?.id === 'string') {
+            const owner = typeof payload?.id === 'string' ? await sessionOwnership(payload.id) : null;
+            if (typeof payload?.id === 'string' && (!owner || owner.user_id === req.principal.id)) {
               await fetchUpstreamJson({
                 req,
                 pathname: `/session/${encodeURIComponent(payload.id)}`, method: 'DELETE', body: undefined,
