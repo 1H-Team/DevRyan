@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { existsSync } from 'node:fs';
 import { resolveOpenCodeGeneration } from '../opencode/opencode-generation.js';
 import { projectLeftOutError } from '../opencode/runtime-host/startup-notices.js';
 import { DateTime } from 'luxon';
@@ -20,9 +21,9 @@ const REFUSALS = new Map([
   ['scheduled_task_accounts_off', 'This task belongs to an account, and DevRyan is not using accounts now, so it did not run.'],
   ['scheduled_task_worktree_unavailable', 'The branch of this task is checked out in a separate worktree. With accounts, tasks run only in the project folder: check the branch out there, or choose another branch.'],
   ['scheduled_task_branch_unavailable', null],
-  ['scheduled_task_folder_missing', 'The folder of this project was not found, so the task did not run.'],
 ]);
 const NOT_YET = new Map([
+  ['scheduled_task_folder_missing', 'the folder of its project was not found.'],
   ['native_session_directory_mismatch', 'its project is not open in DevRyan. If the project was just added, restart DevRyan.'],
   ['scheduled_task_local_access_inactive', 'DevRyan cannot be used on this computer right now.'],
   ['scheduled_task_accounts_unreachable', 'the accounts service cannot be reached.'],
@@ -33,9 +34,16 @@ const NOT_YET = new Map([
 const UNREACHABLE = new Set(['native_runtime_not_ready', 'native_controller_unavailable', 'native_controller_replacing', 'native_owner_stopped',
   'native_permit_capacity', 'native_permit_revoked', 'opencode_unavailable', 'opencode_runtime_changed', 'scheduled_task_local_access_inactive', 'scheduled_task_accounts_paused', 'native_session_owner_unavailable']);
 const isUnreachable = (error) => UNREACHABLE.has(error?.code)
+  || error?.name === 'TimeoutError'
   || (error instanceof TypeError && error.message === 'fetch failed')
   || (error?.name === 'SupabaseRequestError' && (error.status === 429 || error.status >= 500));
 const givenBack = (error) => Object.assign(new Error(safeErrorMessage(error), { cause: error }), { code: error.code, notStarted: true });
+
+const INTERRUPTED = 'DevRyan ended while this task was running. The run may or may not have begun, so look for its session before you run it again.';
+
+/** A time that is set and that no run has claimed yet. */
+const hasOpenOccurrence = (task) => Boolean(task?.enabled) && Number.isFinite(task.state?.nextRunAt)
+  && task.state.nextRunAt > 0 && task.state.lastScheduledFor !== task.state.nextRunAt;
 
 const buildTaskKey = (projectID, taskID) => `${projectID}:${taskID}`;
 
@@ -122,6 +130,9 @@ export const parseScheduledCommandPrompt = (prompt) => {
     arguments: tail.join(' ').trim(),
   };
 };
+
+/** `/Users/me/notes.md` names a place on this computer, not a command. */
+const isAbsolutePath = (command) => command.includes('/') && existsSync(`/${command.split('/', 1)[0]}`);
 
 export const computeNextRunAt = (task, nowMs = Date.now()) => {
   if (!task?.enabled) {
@@ -424,28 +435,16 @@ export const createScheduledTasksRuntime = (deps) => {
       return;
     }
     const nowMs = Date.now();
-    const persistedNextRunAt = task.state?.nextRunAt;
-    if (
-      task.enabled
-      && Number.isFinite(persistedNextRunAt)
-      && persistedNextRunAt > 0
-      && task.state?.lastScheduledFor !== persistedNextRunAt
-    ) {
-      scheduleTask(projectID, task.id, persistedNextRunAt);
-      return;
-    }
-    const nextRunAt = computeNextRunAt(task, nowMs);
-    const statePatch = {
-      nextRunAt: Number.isFinite(nextRunAt) ? nextRunAt : undefined,
-      updatedAt: nowMs,
-    };
-    const result = await projectConfigRuntime.updateScheduledTaskState(projectID, task.id, statePatch);
-    if (result.task) {
-      updateInMemoryTask(projectID, result.task);
-      if (result.task.enabled && Number.isFinite(result.task.state?.nextRunAt)) {
-        scheduleTask(projectID, result.task.id, result.task.state.nextRunAt);
-      }
-    }
+    // Decided on the stored task: a save may have changed its schedule since it was read.
+    const { task: latest } = await projectConfigRuntime.updateScheduledTaskStateConditionally(
+      projectID,
+      task.id,
+      (stored) => !hasOpenOccurrence(stored),
+      (stored) => ({ statePatch: { nextRunAt: computeNextRunAt(stored, nowMs) ?? undefined, updatedAt: nowMs } }),
+    );
+    if (!latest) return;
+    updateInMemoryTask(projectID, latest);
+    if (hasOpenOccurrence(latest)) scheduleTask(projectID, latest.id, latest.state.nextRunAt);
   };
 
   const ensureProjectPath = async (projectID) => {
@@ -466,8 +465,23 @@ export const createScheduledTasksRuntime = (deps) => {
     return null;
   };
 
+  const interruptionsNamed = new Set();
+  /** A run still "running" when this process first sees its project ended with an earlier process. It is not run again. */
+  const nameInterruptedRuns = async (projectID) => {
+    if (interruptionsNamed.has(projectID)) return;
+    for (const task of await projectConfigRuntime.listScheduledTasks(projectID)) {
+      const own = () => runningTaskKeys.has(buildTaskKey(projectID, task.id));
+      if (task.state?.lastStatus !== 'running' || own()) continue;
+      await projectConfigRuntime.updateScheduledTaskStateConditionally(projectID, task.id,
+        (latest) => latest.state?.lastStatus === 'running' && latest.state.lastRunAt === task.state.lastRunAt && !own(),
+        { statePatch: { lastStatus: 'error', lastError: INTERRUPTED, updatedAt: Date.now() } });
+    }
+    interruptionsNamed.add(projectID);
+  };
+
   const syncProject = async (projectID) => {
     await ensureProjectPath(projectID);
+    await nameInterruptedRuns(projectID);
 
     const persistedTasks = await projectConfigRuntime.listScheduledTasks(projectID);
     const tasks = [];
@@ -496,7 +510,29 @@ export const createScheduledTasksRuntime = (deps) => {
     return tasks;
   };
 
+  let syncRetryTimer = null;
+  const retrySyncLater = () => {
+    clearTimeout(syncRetryTimer);
+    syncRetryTimer = started && !checkpointHeld
+      ? outsideRequests(() => setTimeout(() => { if (started) void ownCheckpointWork(syncOrRetry()); }, WAITING_RETRY_MS))
+      : null;
+  };
+
+  /** Without the accounts service nobody knows which of the stored projects are in use: their due tasks only say why they wait. */
+  const nameTasksWaitingForAccounts = async (activeProjectIDs) => {
+    for (const projectID of await projectConfigRuntime.listProjectIDs?.() ?? []) {
+      if (activeProjectIDs.has(projectID)) continue;
+      for (const task of await projectConfigRuntime.listScheduledTasks(projectID)) {
+        if (task.ownerUserId && hasOpenOccurrence(task) && task.state.nextRunAt <= Date.now()) {
+          await nameWaiting(projectID, task.id, task.state.nextRunAt, { code: 'scheduled_task_accounts_unreachable' });
+        }
+      }
+    }
+  };
+
+  /** One project that cannot be read, or accounts out of reach, does not keep the others from their timers. */
   const syncAllProjects = async () => {
+    const failures = [];
     const projects = await listProjects();
     const activeProjectIDs = new Set();
     projectPathByID.clear();
@@ -508,24 +544,45 @@ export const createScheduledTasksRuntime = (deps) => {
       projectPathByID.set(project.id, project.path);
     }
 
+    let accountsReached = true;
     if (typeof listManagedProjectIDs === 'function') {
-      const managedProjectIDs = await listManagedProjectIDs();
-      for (const projectID of Array.isArray(managedProjectIDs) ? managedProjectIDs : []) {
-        if (typeof projectID === 'string' && projectID.trim()) {
-          activeProjectIDs.add(projectID.trim());
+      try {
+        const managedProjectIDs = await listManagedProjectIDs();
+        for (const projectID of Array.isArray(managedProjectIDs) ? managedProjectIDs : []) {
+          if (typeof projectID === 'string' && projectID.trim()) {
+            activeProjectIDs.add(projectID.trim());
+          }
         }
+      } catch (error) {
+        accountsReached = false;
+        failures.push(error);
       }
     }
 
-    for (const existingProjectID of Array.from(tasksByProject.keys())) {
-      if (!activeProjectIDs.has(existingProjectID)) {
-        clearProjectTimers(existingProjectID);
-        tasksByProject.delete(existingProjectID);
+    if (accountsReached) {
+      for (const existingProjectID of Array.from(tasksByProject.keys())) {
+        if (!activeProjectIDs.has(existingProjectID)) {
+          clearProjectTimers(existingProjectID);
+          tasksByProject.delete(existingProjectID);
+        }
       }
+    } else {
+      await nameTasksWaitingForAccounts(activeProjectIDs).catch((error) => failures.push(error));
     }
 
     for (const projectID of activeProjectIDs) {
-      await syncProject(projectID);
+      await syncProject(projectID).catch((error) => failures.push(error));
+    }
+    if (failures.length > 0) throw failures[0];
+  };
+
+  const syncOrRetry = async () => {
+    try {
+      await syncAllProjects();
+    } catch (error) {
+      logger.warn?.('[ScheduledTasks] not every task has its time yet; trying again in a minute', {
+        code: error?.code || 'scheduled_task_status_unverified', message: error?.message });
+      retrySyncLater();
     }
   };
 
@@ -588,15 +645,10 @@ export const createScheduledTasksRuntime = (deps) => {
       if (!parsed) {
         return false;
       }
-      let commands = [];
-      try {
-        const listed = await client.catalog.commands({ directory: projectPath });
-        commands = Array.isArray(listed) ? listed : [];
-      } catch {
-        return false;
-      }
+      const commands = await client.catalog.commands({ directory: projectPath });
       if (!commands.some((command) => command?.name === parsed.command)) {
-        return false;
+        if (isAbsolutePath(parsed.command)) return false;
+        throw new Error(`This project has no command "/${parsed.command}", so the task did not run. Add the command again or change the task.`);
       }
       await client.prompts.command(sessionID, buildCommandPayload(task, parsed), { directory: projectPath });
       return true;
@@ -728,16 +780,9 @@ export const createScheduledTasksRuntime = (deps) => {
     }
   };
 
-  const rearmFutureOccurrence = (projectID, task) => {
-    const nextRunAt = task?.state?.nextRunAt;
-    if (
-      task?.enabled
-      && Number.isFinite(nextRunAt)
-      && nextRunAt > Date.now()
-      && task.state?.lastScheduledFor !== nextRunAt
-    ) {
-      scheduleTask(projectID, task.id, nextRunAt);
-    }
+  /** Also a time that came during the run just ended: its timer found the task busy, and nothing has claimed it. */
+  const rearmOpenOccurrence = (projectID, task) => {
+    if (started && hasOpenOccurrence(task)) scheduleTask(projectID, task.id, task.state.nextRunAt);
   };
 
   const persistTerminalState = async (projectID, taskID, statePatch) => {
@@ -753,14 +798,22 @@ export const createScheduledTasksRuntime = (deps) => {
   };
 
   const waitingProjectIDs = new Set();
+  /** Says on the task why this occurrence has not started, unless the task was changed since. */
+  const nameWaiting = async (projectID, taskID, scheduledFor, error) => {
+    const reason = NOT_YET.get(error.code) ?? (isUnreachable(error.cause ?? error) ? 'OpenCode or the accounts service does not answer.' : safeErrorMessage(error));
+    const lastError = `This task is waiting: ${reason}`;
+    const result = await projectConfigRuntime.updateScheduledTaskStateConditionally(projectID, taskID,
+      (latest) => latest.enabled && latest.state?.nextRunAt === scheduledFor && latest.state?.lastError !== lastError,
+      { statePatch: { lastError, updatedAt: Date.now() } });
+    if (!result.updated) return;
+    updateInMemoryTask(projectID, result.task);
+    // An open list reads its tasks again.
+    emitTaskRunEvent?.({ projectID, taskID, ranAt: Date.now(), status: 'error', ownerUserId: result.task.ownerUserId || null });
+  };
   /** The occurrence stays due and unclaimed. The task says why, and the same occurrence is tried again. */
   const waitForAnotherTry = async (projectID, taskID, scheduledFor, error) => {
-    const lastError = `This task is waiting: ${NOT_YET.get(error.code) ?? safeErrorMessage(error.cause ?? error)}`;
     try {
-      const result = await projectConfigRuntime.updateScheduledTaskStateConditionally(projectID, taskID,
-        (latest) => latest.enabled && latest.state?.nextRunAt === scheduledFor && latest.state?.lastError !== lastError,
-        { statePatch: { lastError, updatedAt: Date.now() } });
-      if (result.updated) updateInMemoryTask(projectID, result.task);
+      await nameWaiting(projectID, taskID, scheduledFor, error);
     } catch {
       // The reason is only shown; the next try does not depend on it.
     }
@@ -924,7 +977,7 @@ export const createScheduledTasksRuntime = (deps) => {
         if (!claim.updated || !claim.task) {
           if (claim.task) {
             updateInMemoryTask(projectID, claim.task);
-            rearmFutureOccurrence(projectID, claim.task);
+            rearmOpenOccurrence(projectID, claim.task);
           }
           return { ok: false, skipped: true, task: claim.task || null };
         }
@@ -1018,7 +1071,7 @@ export const createScheduledTasksRuntime = (deps) => {
         });
       }
 
-      rearmFutureOccurrence(projectID, stateTask);
+      rearmOpenOccurrence(projectID, stateTask);
 
       try {
         emitTaskRunEvent?.({
@@ -1101,7 +1154,7 @@ export const createScheduledTasksRuntime = (deps) => {
       return;
     }
     started = true;
-    await syncAllProjects();
+    await syncOrRetry();
   };
 
   const removeTasksForRevokedAccess = async ({ projectID, ownerUserId, branchNames } = {}) => {
@@ -1136,6 +1189,7 @@ export const createScheduledTasksRuntime = (deps) => {
       clearTimeout(timer);
     }
     timersByTaskKey.clear();
+    clearTimeout(syncRetryTimer);
     queuedTaskKeys.clear();
     queue.length = 0;
   };

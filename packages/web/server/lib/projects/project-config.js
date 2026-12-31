@@ -277,6 +277,8 @@ const normalizeTaskForStorage = (value, options) => {
     createId,
     existingTask,
     allowCreate,
+    // What the runs of the task wrote. It comes from the store only, never from the person who saves the task.
+    savedState = existingTask?.state,
   } = options;
 
   if (!value || typeof value !== 'object') {
@@ -316,12 +318,12 @@ const normalizeTaskForStorage = (value, options) => {
     : (asNonEmptyString(value?.target?.branchName) || asNonEmptyString(existingTask?.target?.branchName));
 
   const nowMs = Math.max(0, Math.round(now));
-  const baseState = normalizeState(value.state, existingTask?.state);
-  const state = {
-    ...baseState,
-    createdAt: existingTask?.state?.createdAt ?? baseState.createdAt ?? nowMs,
-    updatedAt: nowMs,
-  };
+  const state = { ...normalizeState(savedState, null), updatedAt: nowMs };
+  // The next time follows from the schedule: another schedule, or switching the task on, makes the scheduler compute it anew.
+  if (existingTask && (JSON.stringify(schedule) !== JSON.stringify(existingTask.schedule) || (enabled && !existingTask.enabled))) {
+    delete state.nextRunAt;
+    if (state.lastStatus !== 'error') delete state.lastError;
+  }
 
   return {
     id,
@@ -375,6 +377,14 @@ export const createProjectConfigRuntime = (deps) => {
     return path.join(projectsDirPath, `${safeProjectID}.json`);
   };
 
+  const listProjectIDs = async () => {
+    const names = await fsPromises.readdir(projectsDirPath).catch((error) => {
+      if (error?.code === 'ENOENT') return [];
+      throw error;
+    });
+    return names.filter((name) => /^[a-zA-Z0-9._:-]+\.json$/.test(name)).map((name) => name.slice(0, -'.json'.length));
+  };
+
   const readRawProjectConfigFromDisk = async (projectID) => {
     const filePath = resolveProjectConfigPath(projectID);
     try {
@@ -401,6 +411,7 @@ export const createProjectConfigRuntime = (deps) => {
           createId: taskIDFactory,
           existingTask: null,
           allowCreate: true,
+          savedState: task?.state,
         });
         scheduledTasks.push(normalized);
       } catch {
@@ -651,6 +662,7 @@ export const createProjectConfigRuntime = (deps) => {
   };
 
   return {
+    listProjectIDs,
     listScheduledTasks,
     upsertScheduledTask,
     deleteScheduledTask,

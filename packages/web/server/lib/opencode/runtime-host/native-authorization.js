@@ -81,6 +81,9 @@ export function createNativeAuthorization({ locations, manifest, getRequestPrinc
     else throw fail('scheduled_task_scope_denied');
     let current = grant.step;
     return async () => {
+      // The accepted turn asks on while it works, also after the run handed it over. It gets this answer and nothing else:
+      // no operation starts from 'sent'. The task's rights and the owner's hold on the session are asked each time.
+      if (current === 'sent') return assertScheduledTask(task, grant.sessionID);
       if (!grant.open || grant.step !== current) throw fail('scheduled_task_grant_closed');
       if (current === 'removed') return directoryAllowed(task.directory);
       try { await assertScheduledTask(task, current === 'created' ? undefined : grant.sessionID); }

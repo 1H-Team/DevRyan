@@ -708,8 +708,8 @@ describe('scheduled-tasks cross-process occurrence claims', () => {
     try {
       await firstConfig.upsertScheduledTask('project-1', createTask({
         id: 'past-task',
-        state: { nextRunAt: dueAt },
       }));
+      await firstConfig.updateScheduledTaskState('project-1', 'past-task', { nextRunAt: dueAt });
       await schedulers[0].start();
       await schedulers[1].start();
       await vi.advanceTimersByTimeAsync(0);
@@ -836,28 +836,39 @@ describe('scheduled-tasks execution on gen 2 (openCodeClient)', () => {
     runtime.stop();
   });
 
-  it('prompts through the client when the prompt is not a known command', async () => {
+  it('prompts through the client when the prompt is text or begins with a path of this computer', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    const openCodeClient = createOpenCodeClient({ commands: new Error('catalog unavailable') });
-    const task = createTask({ execution: { providerID: 'provider-1', modelID: 'model-1', prompt: '/wake' } });
-    const plain = createTask({ id: 'task-2', execution: { providerID: 'provider-1', modelID: 'model-1', prompt: 'Summarize' } });
-    const { runtime } = createGen2Runtime({ tasks: [task, plain], openCodeClient });
+    const openCodeClient = createOpenCodeClient();
+    const execution = { providerID: 'provider-1', modelID: 'model-1' };
+    const file = `${os.homedir()}/notes.md summarize`;
+    const tasks = [createTask({ execution: { ...execution, prompt: file } }), createTask({ id: 'task-2', execution: { ...execution, prompt: 'Summarize' } })];
+    const { runtime } = createGen2Runtime({ tasks, openCodeClient });
     await runtime.start();
 
-    await expect(runtime.runNow('project-1', task.id)).resolves.toMatchObject({ ok: true });
-    await expect(runtime.runNow('project-1', plain.id)).resolves.toMatchObject({ ok: true });
+    for (const [index, text] of [file, 'Summarize'].entries()) {
+      await expect(runtime.runNow('project-1', tasks[index].id)).resolves.toMatchObject({ ok: true });
+      expect(openCodeClient.prompts.prompt).toHaveBeenNthCalledWith(index + 1, 'ses_v2', {
+        model: { providerID: 'provider-1', modelID: 'model-1' },
+        parts: [{ type: 'text', text }],
+      }, { directory: '/repo' });
+    }
 
     expect(openCodeClient.prompts.command).not.toHaveBeenCalled();
-    expect(openCodeClient.prompts.prompt).toHaveBeenNthCalledWith(1, 'ses_v2', {
-      model: { providerID: 'provider-1', modelID: 'model-1' },
-      parts: [{ type: 'text', text: '/wake' }],
-    }, { directory: '/repo' });
-    expect(openCodeClient.prompts.prompt).toHaveBeenNthCalledWith(2, 'ses_v2', {
-      model: { providerID: 'provider-1', modelID: 'model-1' },
-      parts: [{ type: 'text', text: 'Summarize' }],
-    }, { directory: '/repo' });
     expect(fetchSpy).not.toHaveBeenCalled();
     runtime.stop();
+  });
+
+  it('refuses a command that does not exist, and one whose list cannot be read, instead of sending it as text', async () => {
+    const task = createTask({ execution: { providerID: 'provider-1', modelID: 'model-1', prompt: '/gone now' } });
+    for (const [commands, error] of [[[{ name: 'wake' }], 'no command "/gone"'], [new Error('catalog unavailable'), 'catalog unavailable']]) {
+      const openCodeClient = createOpenCodeClient({ commands });
+      const { runtime } = createGen2Runtime({ tasks: [task], openCodeClient });
+      await runtime.start();
+      await expect(runtime.runNow('project-1', task.id)).resolves.toMatchObject({ ok: false, status: 'error', error: expect.stringContaining(error) });
+      expect(openCodeClient.prompts.command).not.toHaveBeenCalled();
+      expect(openCodeClient.prompts.prompt).not.toHaveBeenCalled();
+      runtime.stop();
+    }
   });
 
   it('removes the session through the client when ownership cannot be recorded', async () => {

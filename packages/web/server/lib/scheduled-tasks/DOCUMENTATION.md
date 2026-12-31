@@ -16,6 +16,8 @@ checkpoint until the owner has actually settled, with the hold kept in place.
 - Owner-scoped tasks resolve their execution directory from the owner's live managed project/branch assignment. Ownerless legacy tasks continue to resolve their project path from local settings.
 - Startup synchronization combines local settings projects with active managed project IDs so persisted managed timers survive web/Electron restarts without treating a cached path as authorization.
 
+- A save changes only what a person can edit. `upsertScheduledTask` ignores a `state` in the request. Another schedule, or switching the task on, drops the stored next time, and `syncProject` computes it from the stored schedule.
+
 ## Files
 
 - `packages/web/server/lib/scheduled-tasks/runtime.js`
@@ -63,7 +65,8 @@ advances a recurring schedule or consumes a one-time schedule before execution.
 Losing processes create no session, emit no run event, and schedule no past-due
 timer. Restart after a successful claim therefore preserves at-most-once
 semantics for daily, weekly, cron, and once schedules. Manual runs do not claim
-or advance scheduled occurrences.
+or advance scheduled occurrences. An occurrence that comes due while its task runs
+is dispatched when that run ends.
 
 An occurrence whose project OpenCode does not have open (`getProjectState`: the runtime is
 starting, or the project was left out) is not claimed: the task stays as it is, no timer
@@ -100,8 +103,17 @@ state, OpenCode readiness and authority. There are two results:
 
 If OpenCode or the accounts service goes away after the claim and before the prompt was allowed,
 the empty session is removed and the claim is given back, provided that the task did not change
-in between. Once the prompt was allowed the claim always stays: a run may be lost, never doubled.
-The same holds when the process is killed between claim and prompt.
+in between. A request that got no answer in time counts as out of reach. Once the prompt was allowed
+the claim always stays: a run may be lost, never doubled. The same holds when the process is killed
+between claim and prompt: the next start names a run that is still "running" as interrupted, and it
+does not run again.
+
+If the accounts service or one project cannot be read at the start, the other projects still get
+their timers and the whole synchronization is repeated every minute. Until then nobody knows which
+managed projects are in use, so their due tasks only say that they wait for the accounts service.
+
+A prompt that begins with `/name` is a command. If the project has no such command, or its commands
+cannot be listed, nothing is sent and the task says so. A path of this computer (`/Users/...`) is text.
 
 ## Public exports (routes.js)
 

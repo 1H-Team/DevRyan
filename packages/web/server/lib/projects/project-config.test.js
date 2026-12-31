@@ -242,13 +242,35 @@ describe('project-config runtime', () => {
         enabled: true,
         schedule: { kind: 'daily', time: '09:00', timezone: 'UTC' },
         execution: { prompt: 'run', providerID: 'openai', modelID: 'gpt-4.1' },
-        state: { lastScheduledFor: 123.6 },
       });
+      const claimed = await runtime.updateScheduledTaskState('project-test', result.task.id, { lastScheduledFor: 123.6 });
 
-      expect(result.task.state.lastScheduledFor).toBe(124);
+      expect(claimed.task.state.lastScheduledFor).toBe(124);
       const saved = JSON.parse(await readFile(runtime.resolveProjectConfigPath('project-test'), 'utf8'));
       expect(saved.version).toBe(2);
       expect(saved.scheduledTasks[0].state.lastScheduledFor).toBe(124);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('keeps what the runs wrote when a person saves, and drops the next time when the schedule changes', async () => {
+    const { runtime, cleanup } = await createRuntime();
+    try {
+      const save = (task) => runtime.upsertScheduledTask('project-test', { name: 'Task', enabled: true,
+        schedule: { kind: 'daily', time: '09:00', timezone: 'UTC' },
+        execution: { prompt: 'run', providerID: 'openai', modelID: 'gpt-4.1' }, ...task }).then((result) => result.task);
+      const { id, state: fresh } = await save({ state: { nextRunAt: 5, lastScheduledFor: 6, lastStatus: 'success' } });
+      expect([fresh.nextRunAt, fresh.lastScheduledFor, fresh.lastStatus]).toEqual([undefined, undefined, 'idle']);
+
+      const runs = { nextRunAt: 500, lastScheduledFor: 400, lastStatus: 'success', lastSessionId: 'ses_1', lastError: 'waiting' };
+      await runtime.updateScheduledTaskState('project-test', id, runs);
+      expect((await save({ id, name: 'Other', state: { nextRunAt: 400, lastStatus: 'idle' } })).state).toMatchObject(runs);
+
+      const moved = (await save({ id, schedule: { kind: 'daily', time: '10:00', timezone: 'UTC' }, state: runs })).state;
+      expect(moved).toMatchObject({ lastScheduledFor: 400, lastStatus: 'success', lastSessionId: 'ses_1' });
+      expect([moved.nextRunAt, moved.lastError]).toEqual([undefined, undefined]);
+      expect(await runtime.listProjectIDs()).toEqual(['project-test']);
     } finally {
       await cleanup();
     }
@@ -304,8 +326,8 @@ describe('project-config runtime', () => {
         enabled: true,
         schedule: { kind: 'daily', time: '09:00', timezone: 'UTC' },
         execution: { prompt: 'run', providerID: 'openai', modelID: 'gpt-4.1' },
-        state: { nextRunAt: 500 },
       });
+      await firstRuntime.updateScheduledTaskState('shared-project', 'task-to-claim', { nextRunAt: 500 });
 
       const claim = (runtime) => runtime.updateScheduledTaskStateConditionally(
         'shared-project',

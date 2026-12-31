@@ -906,7 +906,9 @@ prompt was allowed it may remove that session instead. Any other operation, dire
 context. Each recheck asks the live rule: local access without accounts, or
 `multiUser.resolveScheduledTaskAuthority` for the task's owner, which includes the ownership of the
 session once it exists. The grant closes with the run; work left in its context then falls back to
-the ordinary rules. `assertScheduledTask` asks the same rule without a grant, before the claim.
+the ordinary rules. The turn that was accepted may outlast the run (a Cursor turn saves its answer
+after the prompt call returned). Its captured recheck keeps asking the live rule for that one
+session and opens nothing new. `assertScheduledTask` asks the same rule without a grant, before the claim.
 
 Cursor prompt grants return immutable `{ run, close, readOnly }`. Managed
 `readOnly` comes from the verified current task lease, never prompt input, and a

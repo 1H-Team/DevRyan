@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createNativeAuthorization } from './native-authorization.js';
 import { createNativeAdmissionOwner } from './native-admission-owner.js';
+import { createNativeCursorOwner } from './native-cursor-owner.js';
 import { createOpenCodeClient } from '../opencode-client/index.js';
 import { createOpenCodeAdmission } from '../v2/admission.js';
 import { createProjectConfigRuntime } from '../../projects/project-config.js';
@@ -24,7 +25,7 @@ afterEach(async () => {
 
 const localMode = (state = { active: true }) => ({ enabled: false, connection: { configured: false, isLocalAccessActive: () => state.active } });
 
-const world = async ({ multiUser = localMode(), access, execution, record } = {}) => {
+const world = async ({ multiUser = localMode(), access, execution, record, managedProjects } = {}) => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-task-authority-')));
   cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
   vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
@@ -56,7 +57,7 @@ const world = async ({ multiUser = localMode(), access, execution, record } = {}
       if (options.method === 'GET' && action === 'inbox') return Response.json({ data: [] });
       if (options.method === 'GET' && action?.startsWith('message/')) return Response.json({ _tag: 'MessageNotFoundError' }, { status: 404 });
       if (options.method === 'GET' && pathname === '/api/session/active') return Response.json({ data: {} });
-      if (options.method === 'GET' && pathname === '/api/command') return Response.json({ data: [{ name: 'wake', template: 'x' }] });
+      if (options.method === 'GET' && pathname === '/api/command') { hooks.commands?.(); return Response.json({ data: [{ name: 'wake', template: 'x' }] }); }
       if (options.method === 'GET' && id && !action) return Response.json({ data: view(sessions.get(id)) });
       return Response.json({ data: pathname === '/api/config' ? {} : [] });
     } };
@@ -68,7 +69,7 @@ const world = async ({ multiUser = localMode(), access, execution, record } = {}
   const admission = createOpenCodeAdmission(deps, { client, nativeOwner: owner });
   const started = [];
   const start = async () => {
-    const tasks = createScheduledTasksRuntime({ openCodeClient: client, projectConfigRuntime: store, listProjects: async () => projects,
+    const tasks = createScheduledTasksRuntime({ openCodeClient: client, projectConfigRuntime: store, listProjects: async () => projects, listManagedProjectIDs: managedProjects,
       waitForOpenCodeReady: async () => hooks.ready?.(), getProjectState: () => 'open',
       resolveScheduledTaskAccess: access, resolveTaskExecutionContext: execution, recordTaskSessionOwnership: record ?? (async () => {}),
       assertTaskAuthority: task => authorization.assertScheduledTask(task),
@@ -91,7 +92,7 @@ const world = async ({ multiUser = localMode(), access, execution, record } = {}
     }
   };
   const count = kind => calls.filter(([name]) => name === kind).length;
-  return { directory, other, store, sessions, calls, hooks, client, authorization, start, save, task, pass, count };
+  return { owner, projects, directory, other, store, sessions, calls, hooks, client, authorization, start, save, task, pass, count };
 };
 const recurring = { schedule: { kind: 'cron', cron: '* * * * *', timezone: 'UTC' } };
 
@@ -166,7 +167,7 @@ test('a task moved while its run is being prepared keeps its new time', async ()
   await w.save(); const tasks = await w.start();
   w.hooks.ready = async () => {
     w.hooks.ready = null;
-    await w.save({ id: (await w.task()).id, schedule: later, state: {} }); await tasks.syncProject('project-1');
+    await w.save({ id: (await w.task()).id, schedule: later }); await tasks.syncProject('project-1');
     throw new Error('OpenCode is not ready');
   };
   await w.pass(MINUTE + 3_000);
@@ -282,4 +283,196 @@ test('a request beside a running task gets nothing of its grant', async () => {
   expect(w.authorization.scheduledTaskFor({ sessionID: 'ses_any', directory: w.directory })).toBeNull();
   release(); await run;
   expect(w.calls).toEqual([]);
+});
+
+const away = () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
+
+test('an answer that comes too late before anything was sent gives the time back', async () => {
+  const w = await world();
+  w.hooks.commands = () => { w.hooks.commands = null; away(); };
+  await w.save({ execution: { prompt: '/wake', providerID: 'fixture', modelID: 'model' } });
+  await w.start(); await w.pass(MINUTE + 3_000);
+  expect(await w.task()).toMatchObject({ enabled: true, state: { nextRunAt: NOW + MINUTE, lastError: 'This task is waiting: OpenCode or the accounts service does not answer.' } });
+  expect(w.sessions.size).toBe(0);
+  await w.pass(MINUTE + 3_000); await w.pass(5 * MINUTE);
+  expect(await w.task()).toMatchObject({ enabled: false, state: { lastStatus: 'success' } });
+  expect(w.count('command')).toBe(1);
+});
+
+test('a prompt whose answer comes too late is never sent again', async () => {
+  const w = await world(); w.hooks.prompt = away;
+  await w.save(); await w.start(); await w.pass(MINUTE + 3_000); await w.pass(5 * MINUTE);
+  expect(await w.task()).toMatchObject({ enabled: false, state: { lastStatus: 'error' } });
+  expect(w.count('prompt')).toBe(1);
+});
+
+test('accounts out of reach at the start: local tasks run, the others say why they wait and run once later', async () => {
+  const service = { up: false }, { w } = await managed({ member: true }, { managedProjects: async () => {
+    if (!service.up) throw new TypeError('fetch failed'); return ['project-1']; } });
+  w.projects.length = 0;
+  await w.save({}, { ownerUserId: 'member', targetBranchName: 'main' });
+  await w.store.updateScheduledTaskState('project-1', (await w.task()).id, { nextRunAt: NOW - MINUTE });
+  await w.start(); await w.pass(0);
+  expect(await w.task()).toMatchObject({ enabled: true, state: { nextRunAt: NOW - MINUTE, lastError: 'This task is waiting: the accounts service cannot be reached.' } });
+  await w.pass(MINUTE);
+  expect(w.calls).toEqual([]);
+  service.up = true; await w.pass(MINUTE + 3_000); await w.pass(5 * MINUTE);
+  const task = await w.task();
+  expect(task).toMatchObject({ enabled: false, state: { lastStatus: 'success' } });
+  expect(task.state.lastError).toBeUndefined();
+  expect(w.count('prompt')).toBe(1);
+});
+
+test('accounts out of reach do not keep a task of a local project from its time', async () => {
+  const w = await world({ managedProjects: async () => { throw new TypeError('fetch failed'); } });
+  await w.save(); await w.start(); await w.pass(MINUTE + 3_000);
+  expect(await w.task()).toMatchObject({ enabled: false, state: { lastStatus: 'success' } });
+});
+
+test('a one-time task moved to a later time runs then, and only then', async () => {
+  const w = await world(), later = { kind: 'once', date: '2030-01-01', time: '12:05', timezone: 'UTC' };
+  await w.save(); const tasks = await w.start(), shown = await w.task();
+  await w.save({ ...shown, schedule: later }); await tasks.syncProject('project-1');
+  await w.pass(2 * MINUTE);
+  expect(w.calls).toEqual([]);
+  expect(await w.task()).toMatchObject({ enabled: true, state: { nextRunAt: NOW + 6 * MINUTE } });
+  await w.pass(5 * MINUTE);
+  expect(await w.task()).toMatchObject({ enabled: false, state: { lastStatus: 'success', lastScheduledFor: NOW + 6 * MINUTE } });
+  expect(w.count('prompt')).toBe(1);
+});
+
+test.each([['one-time', {}], ['repeating', { schedule: { kind: 'daily', times: ['12:00'], timezone: 'UTC' } }]])('a %s task saved from a dialog opened before its run does not run again', async (_name, task) => {
+  const w = await world();
+  await w.save(task); const tasks = await w.start(), shown = await w.task();
+  await w.pass(MINUTE + 3_000);
+  await w.save({ ...shown, name: 'Renamed' }); await tasks.syncProject('project-1'); await w.pass(5 * MINUTE);
+  expect(await w.task()).toMatchObject({ name: 'Renamed', state: { lastStatus: 'success', lastScheduledFor: NOW + MINUTE } });
+  expect(w.count('prompt')).toBe(1);
+});
+
+test('a repeating task that comes due while it is run by hand runs after it and keeps its times', async () => {
+  const w = await world(); let release;
+  await w.save(recurring); const tasks = await w.start(), { id } = await w.task();
+  w.hooks.inside = () => { w.hooks.inside = null; return new Promise(resolve => { release = resolve; }); };
+  const byHand = tasks.runNow('project-1', id);
+  await vi.waitFor(async () => { await realPause(5); expect(release).toBeTypeOf('function'); });
+  await vi.advanceTimersByTimeAsync(MINUTE + 3_000);
+  release(); await byHand; await w.pass(3_000);
+  expect(w.count('prompt')).toBe(2);
+  await w.pass(MINUTE);
+  expect(w.count('prompt')).toBe(3);
+});
+
+test('a command that was removed is refused in words and leaves no session', async () => {
+  const w = await world();
+  await w.save({ execution: { prompt: '/gone', providerID: 'fixture', modelID: 'model' } });
+  await w.start(); await w.pass(MINUTE + 3_000);
+  expect(await w.task()).toMatchObject({ enabled: false, state: { lastStatus: 'error', lastError: expect.stringContaining('no command "/gone"') } });
+  expect(w.calls.map(([name]) => name)).toEqual(['create', 'remove']);
+});
+
+test('a run that ended with DevRyan is named at the next start and not run again', async () => {
+  const w = await world(); await w.save();
+  await w.store.updateScheduledTaskStateConditionally('project-1', (await w.task()).id, () => true,
+    { enabled: false, statePatch: { lastStatus: 'running', lastRunAt: NOW, lastScheduledFor: NOW } });
+  await w.start(); await w.pass(5 * MINUTE);
+  expect(await w.task()).toMatchObject({ enabled: false, state: { lastStatus: 'error', lastError: expect.stringContaining('may or may not have begun') } });
+  expect(w.calls).toEqual([]);
+});
+
+test('a project folder that is away for a while keeps the task waiting', async () => {
+  const w = await world(); await w.save(); await w.start();
+  await fs.rename(w.directory, `${w.directory}-away`); await w.pass(MINUTE + 3_000);
+  expect(await w.task()).toMatchObject({ enabled: true, state: { lastError: 'This task is waiting: the folder of its project was not found.' } });
+  await fs.rename(`${w.directory}-away`, w.directory); await w.pass(MINUTE + 3_000);
+  expect(w.count('prompt')).toBe(1);
+});
+
+test('a folder that became a link into another project gets no task', async () => {
+  const w = await world(); await w.save(); await w.start();
+  await fs.rmdir(w.directory); await fs.symlink(w.other, w.directory);
+  await w.pass(MINUTE + 3_000);
+  expect(await w.task()).toMatchObject({ enabled: true, state: { lastError: expect.stringContaining('is waiting') } });
+  expect(w.calls).toEqual([]);
+});
+
+test('a branch checked out somewhere else is refused in words', async () => {
+  const { multiUser } = accounts(() => w.other), w = await world({ multiUser, access: async () => ({ state: 'runnable' }), execution: async () => ({ directory: w.directory }) });
+  await w.save({}, { ownerUserId: 'member', targetBranchName: 'main' }); await w.start(); await w.pass(MINUTE + 3_000);
+  expect(await w.task()).toMatchObject({ enabled: false, state: { lastStatus: 'error', lastError: expect.stringContaining('separate worktree') } });
+  expect(w.calls).toEqual([]);
+});
+
+const localAdmin = { id: 'local-admin', scope: 'local-admin' };
+test('beside its own session the grant reaches no other, also not for a person in the same context', async () => {
+  const w = await world(), at = { directory: w.directory };
+  const foreign = await runWithRequestPrincipal(localAdmin, () => w.client.sessions.create({ directory: w.directory }, at));
+  await w.authorization.withScheduledTask(taskOf(w), async () => {
+    await w.client.sessions.create({ directory: w.directory }, at);
+    await expect(w.client.prompts.prompt(foreign.id, prompt, at)).rejects.toMatchObject(denied);
+    await expect(w.client.sessions.remove(foreign.id, at)).rejects.toMatchObject(denied);
+    await expect(runWithRequestPrincipal(localAdmin, () => w.client.sessions.remove(foreign.id, at))).rejects.toMatchObject(denied);
+  });
+  await runWithRequestPrincipal(localAdmin, () => w.client.sessions.remove(foreign.id, at));
+  expect(w.sessions.size).toBe(1);
+});
+
+test('the grant makes no session under another and works in none', async () => {
+  const w = await world(), { directory } = w, create = { operation: 'sessions.create', method: 'POST', directory };
+  await w.authorization.withScheduledTask(taskOf(w), async () => {
+    await expect(w.authorization.captureWebAuthorization({ ...create, body: { id: 'ses_child', parentID: 'ses_parent' } })).rejects.toMatchObject(denied);
+    await (await w.authorization.captureWebAuthorization({ ...create, body: { id: 'ses_own' } }))();
+    await expect(w.authorization.captureWebAuthorization({ operation: 'admission.prompt', sessionID: 'ses_own', directory },
+      { id: 'ses_own', directory, parentID: 'ses_parent' })).rejects.toMatchObject(denied);
+  });
+});
+
+// A Cursor turn: the prompt call returns when the turn has begun, and its answer is saved after the run is over.
+const cursorTurn = async (w, { beforeAnswer } = {}) => {
+  const at = { directory: w.directory }, ids = { userMessageID: 'msg_user', assistantMessageID: 'msg_answer' }, saved = [], answer = Promise.withResolvers();
+  let id, lease, finished;
+  const cursor = createNativeCursorOwner({ instanceID: 'i', admissionOwner: w.owner, isReady: () => true, abortAndWait: async () => {}, onStarted: async () => {},
+    runtime: { leaseForCall: async () => lease, capturedSessionState: async () => ({ captured: true, pending: false, generation: 1 }) },
+    controller: () => ({ instanceID: 'i', call: async call => { if (call.record) saved.push(`${call.record.info.role}${call.record.info.time.completed ? ' final' : ''}`); } }) });
+  const persist = (role, completed) => cursor.persist({ sessionID: id, directory: w.directory, record: { parts: [], info: {
+    id: role === 'user' ? ids.userMessageID : ids.assistantMessageID, sessionID: id, role, ...(role === 'assistant' ? { parentID: ids.userMessageID } : {}),
+    providerID: 'cursor-acp', modelID: 'composer', agent: 'builder', time: { created: 1, ...(completed ? { completed: 2 } : {}) } } } });
+  await w.authorization.withScheduledTask({ ...taskOf(w), ...w.taskOwner }, async () => {
+    id = (await w.client.sessions.create({ directory: w.directory }, at)).id;
+    Object.assign(w.sessions.get(id), { agent: 'builder', model: { providerID: 'cursor-acp', id: 'composer' } });
+    const fingerprint = 'a'.repeat(64), metadata = { devryan: { v: 1, origin: 'human', agent: 'builder', providerID: 'cursor-acp', modelID: 'composer',
+      planMode: false, parts: [{ kind: 'text', length: 1 }], admission: { v: 1, fingerprint } } };
+    await w.owner.withAcceptedOperation({ sessionID: id, messageID: ids.userMessageID, fingerprint, metadata, request: { id: ids.userMessageID, text: 'x', metadata } }, async () => {
+      const owned = await cursor.ownedPrompt({ directory: w.directory, sessionID: id, ...ids, agent: 'builder', modelID: 'composer' });
+      await owned.run(async () => {
+        await persist('user'); await persist('assistant');
+        await cursor.withExecution({ directory: w.directory, sessionID: id, messageID: ids.userMessageID, assistantMessageID: ids.assistantMessageID }, async () => {
+          lease = { token: 'l', generation: 1, state: 'ready', executionKind: 'process', scope: { sessionID: id, userMessageID: ids.userMessageID,
+            messageID: ids.assistantMessageID, callID: `cursor_${ids.assistantMessageID}` } };
+          return { lease, result: answer.promise };
+        });
+        finished = answer.promise.then(() => persist('assistant', true));
+        finished.catch(() => {});
+      });
+    });
+  });
+  beforeAnswer?.();
+  lease.state = 'published'; answer.resolve({});
+  return { finished, saved, id };
+};
+
+test('a turn that goes on after the prompt call saves its answer, and opens nothing else', async () => {
+  const w = await world(), { finished, saved, id } = await cursorTurn(w);
+  await finished;
+  expect(saved).toEqual(['user', 'assistant', 'assistant final']);
+  await expect(w.client.prompts.prompt(id, prompt, { directory: w.directory })).rejects.toMatchObject({ code: 'native_web_principal_required' });
+});
+
+test('a turn that goes on loses its rights with its owner', async () => {
+  const owners = { member: true }, { w, multiUser } = await managed(owners);
+  w.taskOwner = { ownerUserId: 'member', branchName: 'main' };
+  const { finished, saved, id } = await cursorTurn(w, { beforeAnswer: () => { owners.member = false; } });
+  await expect(finished).rejects.toMatchObject({ code: 'scheduled_task_access_revoked' });
+  expect(saved).toEqual(['user', 'assistant']);
+  expect(multiUser.asked.at(-1)).toMatchObject({ ownerUserId: 'member', sessionID: id });
 });
