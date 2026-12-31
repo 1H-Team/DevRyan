@@ -45,6 +45,7 @@ test('a command that ended by itself, but whose files were refused, says so in i
     return (await owner.handleRpc('native.admission.sealSynthetic', { permit, input })).nativeShellText;
   };
   try {
+    expect(unpublishedShellMessage({ code: 'opencode_not_found', exitCode: 0 })).toContain('the message that started it was undone');
     const named = unpublishedShellMessage({ code: 'native_session_access_revoked', exitCode: 0 });
     expect(named).toContain('access to this session ended while it ran (native_session_access_revoked)');
     // The controller already named the reason; it is not said twice. A notice rebuilt without it still says what happened.

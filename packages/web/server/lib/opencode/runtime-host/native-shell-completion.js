@@ -14,7 +14,7 @@ export const nativeShellJobNotice=(job,noticesAhead)=>nativeShellNotice({id:job.
  body:job.status==='completed'?job.output??'Command completed':job.status==='error'?job.error??'Command failed':'Cancelled'});
 const UNPUBLISHED='were not brought into the project';
 const REASONS=[[/^native_(session_held|permit_revoked|permit_invalid)$/,'the session was undone, removed or changed hands while it ran'],
- [/^native_plan_policy_/,'the message that started it was undone or may no longer change files'],
+ [/^(native_plan_policy_.*|opencode_not_found)$/,'the message that started it was undone or may no longer change files'],
  [/^native_session_(access_revoked|owner_required)$/,'access to this session ended while it ran'],
  [/^(native_session_directory_mismatch|context_project_scope_mismatch)$/,'the session now belongs to another project folder']];
 /** What the agent and the page read when a command ended by itself but its files were refused. The refusal

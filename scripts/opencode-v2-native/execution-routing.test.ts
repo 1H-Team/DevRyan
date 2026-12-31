@@ -613,6 +613,7 @@ if (process.env.DEVRYAN_SHELL_FIXTURE === '1') for (const scenario of [
       const result = await Effect.runPromise(routing.executeOwned(call));
       expect(result.metadata?.timeout).toBe(true);
       expect(String(result.content)).toContain('not published because it was stopped at its timeout');
+      expect(String(result.content)).not.toContain('The command was stopped before it ended');
       registered();
     } else if (scenario.error) {
       const error = await Effect.runPromise(Effect.flip(routing.executeOwned(call)));

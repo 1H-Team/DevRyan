@@ -256,8 +256,10 @@ export function createExecutionRouting(options: { readonly rpc: ExecutionRpc; re
       return Effect.sync(() => { shellSettlements.set(key, { state: 'pending' }); }).pipe(Effect.andThen(invocation.executeNative()),
         Effect.provideService(TrustedToolInvocationRef, invocation),
         Effect.flatMap(result => {
-          const withNotice = (notice: string) => typeof result.content === 'string' ? `${result.content}\n\n${notice}`
-            : [...(result.content ?? []), { type: 'text' as const, text: notice }];
+          // The notice names the cause, so the general words for a stopped command are not said as well.
+          const once = (text: string) => text.replace(`\n\n${stoppedShellMessage}`, '');
+          const withNotice = (notice: string) => typeof result.content === 'string' ? `${once(result.content)}\n\n${notice}`
+            : [...(result.content ?? []).map(part => part.type === 'text' ? { ...part, text: once(part.text) } : part), { type: 'text' as const, text: notice }];
           const settlement = shellSettlements.get(key);
           if (result.metadata?.status === 'running' && settlement?.state === 'pending') return Effect.succeed(result);
           if (!settlement || settlement.state === 'pending') return Effect.fail(new Tool.Error({ message: 'native_execution_result_missing', metadata: { output: result.content } }));
