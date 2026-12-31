@@ -65,6 +65,11 @@ timer. Restart after a successful claim therefore preserves at-most-once
 semantics for daily, weekly, cron, and once schedules. Manual runs do not claim
 or advance scheduled occurrences.
 
+An occurrence whose project OpenCode does not have open (`getProjectState`: the runtime is
+starting, or the project was left out) is not claimed: the task stays as it is, no timer
+runs, and `resumeWaitingProjects()` runs it once a start has opened the project. A run by
+hand in a left-out project answers `native_project_left_out` (409).
+
 ## Public exports (routes.js)
 
 - `registerScheduledTaskRoutes(app, dependencies)`
@@ -90,8 +95,3 @@ ownerless local schedules.
 The shared DevRyan event stream (`/api/devryan/events`) also carries `openchamber:project-metadata-changed` (`devryan:*` for an opted-in client)
 with only a project ID. Administrators receive all such invalidations; managed
 non-admin clients receive them only for project IDs present in their assignment snapshot.
-
-An occurrence whose project OpenCode does not have open (`getProjectState`: the runtime is
-starting, or the project was left out) is not claimed: the task stays as it is, no timer
-runs, and `resumeWaitingProjects()` runs it once a start has opened the project. A run by
-hand in a left-out project answers `native_project_left_out` (409).
