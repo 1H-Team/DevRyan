@@ -1117,8 +1117,8 @@ export const registerFsRoutes = (app, dependencies) => {
       }), { principal: req.principal, create: true });
       return res.json({ success: true, path: resolved.resolved, version });
     } catch (error) {
-      const err = error;
-      if (err && typeof err === 'object' && err.code === 'EACCES') {
+      // ELOOP: a link stands where the file should be.
+      if (error?.code === 'EACCES' || error?.code === 'ELOOP') {
         return res.status(403).json({ error: 'Access denied' });
       }
       if (error?.code === 'FILE_VERSION_CONFLICT') return res.status(409).json({ code: error.code, error: error.message });
@@ -1482,6 +1482,7 @@ export const registerFsRoutes = (app, dependencies) => {
       const err = error;
       const code = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
       const isPlansPath = code === 'ENOENT' && (isPlansDirectory(resolvedPath) || isPlansDirectory(rawPath));
+      if (code === 'ENOTDIR') return res.status(400).json({ error: 'Specified path is not a directory' });
       if (code !== 'ENOENT') {
         console.error('Failed to list directory:', error);
       }

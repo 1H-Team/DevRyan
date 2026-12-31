@@ -9,12 +9,13 @@ import { mkdtemp, mkdir, writeFile, symlink, rm, readFile, access } from 'fs/pro
 
 import { registerFsRoutes } from './routes.js';
 
-const createApp = ({ workspace, configRoot, spawn = vi.fn(), authorizeImageAssetGrant } = {}) => {
+const createApp = ({ workspace, configRoot, spawn = vi.fn(), authorizeImageAssetGrant, principal } = {}) => {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
     const principalId = req.headers['x-test-principal'];
     if (typeof principalId === 'string') req.principal = { id: principalId, scope: 'managed' };
+    if (principal) req.principal = principal;
     next();
   });
   let jobCounter = 0;
@@ -483,5 +484,78 @@ describe('fs mutation routes', () => {
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
     expect(spawn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('failures of a limited person\'s file routes', () => {
+  let root, project, app;
+  beforeEach(async () => {
+    root = await fs.promises.realpath(await mkdtemp(path.join(os.tmpdir(), 'devryan-fs-names-')));
+    project = path.join(root, 'project');
+    await mkdir(path.join(project, 'folder', 'full'), { recursive: true });
+    await writeFile(path.join(project, 'folder', 'a.txt'), 'mine\n');
+    await symlink(path.join(project, 'folder', 'gone.txt'), path.join(project, 'folder', 'dangling'));
+    const principal = { id: 'user-1', scope: 'managed', role: 'developer', assignments: [{ repositoryPath: project, publicDirectory: project }] };
+    app = createApp({ workspace: project, configRoot: path.join(root, 'config'), principal });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(root, { recursive: true, force: true });
+  });
+  const send = (route, body) => request(app).post(`/api/fs/${route}`).send(body);
+  const inProject = (...names) => path.join(project, 'folder', ...names);
+  const expectOwnNames = (answer, name) => {
+    expect.soft(answer.text).not.toMatch(/\.vol|proc\/self/);
+    if (name) expect.soft(answer.body.error).toContain(`'${name}'`);
+  };
+
+  it('name the path that was asked for, never the one it was reached by', async () => {
+    for (const [route, body, name] of [
+      ['mkdir', { path: inProject('a.txt') }, inProject('a.txt')],
+      ['mkdir', { path: inProject('a.txt', 'deep') }, inProject('a.txt', 'deep')],
+      ['write', { path: inProject('full'), content: 'x' }, inProject('full')],
+      ['write', { path: inProject('a.txt', 'deep'), content: 'x' }, inProject('a.txt', 'deep')],
+      ['rename', { oldPath: inProject('a.txt'), newPath: inProject('full') }, inProject('full')],
+    ]) {
+      const answer = await send(route, body);
+      expect.soft(answer.status, `${route} ${name}`).toBe(500);
+      expectOwnNames(answer, name);
+    }
+  });
+
+  it('name it also when the folder goes away or cannot be emptied', async () => {
+    const writeNow = fs.promises.writeFile;
+    vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async (...args) => {
+      await rm(inProject(), { recursive: true });
+      return writeNow(...args);
+    });
+    const written = await send('write', { path: inProject('new.txt'), content: 'x' });
+    expect(written.status).toBe(500);
+    expectOwnNames(written, inProject('new.txt'));
+
+    vi.spyOn(fs.promises, 'rm').mockImplementationOnce(async (place) => fs.promises.rmdir(place));
+    await mkdir(inProject('full'), { recursive: true });
+    await writeFile(inProject('full', 'b.txt'), 'x');
+    const deleted = await send('delete', { path: inProject('full') });
+    expect(deleted.status).toBe(500);
+    expectOwnNames(deleted, inProject('full'));
+  });
+
+  it('refuses to write through a link that leads nowhere', async () => {
+    for (const expectedVersion of [undefined, 'a'.repeat(64)]) {
+      const answer = await send('write', { path: inProject('dangling'), content: 'x', expectedVersion });
+      expect.soft(answer.status).toBe(403);
+      expectOwnNames(answer);
+    }
+    await expect(access(inProject('gone.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('lists no file', async () => {
+    for (const name of [inProject('a.txt'), inProject('a.txt', 'deep')]) {
+      const answer = await request(app).get('/api/fs/list').query({ path: name });
+      expect.soft(answer.status, name).toBe(400);
+      expect.soft(answer.body).toEqual({ error: 'Specified path is not a directory' });
+    }
   });
 });

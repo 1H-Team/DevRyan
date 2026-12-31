@@ -59,11 +59,25 @@ export const readRealFile = async (file, platform) => {
 
 const sameFile = (left, right) => left.dev === right.dev && left.ino === right.ino;
 
+// The place is for the system only: an error names the folder as its caller did.
+const naming = (error, place, folder) => {
+  if (!error || typeof error !== 'object' || place === folder) return error;
+  // No digit after it: that would be another folder's number.
+  const name = new RegExp(`${place.replaceAll('.', '\\.')}(?!\\d)`, 'g');
+  for (const key of ['message', 'stack', 'path', 'dest', 'stdout', 'stderr']) {
+    if (typeof error[key] === 'string' && error[key].includes(place)) error[key] = error[key].replace(name, () => folder);
+  }
+  return error;
+};
+
+const isLink = (file) => fs.lstat(file).then((found) => found.isSymbolicLink(), () => false);
+
 const openFolderHere = async (folder, platform) => {
   const flags = constants.O_RDONLY | constants.O_DIRECTORY;
   if (platform !== 'darwin') {
     const handle = await fs.open(folder, flags | constants.O_NOFOLLOW)
-      .catch((error) => { throw error.code === 'ELOOP' || error.code === 'ENOTDIR' ? denied() : error; });
+      // Linux says of a link, too, that it is no folder.
+      .catch(async (error) => { throw error.code === 'ELOOP' || (error.code === 'ENOTDIR' && await isLink(folder)) ? denied() : error; });
     if (await isStillAt(handle, folder, platform).catch(() => false)) return handle;
     await handle.close();
     throw denied();
@@ -106,11 +120,13 @@ export const openRealFolder = async (folder, { principal = getRequestPrincipal()
   return placeOf(handle, text, { platform, lasting });
 };
 
-/** Runs `work` with the `place` of `folder` (see `openRealFolder`). */
+/** Runs `work` with the `place` of `folder` (see `openRealFolder`). An error names `folder`, never the place. */
 export const withRealFolder = async (folder, work, options) => {
   const { place, close } = await openRealFolder(folder, options);
   try {
     return await work(place);
+  } catch (error) {
+    throw naming(error, place, path.resolve(folder));
   } finally {
     await close();
   }
@@ -126,6 +142,8 @@ const insideNewFolders = async (place, [name, ...names], work, { platform = proc
   const inner = await placeOf(handle, folder, { platform });
   try {
     return await insideNewFolders(inner.place, names, work, { platform });
+  } catch (error) {
+    throw naming(error, inner.place, folder);
   } finally {
     await inner.close();
   }
