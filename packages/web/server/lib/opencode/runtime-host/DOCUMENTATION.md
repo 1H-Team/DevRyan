@@ -1803,7 +1803,8 @@ without a mark of its own is known only by its agent, which the record keeps for
 present prompt alone, so its running reads stay read-only by what was recorded at their
 start (`startedReadOnly`) and still return their result. Undoing the
 command's own prompt removes its policy and refuses the publication, as do a Stop, a
-hold, a changed admission revision, another directory and lost access.
+hold, a changed admission revision, another directory and lost access. Archiving the
+session does not: its running command still brings its files in. Removing it does.
 
 The end of a call that ran while the person steered is taken without tracking it: its
 message is no longer the record's, but its result stands (`observeTool`, `tool_after`).
