@@ -16,6 +16,8 @@ export const SQLITE_DRIVER_ORDER = Object.freeze(['better-sqlite3', 'node:sqlite
 // SQLite driver adapters. Both expose the same tiny surface:
 //   pragma(name, { simple }) / prepare(sql) -> { get, all, run } /
 //   exec(sql) / transaction(fn) -> fn / close().
+// SQL uses plain `?` with one value each: better-sqlite3 refuses a value given
+// by position for a numbered `?1`, the other two accept it.
 // ---------------------------------------------------------------------------
 
 const firstColumn = (row) => (row && typeof row === 'object' ? Object.values(row)[0] : undefined);
