@@ -501,7 +501,7 @@ export const registerOpenCodeRoutes = (app, dependencies) => {
 
       const result = await cursorSdkRuntime.prewarmSession({
         sessionID,
-        directory: typeof req.body?.directory === 'string' ? req.body.directory.trim() : '',
+        directory: typeof req.body?.directory === 'string' ? req.body.directory : '',
         modelID: typeof req.body?.modelID === 'string' ? req.body.modelID.trim() : '',
         variant: typeof req.body?.variant === 'string' ? req.body.variant.trim() : '',
         agent: typeof req.body?.agent === 'string' ? req.body.agent.trim() : '',

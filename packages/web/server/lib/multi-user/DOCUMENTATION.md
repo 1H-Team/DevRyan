@@ -116,6 +116,10 @@ The secret key is sent only in Supabase's `apikey` header when it is a modern
   path first, otherwise decodes exactly once, then applies the same canonical
   assignment and symlink-containment checks before forwarding the canonical
   header upstream.
+- That check is the first of two. `isDirectoryAllowed` asks again for the path
+  that is sent to OpenCode, after its last decoding and with links followed
+  ([native host](../opencode/runtime-host/DOCUMENTATION.md)). Code between the
+  two never trims or rewrites a directory.
 - Foreign sessions return 404 and list/status/event results are filtered.
   DevRyan managed-task updates and removals resolve their identity from the
   root session and are delivered only when that session belongs to the caller.

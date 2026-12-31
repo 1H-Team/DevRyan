@@ -17,7 +17,11 @@ import { createRecordStore } from '@devryan/harness-runtime';
 import { registerGitRoutes } from '../git/routes.js';
 import { configureWorktreeBootstrapRuntime, getOpenCodeDataPath, getRangeDiff } from '../git/service.js';
 import { createDotenvVisibilityMiddleware } from './dotenv-visibility.js';
-import { runWithRequestPrincipal } from './request-context.js';
+import { getRequestPrincipal, runWithRequestPrincipal } from './request-context.js';
+import { createOpenCodeClient } from '../opencode/opencode-client/index.js';
+import { registerQuestionRoutes } from '../opencode/question-routes.js';
+import { createNativeAuthorization } from '../opencode/runtime-host/native-authorization.js';
+import { createOpenCodeV2FacadeRouter } from '../opencode/v2/facade-routes.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1097,6 +1101,121 @@ describe('Git routes behind the access gate', () => {
 });
 
 describe('multi-user failure projection runtime', () => {
+  // The real accounts edge, browser facade, client and location check; only the controller is a stand-in. A released
+  // controller ends when a directory it is asked for is not, letter by letter, a path of its launch.
+  const createSpellingHarness = async (role) => {
+    const mine = await createGitRepo();
+    const other = path.join(await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-other-project-'))), 'Other');
+    temporaryDirectories.push(path.dirname(other));
+    await fs.mkdir(other);
+    const cafe = path.join(mine, 'Caf\u00e9'), sub = path.join(mine, 'sub');
+    for (const folder of [cafe, sub]) await fs.mkdir(folder);
+    for (const name of ['link', 'th\u00e9']) await fs.symlink(other, path.join(mine, name));
+    const open = [mine, other, sub, await fs.realpath(cafe)];
+    const projectId = '63333333-3333-4333-8333-333333333333', userId = USER_IDS[role];
+    const harness = await createHarness({
+      profiles: [fixtureProfile(role)], signedInRole: role,
+      projects: [{ id: projectId, label: 'Project', repository_path: mine, remote_url: 'https://github.com/example/project.git', default_branch: 'main', status: 'active' }],
+      accessRows: [{ user_id: userId, project_id: projectId, is_default: true, github_account_id: null }],
+      branchRows: [{ user_id: userId, project_id: projectId, branch_name: 'main', workspace_path: mine, is_default: true }],
+    });
+    const { cookie } = await passwordLogin(harness, { role });
+    const sent = [];
+    const fetchImpl = async (url, init) => {
+      const target = new URL(url), body = init.body ? JSON.parse(init.body) : {};
+      const header = init.headers['x-opencode-directory'];
+      const directory = body.location?.directory ?? target.searchParams.get('directory') ?? (header && decodeURIComponent(header));
+      if (directory !== undefined) sent.push(directory);
+      return Response.json({ data: [] });
+    };
+    const authorization = createNativeAuthorization({ locations: open.map((directory) => ({ directory })),
+      manifest: { inputs: { nativeRegistrations: [], reviewedPlugins: [] } }, getRequestPrincipal, getMultiUserRuntime: () => harness.runtime });
+    const getRuntime = () => ({ generation: 2, baseUrl: 'http://127.0.0.1:1', apiVersion: 2 });
+    const { launchDirectory, assertOpenLocation } = authorization;
+    const openCodeClient = createOpenCodeClient({ getRuntime, fetchImpl, launchDirectory, assertOpenLocation });
+    const app = express();
+    app.use('/api', (req, res, next) => harness.runtime.authController.requireAuth(req, res, next));
+    registerQuestionRoutes(app, { openCodeClient });
+    app.use('/api', createOpenCodeV2FacadeRouter({ openCodeClient, getOpenCodeRuntime: getRuntime, getOpenCodeAuthHeaders: () => ({}),
+      resolveRequestDirectory: () => other, fetchImpl, launchDirectory, assertOpenLocation, integrations: {} }));
+    /** One spelling on every kind of route: what was answered, and which directories reached the controller. */
+    const ask = async ({ query = '', header }, routes = ['agent', 'permission', 'question', 'command', 'vcs', 'mcp', 'child']) => {
+      const answers = [];
+      for (const route of routes) {
+        sent.length = 0;
+        const child = route === 'child';
+        let call = request(app)[child ? 'post' : 'get'](`/api/${child ? 'session' : route}${query && `?${query}`}`).set('Cookie', cookie).set('X-DevRyan-CSRF', '1');
+        if (header !== undefined) call = call.set('x-opencode-directory', header);
+        const { status } = child ? await call.send({ title: 'child', parentID: 'ses_parent' }) : await call;
+        answers.push({ route, status, sent: [...sent] });
+      }
+      return answers;
+    };
+    return { mine, other, sub, cafe, open, ask };
+  };
+  const inQuery = (...values) => ({ query: values.map((value) => `directory=${encodeURIComponent(value)}`).join('&') });
+  const inHeader = (value) => ({ header: encodeURIComponent(value) });
+
+  it('gives a limited person no other project through any spelling of a link to it', async () => {
+    const { mine, other, ask } = await createSpellingHarness('developer');
+    const link = path.join(mine, 'link');
+    const spellings = {
+      link: inQuery(link), 'link in the header': inHeader(link), 'link not encoded': { header: link },
+      'space after': inQuery(`${link} `), 'space before': inQuery(` ${link}`), 'space after, header': inHeader(`${link} `),
+      tab: inQuery(`${link}\t`), 'no-break space': inQuery(`${link}\u00a0`),
+      'encoded once more': inHeader(encodeURIComponent(link)), 'one letter encoded': { header: `${mine}/lin%6B` }, 'one letter encoded, query': inQuery(`${mine}/lin%6B`),
+      'encoded slash': { header: `${mine}%2Flink` }, 'encoded parent': { header: `${mine}/%2e%2e/${path.relative(path.dirname(mine), other)}` },
+      parent: inQuery(`${mine}/sub/../link`), 'parent, header': { header: `${mine}/sub/..%2Flink` }, 'parent of the link': inQuery(`${link}/../Other`),
+      'slash after': inQuery(`${link}/`), 'slashes after': inQuery(`${link}//`), 'dot after': inQuery(`${link}/.`), 'dot in the name': inQuery(`${link}.`),
+      'letter case': inQuery(path.join(mine, 'LINK')), 'letter case, header': inHeader(path.join(mine, 'LINK')),
+      NFC: inQuery(path.join(mine, 'th\u00e9')), NFD: inQuery(path.join(mine, 'the\u0301')), 'NFD, header': inHeader(path.join(mine, 'the\u0301')),
+      'the project itself': inQuery(other), 'link first of two': inQuery(link, mine), 'list in the header': { header: `${link}, ${mine}` },
+      'own header, link query': { ...inQuery(link), ...inHeader(mine) }, 'link header, own query': { ...inQuery(mine), ...inHeader(link) },
+      'empty query': { query: 'directory=' }, 'blank query': { query: 'directory=%20' },
+    };
+    for (const [label, spelling] of Object.entries(spellings)) {
+      for (const { route, status, sent } of await ask(spelling)) {
+        expect(sent, `${label}: ${route}`).toEqual([]);
+        // The question list reads the query only, so without one it names no directory; a control character is malformed.
+        const malformed = (route === 'question' && !spelling.query) || label === 'tab';
+        expect(malformed ? [400, 403] : [403], `${label}: ${route}`).toContain(status);
+      }
+    }
+    // Not a path field of the accounts' translation.
+    expect(await ask({ query: `workspace=${encodeURIComponent(other)}` }, ['question'])).toEqual([{ route: 'question', status: 403, sent: [] }]);
+  });
+
+  it.each(['developer', 'admin'])('serves a %s an own project under every spelling that names it, always as its launch does', async (role) => {
+    const { mine, other, sub, cafe, open, ask } = await createSpellingHarness(role);
+    const sameCase = await fs.realpath(path.join(mine, 'SUB')).catch(() => null) === sub;
+    const sameForm = await fs.realpath(path.join(mine, 'Cafe\u0301')).catch(() => null) === await fs.realpath(cafe);
+    const link = path.join(mine, 'link'), admin = role === 'admin';
+    const works = [
+      [inQuery(mine), mine], [inHeader(mine), mine], [{ header: mine }, mine], [inQuery(`${sub}/`), sub], [inQuery(`${sub}/.`), sub], [inHeader(`${sub}//`), sub],
+      [inQuery(`${mine}/sub/../sub`), sub], [{ header: `${mine}%2Fsub` }, sub], [inQuery(cafe), await fs.realpath(cafe)],
+      ...(sameCase ? [[inQuery(path.join(mine, 'SUB')), sub]] : []), ...(sameForm ? [[inHeader(path.join(mine, 'Cafe\u0301')), await fs.realpath(cafe)]] : []),
+      [inQuery(mine, link), mine], [{ ...inQuery(mine), ...inHeader(mine) }, mine],
+      ...(admin ? [[inQuery(link), other], [inHeader(link), other], [inQuery(`${link}/`), other], [inQuery(other), other]] : []),
+    ];
+    for (const [spelling, expected] of works) {
+      // The question list reads the query only, and `mcp` is no page of a developer.
+      const routes = ['agent', 'permission', 'command', 'vcs', ...(spelling.query ? ['question'] : []), ...(admin ? ['mcp'] : [])];
+      for (const { route, status, sent } of await ask(spelling, routes)) {
+        expect(status, `${JSON.stringify(spelling)}: ${route}`).toBe(200);
+        expect([...new Set(sent)], `${JSON.stringify(spelling)}: ${route}`).toEqual([expected]);
+      }
+    }
+    // Any other text is refused or served, but never sent as it came.
+    for (const spelling of [inQuery(`${sub} `), inQuery(` ${sub}`), inHeader(`${sub} `), inQuery(`${sub}.`), inHeader(encodeURIComponent(sub)),
+      inQuery(path.join(mine, 'closed')), inQuery(path.join(mine, 'SUB')), inQuery(path.join(mine, 'Cafe\u0301')), { query: 'directory=' },
+      { header: `${mine}/%2e%2e/${path.basename(mine)}/sub` }, { ...inQuery(sub), ...inHeader(mine) }]) {
+      for (const { route, status, sent } of await ask(spelling)) {
+        expect(open, `${JSON.stringify(spelling)}: ${route}`).toEqual(expect.arrayContaining(sent));
+        if (sent.length === 0) expect([400, 403], `${JSON.stringify(spelling)}: ${route}`).toContain(status);
+      }
+    }
+  });
+
   it('attributes an unassigned owned-session failure and deduplicates reconnect replay', async () => {
     const projectId = '33333333-3333-4333-8333-333333333333';
     const harness = await createHarness({

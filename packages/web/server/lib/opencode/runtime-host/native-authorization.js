@@ -2,6 +2,7 @@ import { DEFAULT_HELPER_MODEL_SELECTION, parseHelperModelSelection } from '@devr
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isDirectoryAllowed } from '../../multi-user/path-translation.js';
 import { projectLeftOutError } from './startup-notices.js';
 
 const fail = (code, status = 403) => Object.assign(new Error(code), { code, status, statusCode: status });
@@ -114,17 +115,21 @@ export function createNativeAuthorization({ locations, manifest, getRequestPrinc
     /** Before any request that makes the controller open a location. A released controller ends when it is asked
      * for one outside its configuration, so the host never asks. */
     assertOpenLocation: async directory => {
-      const resolved = path.resolve(directory);
-      if (!isOpen(resolved)) await assertOpen(await fs.realpath(resolved).catch(() => resolved));
+      if (isOpen(directory)) return;
+      await assertOpen(await fs.realpath(directory).catch(() => directory));
+      // The folder is open, but the controller compares the text and this is not the one of its launch.
+      if (!isOpen(directory)) throw fail('native_session_directory_mismatch');
     },
     /** The path this launch has for an open project that is asked for under another spelling: a link, another letter
-     * case, `/var` for `/private/var`. The controller compares the text. Any other directory comes back as given. */
+     * case, `/var` for `/private/var`. The controller compares the text. Any other directory comes back exactly as given:
+     * the text was checked before, and any clean-up here would name a folder nobody checked. A limited person's rights
+     * are asked for the path returned, the one that is sent, so a link changed after the first check gives nothing. */
     launchDirectory: async directory => {
-      if (typeof directory !== 'string' || !path.isAbsolute(directory.trim())) return directory;
-      const resolved = path.resolve(directory.trim());
-      if (isOpen(resolved)) return resolved;
-      const real = await fs.realpath(resolved).catch(() => undefined);
-      return real !== undefined && isOpen(real) ? real : directory;
+      if (typeof directory !== 'string' || !path.isAbsolute(directory)) return directory;
+      const real = isOpen(directory) ? directory : await fs.realpath(directory).catch(() => undefined);
+      const sent = real !== undefined && isOpen(real) ? real : directory;
+      if (!await isDirectoryAllowed(getRequestPrincipal(), sent)) throw fail('native_session_directory_mismatch');
+      return sent;
     },
     captureManagedCatalogAuthorization: async session => {
       if (!session?.id || session.parentID || session.time?.archived || session.revert) throw fail('native_managed_catalog_scope_invalid');

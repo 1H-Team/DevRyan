@@ -9,6 +9,7 @@
 
 import express from 'express';
 
+import { isDirectoryAllowed } from '../multi-user/path-translation.js';
 import { OPENCODE_CLIENT_ERROR_CODES } from './opencode-client/index.js';
 import { resolveOpenCodeGeneration } from './opencode-generation.js';
 
@@ -19,14 +20,10 @@ const DEFAULT_SLOW_REQUEST_THRESHOLD_MS = 1000;
 const jsonParser = express.json({ limit: '64kb' });
 
 const normalizeDirectory = (req) => {
-  const directory = typeof req.query.directory === 'string'
-    ? req.query.directory.trim()
-    : '';
-  if (directory) return directory;
-  const workspace = typeof req.query.workspace === 'string'
-    ? req.query.workspace.trim()
-    : '';
-  return workspace || null;
+  // Used exactly as given: its rights are checked for this text.
+  const { directory, workspace } = req.query;
+  if (typeof directory === 'string' && directory) return directory;
+  return typeof workspace === 'string' && workspace ? workspace : null;
 };
 
 const questionIdentity = (request) => `${request?.sessionID ?? ''}\0${request?.id ?? ''}`;
@@ -131,7 +128,12 @@ export const registerQuestionRoutes = (app, dependencies) => {
   // OpenCode proxy, so holdMs/proxyMs stamped along the way let a slow reply
   // be blamed on the hold, the upstream, or (if this never fires while the
   // client reports seconds) browser-side connection queueing.
-  app.use('/api/question', (req, res, next) => {
+  app.use('/api/question', async (req, res, next) => {
+    // `workspace` is no path field of the accounts' translation, and Cursor questions never reach OpenCode's own check.
+    const directory = normalizeDirectory(req);
+    if (directory && !await isDirectoryAllowed(req.principal, directory)) {
+      return res.status(403).json({ error: 'Directory is outside your assigned workspace' });
+    }
     const start = Date.now();
     res.on('close', () => {
       const totalMs = Date.now() - start;

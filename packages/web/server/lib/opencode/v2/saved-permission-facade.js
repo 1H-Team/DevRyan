@@ -1,7 +1,6 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { isPathContained, resolveAssignmentForValue } from '../../multi-user/path-translation.js';
+import { isDirectoryAllowed } from '../../multi-user/path-translation.js';
 import { unwrapData } from '../opencode-client/envelope.js';
 
 // Saved approvals ("Always allow") are native `PermissionSaved` rows: one
@@ -57,15 +56,7 @@ export const authorizeSavedApprovalDirectory = async (principal, directory) => {
   if (typeof directory !== 'string' || !directory || !path.isAbsolute(directory)) {
     throw invalid('An absolute project directory is required');
   }
-  if (!isRestrictedSavedApprovalPrincipal(principal) || resolveAssignmentForValue(principal, directory)) return directory;
-  const assignments = Array.isArray(principal.assignments) ? principal.assignments : [];
-  for (const assignment of assignments) {
-    for (const root of [assignment?.repositoryPath, assignment?.worktreeContainerPath]) {
-      if (typeof root !== 'string' || !path.isAbsolute(root)) continue;
-      const canonical = await fs.realpath(root).catch(() => null);
-      if (canonical && isPathContained(canonical, directory)) return directory;
-    }
-  }
+  if (await isDirectoryAllowed(principal, directory)) return directory;
   throw forbidden();
 };
 

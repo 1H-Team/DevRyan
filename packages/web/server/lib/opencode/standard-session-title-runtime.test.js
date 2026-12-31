@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getRequestPrincipal, runWithRequestPrincipal } from '../multi-user/request-context.js';
 import {NativeCommandRefusal} from './runtime-host/native-command-refusal.js';
 
 import { createFileSessionTitleOutbox, createMemorySessionTitleOutbox } from './session-title-outbox.js';
@@ -1092,6 +1093,16 @@ describe('standard session title runtime', () => {
     expect(timers.filter(({ cleared }) => !cleared)).toHaveLength(1);
     await runtime.processOpenCodeEvent({ type: 'session.deleted', properties: { sessionID: 'ses_2' } });
     expect(timers.filter(({ cleared }) => !cleared)).toHaveLength(0);
+    await runtime.dispose();
+  });
+
+  it('sets the watchdog without the person whose request made it due', async () => {
+    const people = [];
+    const setTimer = vi.fn((callback, delay) => { people.push(getRequestPrincipal()); return { callback, delay, unref: vi.fn() }; });
+    const outbox = createMemorySessionTitleOutbox({ initialJobs: [], now: () => 1_000 });
+    const runtime = createRuntime({ fake: createFakeOpenCode(), outbox, now: () => 1_000, watchdogEnabled: true, setTimer, clearTimer: vi.fn() });
+    await runWithRequestPrincipal({ id: 'limited' }, () => runtime.schedule({ sessionID: 'ses_1', directory: '/tmp/project' }));
+    await vi.waitFor(() => expect(people).toContain(null));
     await runtime.dispose();
   });
 

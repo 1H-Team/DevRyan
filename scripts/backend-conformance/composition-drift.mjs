@@ -304,7 +304,7 @@ const OPENCODE_ROUTES_TABLE = Object.freeze({
     entry('not-applicable', null, 'd017bc470ac7b010', "app.delete('/api/mcp/auth/pending', async (req, res) => { try { const state = normalizePen…", [], AFTER_GROUP),
     entry('not-applicable', null, '6017ba1c026a17bf', "app.use('/api/provider/openai/oauth', (req, res, next) => { if (!isDirectLocalRequest(req)…", [], AFTER_GROUP),
     entry('not-applicable', null, 'ee516b21cf8ec09d', "app.get('/api/provider/cursor-acp/runtime-status', async (req, res) => { try { if (!cursor…", [], AFTER_GROUP),
-    entry('not-applicable', null, 'a8e3f5d8e417d2f4', "app.post('/api/provider/cursor-acp/session-prewarm', async (req, res) => { try { if (!curs…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'e23af3f42d47d13a', "app.post('/api/provider/cursor-acp/session-prewarm', async (req, res) => { try { if (!curs…", [], AFTER_GROUP),
     entry('not-applicable', null, '33628162ca6d5c2a', "app.post('/api/provider/cursor-acp/configure', async (req, res) => { try { if (!cursorSdkR…", [], AFTER_GROUP),
     entry('not-applicable', null, 'ebd22dd5bdae6394', "app.get('/api/session', async (req, res, next) => { try { const directory = await resolveR…", [], AFTER_GROUP),
     entry('not-applicable', null, 'a5c1237152fdca12', "app.get('/api/config/providers', async (req, res) => { let upstreamPayload = { providers: …", [], AFTER_GROUP),

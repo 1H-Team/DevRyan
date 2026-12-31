@@ -2,6 +2,7 @@ import { DEFAULT_HELPER_MODEL_SELECTION } from '@devryan/shared-runtime';
 import {generateTextWithSessionModel, stripReasoningPreamble} from './session-model-text.js';
 import { NativeCommandRefusal } from './runtime-host/native-command-refusal.js';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { isManagedTaskPlaceholderSession as isManagedPlaceholderSession } from '@devryan/orchestration-runtime';
 
 import {
@@ -472,6 +473,8 @@ export const createStandardSessionTitleRuntime = ({
 
   const abandonUpgrade = key => upgradesByKey.delete(key);
 
+  // One timer serves every waiting title; it keeps nothing of the request that happened to set it.
+  const outsideRequests = AsyncLocalStorage.snapshot();
   function ensureWatchdog() {
     if (!watchdogEnabled || disposed) return;
     const earliestByDirectory = new Map();
@@ -493,7 +496,7 @@ export const createStandardSessionTitleRuntime = ({
       if (scheduled) clearTimer(scheduled.handle);
       const delay = Math.max(1, Math.min(60_000, dueAt - now()));
       let handle = null;
-      handle = setTimer(() => {
+      handle = outsideRequests(setTimer, () => {
         if (watchdogsByDirectory.get(directory)?.handle !== handle) return;
         watchdogsByDirectory.delete(directory);
         void reconcilePendingJobs(directory)

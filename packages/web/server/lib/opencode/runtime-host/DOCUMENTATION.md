@@ -2325,7 +2325,19 @@ The controller compares paths as text, so another spelling of an open project (a
 another letter case, `/var` for `/private/var`) would end it too. The requester therefore
 sends `launchDirectory(directory)`, the path the launch has, in the header, the query and
 the body. Every requester needs both, also the browser facade's own one
-(`v2/facade-routes.js`). Answers carry the real path. The event streams come from the
+(`v2/facade-routes.js`).
+
+`launchDirectory` changes nothing in a text that names no open project, not even a space at its
+end, and neither do `opencode-client/location.js` and the routes: the accounts' edge checked that
+text, and another one may name a folder nobody checked. For a limited person it then asks
+`isDirectoryAllowed` (`multi-user/path-translation.js`) for the path it returns, the one that is
+sent, and refuses with 403. So a link into another project gives nothing, in any spelling, also
+when it was made after the first check. `assertOpenLocation` passes only the launch's own path.
+Work for all projects that a web request happens to start (a restart, the count of active
+sessions, an archive repair, the title timer) runs outside that request (`outsideRequests`), or
+the person's rights would refuse it the other projects.
+
+Answers carry the real path. The event streams come from the
 host's hub and open no location; DevRyan's client uses the global one, and a stream asked
 for one directory compares the path as given.
 Reads of stored sessions do not open a location and still work.

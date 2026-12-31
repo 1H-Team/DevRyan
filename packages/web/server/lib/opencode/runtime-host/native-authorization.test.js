@@ -107,9 +107,10 @@ test('no request may make the controller open a location outside its configurati
   const authorization = createNativeAuthorization({ locations: [{ directory }], manifest, getRequestPrincipal: () => undefined,
     getMultiUserRuntime: () => ({ enabled: false }), getProjectsLeftOut: () => ({ directories: [leftOut] }) });
   await authorization.assertOpenLocation(directory);
-  await authorization.assertOpenLocation(`${directory}/`);
+  // The controller compares the text, so only the path of the launch passes; `launchDirectory` gives it.
   await fs.symlink(directory, alias);
-  try { await authorization.assertOpenLocation(alias); } finally { await fs.rm(alias); }
+  try { for (const other of [alias, `${directory}/`, `${directory} `]) await expect(authorization.assertOpenLocation(other)).rejects.toMatchObject({ code: 'native_session_directory_mismatch', status: 403 }); }
+  finally { await fs.rm(alias); }
   await expect(authorization.assertOpenLocation(leftOut)).rejects.toMatchObject({ code: 'native_project_left_out', status: 409 });
   await expect(authorization.assertOpenLocation(path.dirname(directory))).rejects.toMatchObject({ code: 'native_session_directory_mismatch', status: 403 });
 }));
@@ -123,10 +124,32 @@ test('an open project keeps the path of its launch under every other spelling', 
     // The file system decides whether another letter case names the same folder.
     const other = path.join(directory, 'project'), same = await fs.realpath(other).catch(() => undefined) === project;
     for (const [asked, expected] of [[project, project], [`${project}/`, project], [path.join(alias, 'Project'), project], [other, same ? project : other],
-      [sub, sub], [path.join(alias, 'missing'), path.join(alias, 'missing')], ['relative', 'relative'], [undefined, undefined]]) {
+      [sub, sub], [path.join(alias, 'missing'), path.join(alias, 'missing')], ['relative', 'relative'], [undefined, undefined], ['', ''],
+      // No clean-up: these name other folders than the project.
+      ...[`${project} `, ` ${project}`, `${project}\t`, `${alias}/Project `, `${project}/missing/..`].map(text => [text, text])]) {
       expect(await authorization.launchDirectory(asked)).toBe(expected);
     }
   } finally { await fs.rm(alias); }
+}));
+
+test('a limited person gets the launch path of assigned projects only, whatever the text named before', () => fixture(async directory => {
+  const at = name => path.join(directory, name), [mine, other, tree] = ['Mine', 'Other', 'Trees/one'].map(at);
+  for (const folder of [mine, other, tree]) await fs.mkdir(folder, { recursive: true });
+  const link = path.join(mine, 'link'), denied = { code: 'native_session_directory_mismatch', status: 403 };
+  let principal = { scope: 'managed', role: 'developer', assignments: [{ repositoryPath: mine, worktreeContainerPath: at('Trees') }] };
+  const authorization = createNativeAuthorization({ locations: [mine, other, tree].map(item => ({ directory: item })), manifest,
+    getRequestPrincipal: () => principal, getMultiUserRuntime: () => ({ enabled: true }) });
+  for (const own of [mine, tree]) expect(await authorization.launchDirectory(`${own}/`)).toBe(own);
+  // A plain folder when it was checked, a link to the other project when it is used.
+  await fs.mkdir(link); expect(await authorization.launchDirectory(link)).toBe(link);
+  await fs.rmdir(link); await fs.symlink(other, link);
+  for (const asked of [link, `${link}/`, other, path.join(mine, '..', 'Other'), directory]) await expect(authorization.launchDirectory(asked)).rejects.toMatchObject(denied);
+  // The text names nothing, so it stays as it is and never opens anything.
+  expect(await authorization.launchDirectory(`${link} `)).toBe(`${link} `);
+  await expect(authorization.assertOpenLocation(`${link} `)).rejects.toMatchObject(denied);
+  for (const free of [{ scope: 'managed', role: 'admin', assignments: [] }, { scope: 'local-admin' }, null]) {
+    principal = free; expect(await authorization.launchDirectory(link)).toBe(other);
+  }
 }));
 
 test('a request for a project that was just added gets its answer once the project is judged', () => fixture(async directory => {

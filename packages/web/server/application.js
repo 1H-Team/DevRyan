@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { selectedRuntimeBundle, getRuntimeHome } from './lib/opencode/runtime-host/runtime-bundle-binding.js';
 import { loadNativeRuntimeBundle, createNativeRuntimeOwner, createRuntimeBundleVerifier } from './lib/opencode/runtime-host/native-runtime-owner.js';
 import { startupUpgradeFailureOver } from './lib/opencode/runtime-host/bundle-startup-upgrade-status.js';
@@ -817,6 +818,9 @@ async function constructWebHost(options = {}) {
   let browserLeaseRuntime = null;
   let managedBrowserEnvironmentProvider = null;
   let projectPrewarmRuntime = null;
+  // Work for every project that a web request happens to start: a start of the runtime, a count of all active
+  // sessions. It keeps nothing of that request; one person's rights would refuse it the other projects.
+  const outsideRequests = AsyncLocalStorage.snapshot();
   const userProvidedOpenCodePassword = hmrStateRuntime.getUserProvidedOpenCodePassword(hmrState);
   const initialOpenCodeAuthState = hmrStateRuntime.resolveOpenCodeAuthFromState({
     hmrState,
@@ -979,7 +983,7 @@ async function constructWebHost(options = {}) {
     listDisagreements: () => openCodeClient.sessions.archiveDisagreements({ timeoutMs: 30_000 }),
     align: ({ sessionID, directory, archived }) => {
       const align = () => openCodeClient.sessions.alignArchive(sessionID, archived, { directory });
-      return nativeBundle ? nativeRuntime.nativeOwner.withArchiveAlignment({ sessionID, directory, archived }, align) : align();
+      return outsideRequests(() => (nativeBundle ? nativeRuntime.nativeOwner.withArchiveAlignment({ sessionID, directory, archived }, align) : align()));
     },
     recordDiagnostic: (entry) => harnessRuntime.record(entry),
   });
@@ -1053,7 +1057,7 @@ async function constructWebHost(options = {}) {
   };
 
   const getAuthoritativeActiveSessionCount = async () => {
-    const activeSessions = await collectAuthoritativeActiveSessions();
+    const activeSessions = await outsideRequests(collectAuthoritativeActiveSessions);
     return Math.max(getActiveSessionCount(), activeSessions.length);
   };
 
@@ -1481,7 +1485,7 @@ async function constructWebHost(options = {}) {
     assertExecutionReady: executionReadiness.assertReady,
   });
 
-  const restartOpenCode = (...args) => bundleWork.run(() => openCodeLifecycleRuntime.restartOpenCode(...args));
+  const restartOpenCode = (...args) => bundleWork.run(() => outsideRequests(() => openCodeLifecycleRuntime.restartOpenCode(...args)));
   const ensureNativeDirectory=async directory=>{
     const locations=await nativeBundle.prepareLocations();
     if(!locations.some(location=>location.directory===directory))throw Object.assign(new Error('native_project_directory_unregistered'),{code:'native_project_directory_unregistered',statusCode:403});
@@ -1794,7 +1798,7 @@ async function constructWebHost(options = {}) {
     ),
     getActiveSessionCount,
     getAuthoritativeActiveSessionCount,
-    applyChanges: (input) => bundleWork.run(() => openCodeLifecycleRuntime.applyOpenCodeConfigChanges(input)),
+    applyChanges: (input) => bundleWork.run(() => outsideRequests(() => openCodeLifecycleRuntime.applyOpenCodeConfigChanges(input))),
   });
   const markConfigChange = createConfigChangeMarker({
     coordinator: configApplyCoordinator,
@@ -1807,7 +1811,7 @@ async function constructWebHost(options = {}) {
     });
   };
   const startHealthMonitoring = () => openCodeLifecycleRuntime.startHealthMonitoring(HEALTH_CHECK_INTERVAL);
-  const triggerHealthCheck = () => openCodeLifecycleRuntime.triggerHealthCheck();
+  const triggerHealthCheck = () => outsideRequests(() => openCodeLifecycleRuntime.triggerHealthCheck());
   const scheduledTasksRuntime = createScheduledTasksRuntime({
     openCodeClient,
     projectConfigRuntime,

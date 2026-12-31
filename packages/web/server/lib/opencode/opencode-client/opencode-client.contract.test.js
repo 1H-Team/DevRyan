@@ -826,6 +826,9 @@ describe('errors and locations', () => {
 
   it('translates each location mode and fails closed on header and body-location', () => {
     expect(translateLocation({ mode: 'header', directory: '/a b', operation: 'op' }).headers).toEqual({ 'x-opencode-directory': '%2Fa%20b' });
+    // The text was checked as it is: a space more or less may name another folder.
+    expect(translateLocation({ mode: 'header', directory: '/a ', operation: 'op' }).headers).toEqual({ 'x-opencode-directory': '%2Fa%20' });
+    expect(() => translateLocation({ mode: 'header', directory: ' /a', operation: 'op' })).toThrow(expect.objectContaining({ code: C.locationInvalid }));
     expect(translateLocation({ mode: 'session', directory: '/a', operation: 'op' })).toMatchObject({ headers: {}, query: {} });
     expect(translateLocation({ mode: 'query-directory', directory: '/a', operation: 'op' }).query).toEqual({ directory: '/a' });
     expect(translateLocation({ mode: 'query-directory', operation: 'op' }).query).toEqual({});

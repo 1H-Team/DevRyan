@@ -33,7 +33,8 @@ const hasControlCharacter = (value) => {
 };
 
 /**
- * The trimmed directory, `null` when absent, or an error for an unusable value.
+ * The directory exactly as given, `null` when absent or blank, or an error for an unusable value.
+ * Its rights were checked for this text, so nothing here may change it.
  * @param {unknown} directory
  * @param {string} operation
  * @returns {string | null}
@@ -44,14 +45,13 @@ const normalizeLocationDirectory = (directory, operation) => {
     throw createOpenCodeClientError(OPENCODE_CLIENT_ERROR_CODES.locationInvalid, 400,
       `${operation}: the directory must be a string`, { operation, generation: 2 });
   }
-  const trimmed = directory.trim();
-  if (trimmed.length === 0) return null;
-  if (!path.isAbsolute(trimmed) || hasControlCharacter(trimmed)
-    || trimmed.split(/[\\/]+/).some((segment) => segment === '..')) {
+  if (directory.trim().length === 0) return null;
+  if (!path.isAbsolute(directory) || hasControlCharacter(directory)
+    || directory.split(/[\\/]+/).some((segment) => segment === '..')) {
     throw createOpenCodeClientError(OPENCODE_CLIENT_ERROR_CODES.locationInvalid, 400,
       `${operation}: the directory must be an absolute path without '..'`, { operation, generation: 2 });
   }
-  return trimmed;
+  return directory;
 };
 
 const locationRequired = (operation, mode) => createOpenCodeClientError(

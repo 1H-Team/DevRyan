@@ -12,7 +12,7 @@ import { namedTexts } from './composition.mjs';
  * a change to any of them is composition drift of the group until this file is reviewed.
  */
 export const SEAM_PINS = Object.freeze([
-  Object.freeze({ file: 'application.js', declaration: 'configApplyCoordinator', digest: '8b679910e71609de', reason: 'the apply coordinator and the options the server passes it (runtime mode, active-session counts, applyChanges)' }),
+  Object.freeze({ file: 'application.js', declaration: 'configApplyCoordinator', digest: 'b4040477654eb153', reason: 'the apply coordinator and the options the server passes it (runtime mode, active-session counts, applyChanges)' }),
   Object.freeze({ file: 'application.js', declaration: 'markConfigChange', digest: 'fd209b9482bff3e7', reason: 'the change marker over that coordinator' }),
   Object.freeze({ file: 'application.js', declaration: 'getCurrentCanForceConfigRestart', digest: 'f5df50ef867abfad', reason: 'whether the request\'s principal may force a restart (the request-context store; no principal: the multi-user runtime not enabled)' }),
   Object.freeze({ file: 'application.js', declaration: 'canForceConfigRestart', digest: '03a26491f7f6d3b4', reason: 'a local administrator or an admin role' }),

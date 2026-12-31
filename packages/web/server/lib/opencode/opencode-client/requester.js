@@ -131,7 +131,7 @@ const routeDenied = (operation, reason, detail) => createOpenCodeClientError(C.r
  * @property {{ allowedRoots?: () => Iterable<string> }} [policy]
  * @property {(diagnostic: Record<string, unknown>) => void} [recordDiagnostic]
  * @property {(directory: string) => void | Promise<void>} [assertOpenLocation] refuses a directory the runtime has no location for
- * @property {(directory: string) => string | Promise<string>} [launchDirectory] the path an open project has in the runtime's launch; any other directory as given
+ * @property {(directory: string) => string | Promise<string>} [launchDirectory] the path an open project has in the runtime's launch; any other directory as given. Refuses a person without rights to the path it returns
  * @property {(spec: {operation:string,method:string,path:string,body?:unknown,directory?:string,elicitationSessionID?:string}, action:()=>Promise<unknown>)=>Promise<unknown>} [withNativeWebOperation]
  */
 
@@ -205,7 +205,8 @@ export const createV2AudienceRequester = (deps, { audience } = {}) => {
     return { target: `${decision.canonicalPath}${decision.search}`, headers: location.headers, body, opens: route.location === 'query-directory' ? null : location.directory };
   };
 
-  /** The runtime compares paths as text, so an open project always goes out under the path of its launch. */
+  /** The runtime compares paths as text, so an open project always goes out under the path of its launch.
+   * `launchDirectory` also checks the person's rights to that path; nothing may change it afterwards. */
   const underLaunchDirectory = async (spec) => {
     if (!deps.launchDirectory) return spec;
     const inBody = isRecord(spec.body) && isRecord(spec.body.location) ? spec.body.location.directory : undefined;

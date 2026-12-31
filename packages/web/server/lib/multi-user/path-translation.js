@@ -55,6 +55,27 @@ const resolveCanonicalManagedPath = async (assignment, candidate) => {
   return isPathContained(canonicalRoot, canonicalCandidate) ? canonicalCandidate : null;
 };
 
+/** A person confined to assigned projects. Administrators and local access are not. */
+export const isLimitedPrincipal = (principal) => principal?.scope === 'managed' && principal.role !== 'admin';
+
+/**
+ * Whether the folder this text names now, links followed, lies in the person's
+ * assignments. Ask it about the text that is used, after its last change.
+ */
+export const isDirectoryAllowed = async (principal, directory) => {
+  if (!isLimitedPrincipal(principal)) return true;
+  const target = await resolveCanonicalPathFromNearestExistingAncestor(directory);
+  if (!target) return false;
+  for (const assignment of principal.assignments || []) {
+    for (const root of [assignment?.repositoryPath, assignment?.worktreeContainerPath]) {
+      if (typeof root !== 'string' || !path.isAbsolute(root)) continue;
+      const canonicalRoot = await resolveCanonicalPathFromNearestExistingAncestor(root);
+      if (canonicalRoot && isPathContained(canonicalRoot, target)) return true;
+    }
+  }
+  return false;
+};
+
 // Administrators retain host-wide path access: any absolute host path passes through,
 // canonicalized best-effort against the nearest existing ancestor.
 export const resolveAdminPassThroughPath = async (value) => {
