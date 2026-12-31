@@ -1,4 +1,5 @@
 import { DEFAULT_HELPER_MODEL_SELECTION, parseHelperModelSelection } from '@devryan/shared-runtime';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { projectLeftOutError } from './startup-notices.js';
@@ -29,6 +30,12 @@ export function createNativeAuthorization({ locations, manifest, getRequestPrinc
     await assertOpen(directory);
     if (await fs.realpath(directory) !== directory) throw fail('native_session_directory_mismatch');
   };
+  // Work of this computer's owner while no web request exists.
+  const assertLocalAccess = (multiUser, code = 'native_session_access_revoked') => {
+    const connection = multiUser.connection;
+    if (connection?.isLocalAccessActive?.() !== true
+      || connection.configured && (!connection.ownerPrincipal?.()?.id || connection.ownerPrincipal()?.role !== 'admin')) throw fail(code);
+  };
   const detached = async session => {
     if (!session?.id || session.time?.archived) throw fail('native_session_owner_required');
     await directoryAllowed(session.directory);
@@ -37,15 +44,70 @@ export function createNativeAuthorization({ locations, manifest, getRequestPrinc
     if (multiUser.enabled) {
       const context = await multiUser.resolveSessionPlanContext({ sessionID: session.id, directory: session.directory });
       if (!context || await fs.realpath(context.directory) !== session.directory) throw fail('native_session_access_revoked');
-    } else {
-      const connection = multiUser.connection;
-      if (connection?.isLocalAccessActive?.() !== true
-        || connection.configured && (!connection.ownerPrincipal?.()?.id || connection.ownerPrincipal()?.role !== 'admin')) throw fail('native_session_access_revoked');
-    }
+    } else assertLocalAccess(multiUser);
     // With local authentication the verified bundle and canonical session own
     // detached work; a missing HTTP principal never creates a web grant.
   };
+  // One run of one scheduled task. The grant lives in this closure and in the async context of that run only.
+  const scheduledRun = new AsyncLocalStorage();
+  const scheduledGrant = () => { const grant = scheduledRun.getStore(); return grant?.open ? grant : null; };
+  const assertScheduledTask = async (task, sessionID) => {
+    await directoryAllowed(task.directory).catch(cause => { throw cause?.code === 'ENOENT' ? fail('scheduled_task_folder_missing') : cause; });
+    const multiUser = getMultiUserRuntime();
+    if (!multiUser) throw fail('native_session_owner_unavailable');
+    if (!multiUser.enabled) {
+      if (task.ownerUserId) throw fail('scheduled_task_accounts_off');
+      return assertLocalAccess(multiUser, 'scheduled_task_local_access_inactive');
+    }
+    if (!task.ownerUserId) throw fail('scheduled_task_owner_missing');
+    const context = await multiUser.resolveScheduledTaskAuthority?.({ ownerUserId: task.ownerUserId, projectId: task.projectID,
+      branchName: task.branchName, ...(sessionID ? { sessionID, directory: task.directory } : {}) });
+    if (!context) throw fail('scheduled_task_access_revoked');
+    // Managed sessions run in the project folder only; `detached` would refuse every later step anywhere else.
+    if (await fs.realpath(context.directory) !== task.directory) throw fail('scheduled_task_worktree_unavailable');
+  };
+  const captureScheduledTask = (grant, request, session) => {
+    const { task } = grant, directory = session?.directory ?? request.directory;
+    const own = session && session.id === grant.sessionID && request.sessionID === grant.sessionID && !session.parentID;
+    const step = `${grant.step}:${request.operation}`;
+    if (directory !== task.directory) throw fail('scheduled_task_scope_denied');
+    if (step === 'new:sessions.create' && !session && !request.sessionID && request.method === 'POST'
+      && typeof request.body?.id === 'string' && request.body.id && request.body.parentID === undefined) {
+      grant.step = 'created'; grant.sessionID = request.body.id;
+    } else if (own && step === 'created:admission.command.selection') grant.step = 'command';
+    else if (own && ['created:admission.prompt', 'command:admission.command'].includes(step)) grant.step = 'sending';
+    // Only a session that received nothing; its owner may have lost access in the meantime, which is why it goes.
+    else if (own && ['created:sessions.remove', 'command:sessions.remove', 'refused:sessions.remove'].includes(step)) grant.step = 'removed';
+    else throw fail('scheduled_task_scope_denied');
+    let current = grant.step;
+    return async () => {
+      if (!grant.open || grant.step !== current) throw fail('scheduled_task_grant_closed');
+      if (current === 'removed') return directoryAllowed(task.directory);
+      try { await assertScheduledTask(task, current === 'created' ? undefined : grant.sessionID); }
+      catch (cause) { if (current === 'sending') grant.step = 'refused'; throw cause; }
+      // From here on the prompt may have reached the session, which then stays.
+      if (current === 'sending') grant.step = current = 'sent';
+      if (!grant.open) throw fail('scheduled_task_grant_closed');
+    };
+  };
   const authorization = {
+    /** May this scheduled task run now? Asked before its occurrence is claimed. */
+    assertScheduledTask: task => assertScheduledTask(task),
+    /** Host constructor only. Runs `action` with the authority of the task: one session in its project, then one
+     * prompt or command there, or the removal of that still empty session. A web principal never counts inside. */
+    withScheduledTask: async (task, action) => {
+      const { projectID, taskID, directory, ownerUserId, branchName } = task;
+      if (![projectID, taskID, directory].every(value => typeof value === 'string' && value)) throw fail('scheduled_task_scope_denied');
+      const grant = { task: Object.freeze({ projectID, taskID, directory, ownerUserId, branchName }), step: 'new', open: true };
+      return scheduledRun.run(grant, async () => {
+        try { return await action({ mayHaveSent: () => grant.step === 'sent' }); } finally { grant.open = false; }
+      });
+    },
+    /** The scheduled task whose own session this is, for the command admission of the same run. */
+    scheduledTaskFor: ({ sessionID, directory }) => {
+      const grant = scheduledGrant();
+      return grant && grant.sessionID === sessionID && grant.task.directory === directory ? grant.task : null;
+    },
     /** Before any request that makes the controller open a location. A released controller ends when it is asked
      * for one outside its configuration, so the host never asks. */
     assertOpenLocation: async directory => {
@@ -61,6 +123,8 @@ export function createNativeAuthorization({ locations, manifest, getRequestPrinc
       await detached(session);return ()=>detached(session);
     },
     captureWebAuthorization: async (request, session) => {
+      const scheduled = scheduledGrant();
+      if (scheduled) return captureScheduledTask(scheduled, request, session);
       const principal = getRequestPrincipal();
       if (!principal) throw fail('native_web_principal_required');
       // Ask the authenticator while this is still its exact private principal.

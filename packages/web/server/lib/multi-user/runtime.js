@@ -3058,7 +3058,7 @@ export async function createMultiUserRuntime({
     if (!ownerUserId) return null;
     const principal = await loadPrincipal(ownerUserId);
     if (!principal) {
-      throw Object.assign(new Error('Scheduled task owner is suspended or unavailable'), { statusCode: 403 });
+      throw Object.assign(new Error('Scheduled task owner is suspended or unavailable'), { statusCode: 403, code: 'scheduled_task_access_revoked' });
     }
     const logicalBranch = normalizeLogicalBranchName(branchName);
     const assignment = (principal.assignments || []).find((entry) => (
@@ -3066,7 +3066,7 @@ export async function createMultiUserRuntime({
       && normalizeLogicalBranchName(entry.branchName) === logicalBranch
     ));
     if (!assignment) {
-      throw Object.assign(new Error('Scheduled task branch access has been revoked'), { statusCode: 403 });
+      throw Object.assign(new Error('Scheduled task branch access has been revoked'), { statusCode: 403, code: 'scheduled_task_access_revoked' });
     }
     const target = await runWithRequestPrincipal(principal, () => ensureBranchTarget({
       repositoryPath: assignment.repositoryPath,
@@ -3075,9 +3075,28 @@ export async function createMultiUserRuntime({
       ownerId: principal.id,
     }));
     if (target.status !== 'success') {
-      throw Object.assign(new Error(target.message || 'Scheduled task branch target is not ready'), { statusCode: 409 });
+      throw Object.assign(new Error(target.message || 'Scheduled task branch target is not ready'), { statusCode: 409,
+        code: target.status === 'pending' ? 'scheduled_task_branch_pending' : 'scheduled_task_branch_unavailable' });
     }
     return { principal, assignment, directory: target.directory, branchName: logicalBranch };
+  };
+
+  // The owner's grants as they are now, never cached: asked before every effect of a scheduled run.
+  const resolveScheduledTaskAuthority = async ({ ownerUserId, projectId, branchName, sessionID, directory }) => {
+    if (!ownerUserId) return null;
+    // Accounts are being switched on or off: no answer about this person yet.
+    if (connection.admissionPaused) throw Object.assign(new Error('scheduled_task_accounts_paused'), { code: 'scheduled_task_accounts_paused' });
+    const principal = await loadPrincipal(ownerUserId, null, { includeSettings: false });
+    const logicalBranch = normalizeLogicalBranchName(branchName);
+    const assignment = (principal?.assignments || []).find((entry) => (
+      entry.projectId === projectId && normalizeLogicalBranchName(entry.branchName) === logicalBranch
+    ));
+    if (!logicalBranch || !assignment) return null;
+    if (sessionID) {
+      const owned = await resolveOwnedSessionPlanContext(principal, sessionID, directory);
+      if (owned?.projectId !== projectId || normalizeLogicalBranchName(owned.branchName) !== logicalBranch) return null;
+    }
+    return { directory: assignment.repositoryPath };
   };
 
   const resolveScheduledTaskAccess = async ({ ownerUserId, projectId, branchName }) => {
@@ -3128,13 +3147,13 @@ export async function createMultiUserRuntime({
 
   const recordScheduledTaskSessionOwnership = async ({ ownerUserId, projectId, branchName, sessionId }) => {
     const principal = await loadPrincipal(ownerUserId);
-    if (!principal) throw new Error('Scheduled task owner is suspended or unavailable');
+    if (!principal) throw Object.assign(new Error('Scheduled task owner is suspended or unavailable'), { code: 'scheduled_task_access_revoked' });
     const logicalBranch = normalizeLogicalBranchName(branchName);
     const assignment = (principal.assignments || []).find((entry) => (
       entry.projectId === projectId
       && normalizeLogicalBranchName(entry.branchName) === logicalBranch
     ));
-    if (!assignment) throw new Error('Scheduled task branch access has been revoked');
+    if (!assignment) throw Object.assign(new Error('Scheduled task branch access has been revoked'), { code: 'scheduled_task_access_revoked' });
     const row = {
       session_id: sessionId,
       user_id: principal.id,
@@ -5731,6 +5750,7 @@ export async function createMultiUserRuntime({
     resolveManagedProjectForDirectory,
     listScheduledTaskProjectIDs,
     resolveScheduledTaskAccess,
+    resolveScheduledTaskAuthority,
     resolveScheduledTaskExecution,
     recordScheduledTaskSessionOwnership,
     setTerminalOwnerTerminator(callback) {

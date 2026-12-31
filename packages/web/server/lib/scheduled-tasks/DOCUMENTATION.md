@@ -10,7 +10,7 @@ checkpoint until the owner has actually settled, with the hold kept in place.
 ## Scope
 
 - Per-project scheduled task persistence is owned by `packages/web/server/lib/projects/project-config.js`.
-- Version 2 task records optionally contain server-controlled `ownerUserId` and `target.branchName`. Ownerless version 1 tasks remain administrator-owned legacy records.
+- Version 2 task records optionally contain server-controlled `ownerUserId` and `target.branchName`. Ownerless tasks (version 1 records, and tasks made without accounts) are managed by administrators and run only while accounts are off.
 - Runtime orchestration and execution is owned by this module.
 - This module is DevRyan feature logic; it is intentionally separate from OpenCode proxy/runtime internals.
 - Owner-scoped tasks resolve their execution directory from the owner's live managed project/branch assignment. Ownerless legacy tasks continue to resolve their project path from local settings.
@@ -69,6 +69,39 @@ An occurrence whose project OpenCode does not have open (`getProjectState`: the 
 starting, or the project was left out) is not claimed: the task stays as it is, no timer
 runs, and `resumeWaitingProjects()` runs it once a start has opened the project. A run by
 hand in a left-out project answers `native_project_left_out` (409).
+
+### Authority of a run
+
+A run has the authority of its task, never that of a web request. The runtime takes an
+`AsyncLocalStorage` snapshot at construction and starts every timer and run in it, so a timer
+set by a request keeps neither the person nor a permit of that request, and a run is the same
+before and after a restart. The host passes two functions of `native-authorization.js`:
+`assertTaskAuthority` answers before the claim whether the task may run now, and
+`withTaskAuthority` runs one execution with a grant for that task (see
+`../opencode/runtime-host/DOCUMENTATION.md`). A run by hand uses the same grant; the route decides
+who may press run.
+
+- Without accounts a task runs while local access is active.
+- With accounts it runs for its `ownerUserId`, with the project and branch assignments and the
+  account status of that moment. They are asked again before the session and before the prompt.
+- With accounts a task without an owner does not run. Nobody's rights are assumed.
+
+### Waiting and refusals
+
+Everything that can refuse a run is asked before the claim: account access, directory, project
+state, OpenCode readiness and authority. There are two results:
+
+- Listed refusals (`REFUSALS` in `runtime.js`) do not change by themselves. The occurrence is
+  claimed and ends with an error in words.
+- Every other reason leaves the occurrence due and unclaimed. The task stays switched on, its
+  `lastError` says what it waits for, and the same occurrence is tried again every minute. (A
+  project that is starting or was left out has no timer and no text; see the paragraph above.) A
+  recurring task that waited runs once, not once for each missed time.
+
+If OpenCode or the accounts service goes away after the claim and before the prompt was allowed,
+the empty session is removed and the claim is given back, provided that the task did not change
+in between. Once the prompt was allowed the claim always stays: a run may be lost, never doubled.
+The same holds when the process is killed between claim and prompt.
 
 ## Public exports (routes.js)
 

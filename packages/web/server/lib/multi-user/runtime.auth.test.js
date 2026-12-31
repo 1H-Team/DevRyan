@@ -781,6 +781,7 @@ const createHarness = async ({
     projectsById,
     getAccessRows: () => mutableAccessRows.map((row) => ({ ...row })),
     getBranchRows: () => mutableBranchRows.map((row) => ({ ...row })),
+    suspend: (role) => { profileById(USER_IDS[role]).status = 'suspended'; },
     getUserPolicy: (userId) => mutableUserPolicies.find((row) => row.user_id === userId) || null,
     setAppSessionUnavailable(value) { appSessionUnavailable = value; },
     setOwnershipArchiveUnavailable(value) { ownershipArchiveUnavailable = value; },
@@ -4343,6 +4344,47 @@ describe('multi-user authentication runtime', () => {
       projectId: project.id,
       branchName: 'main',
     })).resolves.toEqual({ state: 'revoked' });
+  });
+
+  it('answers the authority of a scheduled task from the grants its owner has now', async () => {
+    const repositoryPath = await createGitRepo();
+    const project = {
+      id: '33333333-3333-4333-8333-333333333333',
+      label: 'Test Repo',
+      repository_path: repositoryPath,
+      remote_url: null,
+      default_branch: 'main',
+      status: 'active',
+    };
+    const harness = await createHarness({
+      projects: [project],
+      accessRows: [{ user_id: USER_IDS.developer, project_id: project.id, is_default: true, github_account_id: null }],
+      branchRows: [{
+        user_id: USER_IDS.developer,
+        project_id: project.id,
+        branch_name: 'main',
+        workspace_path: repositoryPath,
+        is_default: true,
+      }],
+      ownershipRows: [{
+        session_id: 'ses_foreign',
+        user_id: USER_IDS.admin,
+        project_id: project.id,
+        branch_name: 'main',
+        public_directory: repositoryPath,
+        archived_at: null,
+      }],
+    });
+    const { runtime } = harness;
+    const task = { ownerUserId: USER_IDS.developer, projectId: project.id, branchName: 'main' };
+    await expect(runtime.resolveScheduledTaskAuthority(task)).resolves.toEqual({ directory: repositoryPath });
+    // Not without an owner, not on another branch, not for an administrator without the assignment, not in another person's session.
+    for (const other of [
+      { ownerUserId: undefined }, { branchName: 'release' }, { branchName: undefined }, { projectId: 'path_local_alias' },
+      { ownerUserId: USER_IDS.admin }, { sessionID: 'ses_foreign', directory: repositoryPath },
+    ]) await expect(runtime.resolveScheduledTaskAuthority({ ...task, ...other })).resolves.toBeNull();
+    harness.suspend('developer');
+    await expect(runtime.resolveScheduledTaskAuthority(task)).resolves.toBeNull();
   });
 
   it('unregisters a managed project, drops grants, and hides it from the admin list', async () => {

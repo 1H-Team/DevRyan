@@ -1731,7 +1731,10 @@ async function constructWebHost(options = {}) {
       cursorRuntime:cursorSdkRuntime,
       executionHost: sessionExecutionHost, primaryRuntime: primaryRecoveryRuntime, taskContext: harnessTaskContext,
       captureCommandPromptAdmission: async ({ sessionID, directory }) => {
-        const principal = getRequestPrincipal();
+        const task = nativeAuthorization.scheduledTaskFor({ sessionID, directory });
+        // Like the prompt of such a task: no login owns this turn, so it gets no automatic recovery.
+        if (task?.ownerUserId) return undefined;
+        const principal = task ? { scope: 'local-admin' } : getRequestPrincipal();
         if (!principal || !['managed', 'local-admin'].includes(principal.scope)
           || (principal.scope === 'managed' && !/^[a-f0-9]{64}$/.test(principal.sessionTokenHash ?? ''))) {
           throw new Error('native_command_principal_required');
@@ -1820,6 +1823,10 @@ async function constructWebHost(options = {}) {
     buildOpenCodeUrl,
     getOpenCodeAuthHeaders,
     waitForOpenCodeReady,
+    ...(nativeAuthorization ? {
+      assertTaskAuthority: (task) => nativeAuthorization.assertScheduledTask(task),
+      withTaskAuthority: (task, action) => nativeAuthorization.withScheduledTask(task, action),
+    } : {}),
     resolveTaskExecutionContext: (input) => multiUserRuntime.resolveScheduledTaskExecution?.(input),
     recordTaskSessionOwnership: (input) => multiUserRuntime.recordScheduledTaskSessionOwnership?.(input),
     emitTaskRunEvent: (event) => {

@@ -896,6 +896,18 @@ catalog reads and authenticated manual retry/resume overrides retain their origi
 browser authorization. A generation-bearing automatic recovery never falls back
 to browser authority.
 
+`withScheduledTask(task, action)` in `native-authorization.js` is the authority of one run of one
+scheduled task. Only the host constructor hands it to the scheduled-task runtime; no route, RPC or
+plugin operation names it. The grant lives in an async context of that run and moves forward only:
+one `sessions.create` in the task's directory, then one `admission.prompt`, or one
+`admission.command.selection` with its `admission.command`, in exactly that session. Until the
+prompt was allowed it may remove that session instead. Any other operation, directory or session is
+`scheduled_task_scope_denied`, and an open grant always wins over a web principal in the same
+context. Each recheck asks the live rule: local access without accounts, or
+`multiUser.resolveScheduledTaskAuthority` for the task's owner, which includes the ownership of the
+session once it exists. The grant closes with the run; work left in its context then falls back to
+the ordinary rules. `assertScheduledTask` asks the same rule without a grant, before the claim.
+
 Cursor prompt grants return immutable `{ run, close, readOnly }`. Managed
 `readOnly` comes from the verified current task lease, never prompt input, and a
 policy change revokes the grant. The SDK owner applies this captured policy to

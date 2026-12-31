@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { resolveOpenCodeGeneration } from '../opencode/opencode-generation.js';
 import { projectLeftOutError } from '../opencode/runtime-host/startup-notices.js';
 import { DateTime } from 'luxon';
@@ -10,6 +11,31 @@ const JITTER_MAX_MS = 2_000;
 const TASK_TITLE_MAX_LENGTH = 120;
 const TASK_DUE_SLACK_MS = 5_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+const WAITING_RETRY_MS = 60_000;
+
+// A refusal that does not change by itself ends the occurrence; every other reason not to start leaves it due.
+const REFUSALS = new Map([
+  ['scheduled_task_owner_missing', 'This task does not belong to anybody, so it cannot run while DevRyan uses accounts. An administrator can create it again.'],
+  ['scheduled_task_access_revoked', 'The person this task belongs to no longer has access to its project or branch, so it did not run.'],
+  ['scheduled_task_accounts_off', 'This task belongs to an account, and DevRyan is not using accounts now, so it did not run.'],
+  ['scheduled_task_worktree_unavailable', 'The branch of this task is checked out in a separate worktree. With accounts, tasks run only in the project folder: check the branch out there, or choose another branch.'],
+  ['scheduled_task_branch_unavailable', null],
+  ['scheduled_task_folder_missing', 'The folder of this project was not found, so the task did not run.'],
+]);
+const NOT_YET = new Map([
+  ['native_session_directory_mismatch', 'its project is not open in DevRyan. If the project was just added, restart DevRyan.'],
+  ['scheduled_task_local_access_inactive', 'DevRyan cannot be used on this computer right now.'],
+  ['scheduled_task_accounts_unreachable', 'the accounts service cannot be reached.'],
+  ['scheduled_task_accounts_paused', 'accounts are being switched on or off.'],
+  ['scheduled_task_branch_pending', 'the worktree of its branch is not ready.'],
+]);
+// OpenCode or the accounts were out of reach. If nothing was sent yet, the occurrence can be given back.
+const UNREACHABLE = new Set(['native_runtime_not_ready', 'native_controller_unavailable', 'native_controller_replacing', 'native_owner_stopped',
+  'native_permit_capacity', 'native_permit_revoked', 'opencode_unavailable', 'opencode_runtime_changed', 'scheduled_task_local_access_inactive', 'scheduled_task_accounts_paused', 'native_session_owner_unavailable']);
+const isUnreachable = (error) => UNREACHABLE.has(error?.code)
+  || (error instanceof TypeError && error.message === 'fetch failed')
+  || (error?.name === 'SupabaseRequestError' && (error.status === 429 || error.status >= 500));
+const givenBack = (error) => Object.assign(new Error(safeErrorMessage(error), { cause: error }), { code: error.code, notStarted: true });
 
 const buildTaskKey = (projectID, taskID) => `${projectID}:${taskID}`;
 
@@ -60,10 +86,14 @@ const weekdayAsZeroBased = (dateTime) => {
 };
 
 const safeErrorMessage = (error, maxLength = 2_000) => {
-  const raw = error instanceof Error
+  const notYet = NOT_YET.get(error?.code);
+  const raw = REFUSALS.get(error?.code) ?? (notYet && `The task did not run: ${notYet}`) ?? (error instanceof Error
     ? (error.message || String(error))
-    : String(error ?? 'Unknown error');
-  const trimmed = raw.trim();
+    : String(error ?? 'Unknown error'));
+  // Runtime errors often carry only their code.
+  const trimmed = /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(raw.trim())
+    ? `DevRyan could not run this task (${raw.trim()}).`
+    : raw.trim();
   if (!trimmed) {
     return 'Unknown error';
   }
@@ -229,6 +259,8 @@ export const createScheduledTasksRuntime = (deps) => {
     getProjectState,
     resolveTaskExecutionContext,
     recordTaskSessionOwnership,
+    assertTaskAuthority,
+    withTaskAuthority,
     logger = console,
     maxGlobalConcurrency = DEFAULT_GLOBAL_CONCURRENCY,
     maxProjectConcurrency = DEFAULT_PROJECT_CONCURRENCY,
@@ -239,6 +271,8 @@ export const createScheduledTasksRuntime = (deps) => {
     throw new TypeError('openCodeClient must be an openCodeClient');
   }
 
+  // Timers and runs are made inside web requests too. They must keep nothing of them: not the person, not a permit.
+  const outsideRequests = AsyncLocalStorage.snapshot();
   let started = false;
   let checkpointHeld = false, checkpointFailed = false;
   const checkpointWork = new Set();
@@ -259,6 +293,7 @@ export const createScheduledTasksRuntime = (deps) => {
   const timersByTaskKey = new Map();
   const queuedTaskKeys = new Set();
   const runningTaskKeys = new Set();
+  const manualTaskKeys = new Set();
   const runningCountByProject = new Map();
   let runningGlobalCount = 0;
   let accessVerificationFailed = false;
@@ -294,7 +329,7 @@ export const createScheduledTasksRuntime = (deps) => {
     tasksByProject.set(projectID, taskMap);
   };
 
-  const scheduleTask = (projectID, taskID, nextRunAt) => {
+  const scheduleTask = (projectID, taskID, nextRunAt, minimumDelay = 0) => {
     if (checkpointHeld) return;
     const taskKey = buildTaskKey(projectID, taskID);
     clearTimerForKey(taskKey);
@@ -303,12 +338,12 @@ export const createScheduledTasksRuntime = (deps) => {
       return;
     }
 
-    const delayBase = Math.max(0, Math.round(nextRunAt - Date.now()));
+    const delayBase = Math.max(minimumDelay, Math.round(nextRunAt - Date.now()));
     const jitter = Math.floor(Math.random() * (JITTER_MAX_MS + 1));
     const delay = delayBase + jitter;
     const boundedDelay = Math.min(delay, MAX_TIMER_DELAY_MS);
 
-    const timer = setTimeout(async () => {
+    const timer = outsideRequests(() => setTimeout(async () => {
       if (delay > MAX_TIMER_DELAY_MS) {
         scheduleTask(projectID, taskID, nextRunAt);
         return;
@@ -322,7 +357,7 @@ export const createScheduledTasksRuntime = (deps) => {
       }
       queueTaskRun(projectID, taskID, 'scheduled', nextRunAt);
       pumpQueue();
-    }, boundedDelay);
+    }, boundedDelay));
 
     timersByTaskKey.set(taskKey, timer);
   };
@@ -452,7 +487,8 @@ export const createScheduledTasksRuntime = (deps) => {
     }
 
     for (const task of tasks) {
-      if (taskAccessByKey.get(buildTaskKey(projectID, task.id)) === 'runnable') {
+      // Access that could not be checked now is checked again when the task is due.
+      if (['runnable', 'unverified'].includes(taskAccessByKey.get(buildTaskKey(projectID, task.id)))) {
         await syncTaskSchedule(projectID, task);
       }
     }
@@ -570,9 +606,11 @@ export const createScheduledTasksRuntime = (deps) => {
     },
   });
 
-  const runTaskWithWatchdog = async (projectID, task, reason) => {
-    const startedAt = Date.now();
-    const title = formatScheduledSessionTitle(task, startedAt);
+  const taskAuthority = (projectID, task, directory) => ({ projectID, taskID: task.id, directory,
+    ownerUserId: task.ownerUserId, branchName: task.target?.branchName });
+
+  /** Everything that can refuse or delay a run while no session exists: where it runs, whether OpenCode is there, its authority. */
+  const prepareRun = async (projectID, task) => {
     const executionContext = task.ownerUserId && typeof resolveTaskExecutionContext === 'function'
       ? await resolveTaskExecutionContext({
           ownerUserId: task.ownerUserId,
@@ -582,22 +620,36 @@ export const createScheduledTasksRuntime = (deps) => {
         })
       : null;
     if (task.ownerUserId && !executionContext?.directory) {
-      throw new Error('scheduled task owner or branch target is unavailable');
+      throw Object.assign(new Error('scheduled task owner or branch target is unavailable'), { code: 'scheduled_task_accounts_off' });
     }
     const projectPath = executionContext?.directory || await ensureProjectPath(projectID);
     if (!projectPath) {
       throw new Error('project path is unavailable');
     }
+    const projectState = typeof getProjectState === 'function' ? await getProjectState(projectPath) : 'open';
+    if (projectState !== 'open') return { projectPath, projectState };
 
     if (typeof waitForOpenCodeReady === 'function') {
       await waitForOpenCodeReady(10_000, 250);
     }
+    await assertTaskAuthority?.(taskAuthority(projectID, task, projectPath));
+    return { projectPath, projectState };
+  };
+
+  const runPreparedTask = async (projectID, task, reason, projectPath, grant) => {
+    const startedAt = Date.now();
+    const title = formatScheduledSessionTitle(task, startedAt);
 
     // Recheck after readiness and target resolution, before any session exists.
     resolveOpenCodeGeneration(openCodeClient);
     const ops = createTaskSessionOps(openCodeClient);
 
-    const sessionID = await ops.createSession({ projectPath, title });
+    let sessionID;
+    try {
+      sessionID = await ops.createSession({ projectPath, title });
+    } catch (error) {
+      throw isUnreachable(error) ? givenBack(error) : error;
+    }
     if (!sessionID) {
       throw new Error('failed to create session');
     }
@@ -615,7 +667,7 @@ export const createScheduledTasksRuntime = (deps) => {
         });
       } catch (error) {
         await ops.deleteSession({ projectPath, sessionID }).catch(() => {});
-        throw error;
+        throw isUnreachable(error) ? givenBack(error) : error;
       }
     }
 
@@ -631,17 +683,24 @@ export const createScheduledTasksRuntime = (deps) => {
     } catch {
     }
 
-    const executedAsCommand = await ops.runCommandIfApplicable({
-      projectPath,
-      sessionID,
-      task,
-    });
-    if (!executedAsCommand) {
-      await ops.prompt({
+    try {
+      const executedAsCommand = await ops.runCommandIfApplicable({
         projectPath,
         sessionID,
         task,
       });
+      if (!executedAsCommand) {
+        await ops.prompt({
+          projectPath,
+          sessionID,
+          task,
+        });
+      }
+    } catch (error) {
+      // Refused before anything was sent: the empty session goes again.
+      if (!grant || grant.mayHaveSent()) throw error;
+      await ops.deleteSession({ projectPath, sessionID }).catch(() => {});
+      throw isUnreachable(error) ? givenBack(error) : error;
     }
 
     const finishedAt = Date.now();
@@ -653,6 +712,10 @@ export const createScheduledTasksRuntime = (deps) => {
       finishedAt,
     };
   };
+
+  const runTaskWithWatchdog = (projectID, task, reason, projectPath) => (typeof withTaskAuthority === 'function'
+    ? withTaskAuthority(taskAuthority(projectID, task, projectPath), (grant) => runPreparedTask(projectID, task, reason, projectPath, grant))
+    : runPreparedTask(projectID, task, reason, projectPath));
 
   const releaseRunningSlot = (projectID, taskKey) => {
     runningTaskKeys.delete(taskKey);
@@ -690,14 +753,21 @@ export const createScheduledTasksRuntime = (deps) => {
   };
 
   const waitingProjectIDs = new Set();
-  const readProjectState = async (projectID, task) => {
-    if (typeof getProjectState !== 'function') return 'open';
-    const context = task.ownerUserId && typeof resolveTaskExecutionContext === 'function'
-      ? await resolveTaskExecutionContext({ ownerUserId: task.ownerUserId, projectId: projectID,
-          branchName: task.target?.branchName, taskId: task.id }).catch(() => null)
-      : null;
-    const directory = context?.directory || await ensureProjectPath(projectID);
-    return directory ? getProjectState(directory) : 'open';
+  /** The occurrence stays due and unclaimed. The task says why, and the same occurrence is tried again. */
+  const waitForAnotherTry = async (projectID, taskID, scheduledFor, error) => {
+    const lastError = `This task is waiting: ${NOT_YET.get(error.code) ?? safeErrorMessage(error.cause ?? error)}`;
+    try {
+      const result = await projectConfigRuntime.updateScheduledTaskStateConditionally(projectID, taskID,
+        (latest) => latest.enabled && latest.state?.nextRunAt === scheduledFor && latest.state?.lastError !== lastError,
+        { statePatch: { lastError, updatedAt: Date.now() } });
+      if (result.updated) updateInMemoryTask(projectID, result.task);
+    } catch {
+      // The reason is only shown; the next try does not depend on it.
+    }
+    // Changed or removed meanwhile: its own timer is already set.
+    const task = tasksByProject.get(projectID)?.get(taskID);
+    if (started && task?.enabled && task.state?.nextRunAt === scheduledFor) scheduleTask(projectID, taskID, scheduledFor, WAITING_RETRY_MS);
+    return { ok: false, skipped: true };
   };
   const resumeWaitingProjects = async () => {
     if (!started) return;
@@ -713,7 +783,8 @@ export const createScheduledTasksRuntime = (deps) => {
     }
 
     const claimAt = Date.now();
-    return projectConfigRuntime.updateScheduledTaskStateConditionally(
+    let before;
+    const claim = await projectConfigRuntime.updateScheduledTaskStateConditionally(
       projectID,
       taskID,
       (latestTask) => (
@@ -723,6 +794,7 @@ export const createScheduledTasksRuntime = (deps) => {
         && scheduledFor <= claimAt + TASK_DUE_SLACK_MS
       ),
       (latestTask) => {
+        before = latestTask;
         const oneTime = latestTask.schedule?.kind === 'once';
         const nextRunAt = oneTime ? null : computeNextRunAt(latestTask, claimAt);
         return {
@@ -740,6 +812,23 @@ export const createScheduledTasksRuntime = (deps) => {
         };
       },
     );
+    return { ...claim, before };
+  };
+
+  /** Gives a claimed occurrence back when nothing was sent for it, unless the task was changed or run since. */
+  const releaseClaim = async (projectID, claim) => {
+    const { task: claimed, before } = claim;
+    const same = (latest, key) => JSON.stringify(latest[key]) === JSON.stringify(claimed[key]);
+    const result = await projectConfigRuntime.updateScheduledTaskStateConditionally(projectID, claimed.id,
+      (latest) => latest.state?.lastStatus === 'running'
+        && ['lastScheduledFor', 'lastRunAt', 'nextRunAt'].every((key) => latest.state[key] === claimed.state[key])
+        && ['enabled', 'schedule', 'execution', 'ownerUserId', 'target'].every((key) => same(latest, key)),
+      { enabled: before.enabled, statePatch: {
+        lastScheduledFor: before.state?.lastScheduledFor, nextRunAt: before.state?.nextRunAt, lastRunAt: before.state?.lastRunAt,
+        lastStatus: before.state?.lastStatus, lastError: before.state?.lastError, updatedAt: Date.now(),
+      } });
+    if (result.updated) updateInMemoryTask(projectID, result.task);
+    return result.updated;
   };
 
   const recordClaimFailure = async (projectID, taskID, scheduledFor, error) => {
@@ -770,7 +859,7 @@ export const createScheduledTasksRuntime = (deps) => {
     }
   };
 
-  const runTask = admitCheckpointWork(async (projectID, taskID, reason, scheduledFor) => {
+  const runTask = admitCheckpointWork((...args) => outsideRequests(async (projectID, taskID, reason, scheduledFor) => {
     const taskMap = tasksByProject.get(projectID);
     const initialTask = taskMap?.get(taskID);
     if (!initialTask || !initialTask.enabled) {
@@ -784,11 +873,19 @@ export const createScheduledTasksRuntime = (deps) => {
       return { ok: false, skipped: true, revoked: true };
     }
     if (accessState !== 'runnable') {
+      if (reason === 'scheduled' && accessState === 'unverified') await waitForAnotherTry(projectID, taskID, scheduledFor, { code: 'scheduled_task_accounts_unreachable' });
       return { ok: false, skipped: true, accessState };
     }
 
     // While the project is not open the occurrence stays due and unclaimed; the start that opens it runs it.
-    const projectState = await readProjectState(projectID, initialTask);
+    let prepared, refusal;
+    try {
+      prepared = await prepareRun(projectID, initialTask);
+    } catch (error) {
+      if (reason === 'scheduled' && !REFUSALS.has(error?.code)) return waitForAnotherTry(projectID, taskID, scheduledFor, error);
+      refusal = error;
+    }
+    const projectState = prepared?.projectState ?? 'open';
     if (reason === 'scheduled' && projectState !== 'open') {
       waitingProjectIDs.add(projectID);
       return { ok: false, skipped: true };
@@ -809,10 +906,10 @@ export const createScheduledTasksRuntime = (deps) => {
 
     try {
       let task = initialTask;
+      let claim;
       const runStartedAt = Date.now();
 
       if (reason === 'scheduled') {
-        let claim;
         try {
           claim = await claimScheduledOccurrence(projectID, taskID, scheduledFor);
         } catch (error) {
@@ -855,7 +952,8 @@ export const createScheduledTasksRuntime = (deps) => {
       try {
         // Keep the original operation after a watchdog timeout releases its
         // display/concurrency slot; that timeout does not stop its writes.
-        const runPromise = ownCheckpointWork(runTaskWithWatchdog(projectID, task, reason));
+        if (refusal) throw refusal;
+        const runPromise = ownCheckpointWork(runTaskWithWatchdog(projectID, task, reason, prepared.projectPath));
         let timeoutID;
         const timeoutPromise = new Promise((_, reject) => {
           timeoutID = setTimeout(() => {
@@ -875,6 +973,9 @@ export const createScheduledTasksRuntime = (deps) => {
           { projectID, taskID, status, reason, sessionID, durationMs },
         );
       } catch (error) {
+        if (error?.notStarted && claim && await releaseClaim(projectID, claim).catch(() => false)) {
+          return await waitForAnotherTry(projectID, taskID, scheduledFor, error);
+        }
         status = 'error';
         errorMessage = safeErrorMessage(error);
         logger.warn?.('[ScheduledTasks] run failed', {
@@ -942,7 +1043,7 @@ export const createScheduledTasksRuntime = (deps) => {
     } finally {
       releaseRunningSlot(projectID, taskKey);
     }
-  });
+  }, ...args));
 
   const pumpQueue = () => {
     if (!started) {
@@ -975,7 +1076,7 @@ export const createScheduledTasksRuntime = (deps) => {
 
   const runNow = async (projectID, taskID) => {
     const taskKey = buildTaskKey(projectID, taskID);
-    if (runningTaskKeys.has(taskKey)) {
+    if (runningTaskKeys.has(taskKey) || manualTaskKeys.has(taskKey)) {
       return {
         ok: false,
         running: true,
@@ -990,7 +1091,9 @@ export const createScheduledTasksRuntime = (deps) => {
       };
     }
 
-    return runTask(projectID, taskID, 'manual');
+    // From the first moment: the checks before a run can take seconds.
+    manualTaskKeys.add(taskKey);
+    try { return await runTask(projectID, taskID, 'manual'); } finally { manualTaskKeys.delete(taskKey); }
   };
 
   const start = async () => {
