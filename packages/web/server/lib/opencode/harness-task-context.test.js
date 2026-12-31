@@ -325,6 +325,26 @@ describe('native canonical task-context adapter on OpenCode 2', () => {
     try{expect(await host.readNativePlanPolicy(scope,async()=>raw)).toEqual({objectiveID:'msg_user',readOnly:true});}
     finally{await host.drain();}
   });
+  it('keeps a running read-only command of an unmarked Plan prompt readable after a later normal prompt',async()=>{
+    // Only the present record named the agent of such a prompt, so what was recorded at the start stands.
+    routes['message:ses_root/msg_later']={info:{id:'msg_later',sessionID:'ses_root',role:'user'},parts:[{type:'text',text:'Go on.'}]};
+    const client=fakeClient(),record={...primary,agent:'plan'},host=createHost(client,record);
+    const raw=async({messageID})=>({id:messageID,type:'user',sessionID:'ses_root',metadata:{devryan:{planMode:false}}});
+    const owner=createNativeAdmissionOwner({directory:scope.directory,ownerID:'fixture',getSession:id=>client.sessions.get(id,{directory:scope.directory}),
+      runtime:{registerNativeSession:async()=>{},nativeAdmissionState:async()=>({revision:0,held:false})},authorizeOperation:async()=>{},
+      readPlanPolicy:input=>host.readNativePlanPolicy(input,raw)});
+    const start=async(toolID,callID)=>{const authorization={operation:'tool.execute',sessionID:'ses_root',messageID:'msg_assistant',input:{toolID,callID,provenance:{kind:'native',id:`opencode.tool.${toolID}`}}};
+      return {directory:scope.directory,sessionID:'ses_root',messageID:'msg_assistant',callID,tool:toolID,authorization,permit:await owner.handleRpc('native.admission.authorize',authorization)};};
+    try{
+      const reads=[await start('grep','call_grep'),await start('shell','call_shell')];
+      Object.assign(record,{anchorID:'msg_later',objectiveID:undefined,agent:'orchestrator'});
+      for(const read of reads){await owner.recheckExecution(read);expect(await owner.readOnlyExecution(read)).toBe(true);}
+      // The later prompt itself may write.
+      const writer=await start('write','call_write');
+      Object.assign(record,{anchorID:'msg_user',agent:'plan'});
+      await owner.recheckExecution(writer);
+    }finally{owner.dispose();await host.drain();}
+  });
   it('keeps verified non-managed or pruned children confined to reviewed reads when their assignment is absent',async()=>{
     routes['session:ses_child']={id:'ses_child',directory:scope.directory,projectID:'project_a',parentID:'ses_root'};
     const client=fakeClient(),host=createHost(client,null);

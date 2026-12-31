@@ -164,6 +164,8 @@ export const createHarnessTaskContextHost = (options) => {
   };
   // `objectiveID` asks for the policy of that prompt: a command keeps the policy of the prompt that started it, whatever
   // the person sends while it runs. Without it the present prompt decides. A child's policy names its root's prompt.
+  // An unmarked Plan prompt is known by its agent alone, and the record names only the present prompt's agent; for an
+  // earlier one `startedReadOnly`, recorded when the command started, stands.
   const readNativePlanPolicy = async (input, readNativeUserMessage) => {
     const context = await readScope(input);
     if (context.session.parentID) {
@@ -192,7 +194,7 @@ export const createHarnessTaskContextHost = (options) => {
     const anchor = await readMessage({ ...input, messageID: objectiveID });
     const legacyRestriction = anchor.parts.some(part => part.type === 'text' && part.synthetic === true
       && part.text?.startsWith('User has requested to enter plan mode'));
-    return { objectiveID, readOnly: objectiveID === present && primary.agent === 'plan' || raw.metadata?.devryan?.agent === 'plan'
+    return { objectiveID, readOnly: (objectiveID === present ? primary.agent === 'plan' : input.startedReadOnly === true) || raw.metadata?.devryan?.agent === 'plan'
       || raw.metadata?.devryan?.planMode === true || raw.metadata?.devryanPlanMode === true || raw.metadata?.openchamberPlanMode === true || legacyRestriction };
   };
   const authorizeNativeTaskInvocation = async (input) => {

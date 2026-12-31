@@ -477,7 +477,7 @@ export function createNativeAdmissionOwner(options) {
     if (entry.reauthorize) { await entry.reauthorize(); assertEntry(entry); }
     if (entry.readOnlyPolicy && request.operation !== 'store.claim') {
       // Judged by the prompt that started it: a later prompt, in Plan mode or not, does not take back a running command's files.
-      const current = await planPolicy(entry.request, { directory: entry.directory }, entry.readOnlyPolicy.objectiveID);
+      const current = await planPolicy(entry.request, { directory: entry.directory }, entry.readOnlyPolicy);
       if (stable(current) !== stable(entry.readOnlyPolicy)) throw fail('native_plan_policy_changed', 403);
     }
     if (entry.deferredExecutionWake && !['execution.deferred.wake', 'execution.wake'].includes(request.operation)) {
@@ -535,15 +535,15 @@ export function createNativeAdmissionOwner(options) {
       || origin.id === 'devryan.slim' && ['ast_grep_search', 'webfetch'].includes(tool))) return false;
     return true;
   };
-  const readPlanPolicy = async (request, session, objectiveID) => {
+  const readPlanPolicy = async (request, session, started) => {
     if (request.operation !== 'tool.execute' || typeof options.readPlanPolicy !== 'function') return undefined;
     const policy = await options.readPlanPolicy({ sessionID: request.sessionID, directory: session.directory, messageID: request.messageID,
-      ...(objectiveID === undefined ? {} : { objectiveID }) });
+      ...(started?.objectiveID === undefined ? {} : { objectiveID: started.objectiveID, startedReadOnly: started.readOnly }) });
     if (typeof policy?.readOnly !== 'boolean') throw fail('native_plan_policy_unavailable', 503);
     return policy;
   };
-  const planPolicy = async (request, session, objectiveID) => {
-    const policy = await readPlanPolicy(request, session, objectiveID);
+  const planPolicy = async (request, session, started) => {
+    const policy = await readPlanPolicy(request, session, started);
     if (blockedPlanWriter(request, policy)) throw planWriteDenied(request.input?.nativeToolID ?? request.input?.toolID);
     return policy;
   };

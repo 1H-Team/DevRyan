@@ -54,7 +54,7 @@ export interface NativeDeferredWakeReceipt {
   readonly sessionID: string;
 }
 export interface NativeAdmissionOwnerOptions {
- readonly readPlanPolicy?:(input:{readonly sessionID:string;readonly directory:string;readonly messageID?:string;readonly objectiveID?:string})=>Promise<{readonly readOnly:boolean;readonly objectiveID?:string}>;
+ readonly readPlanPolicy?:(input:{readonly sessionID:string;readonly directory:string;readonly messageID?:string;readonly objectiveID?:string;readonly startedReadOnly?:boolean})=>Promise<{readonly readOnly:boolean;readonly objectiveID?:string}>;
  readonly recordPlanToolDenial?:(request:OperationRequest,session:NativeSessionIdentity,recheck:()=>Promise<void>,
    guard:Readonly<{assertCurrent:()=>void;admissionRevision:number}>)=>Promise<void>;
  readonly validatePlanImplementation?:(accepted:Readonly<Record<string,unknown>>)=>Promise<void>;

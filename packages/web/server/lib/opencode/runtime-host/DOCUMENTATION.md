@@ -1781,7 +1781,10 @@ A command keeps the policy of the prompt that started it, from its start to the
 publication of its files. The permit holds that prompt's ID (`objectiveID`; for a
 subagent, the prompt of its root) and every recheck asks for that prompt's policy, not
 the present one's. So a message sent while a command runs, also one in Plan mode,
-neither drops nor delays its files; Plan mode refuses new writers only. Undoing the
+neither drops nor delays its files; Plan mode refuses new writers only. A Plan prompt
+without a mark of its own is known only by its agent, which the record keeps for the
+present prompt alone, so its running reads stay read-only by what was recorded at their
+start (`startedReadOnly`) and still return their result. Undoing the
 command's own prompt removes its policy and refuses the publication, as do a Stop, a
 hold, a changed admission revision, another directory and lost access.
 
