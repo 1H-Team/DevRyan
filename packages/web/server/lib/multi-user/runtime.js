@@ -113,6 +113,7 @@ import {
   buildUserManagementProfileQuery,
 } from './user-profile-visibility.js';
 import {
+  isLimitedPrincipal,
   isPathContained,
   publicizeValue,
   resolveAssignmentForValue,
@@ -450,7 +451,13 @@ const rewriteBodyPaths = async (body, principal, { translatePathFields = true } 
     ...(translatePathFields ? ['path', 'oldPath', 'newPath'] : []),
   ];
   for (const key of keys) {
-    if (typeof body[key] !== 'string') continue;
+    if (typeof body[key] !== 'string') {
+      // A path in any other shape cannot be checked here, so nobody behind this may read one.
+      if (isLimitedPrincipal(principal) && body[key] !== undefined && body[key] !== null) {
+        throw Object.assign(new Error('Path is outside your assigned workspace'), { statusCode: 403 });
+      }
+      continue;
+    }
     const translated = await translateDirectoryValue(principal, body[key]);
     if (!translated) throw Object.assign(new Error('Path is outside your assigned workspace'), { statusCode: 403 });
     body[key] = translated;

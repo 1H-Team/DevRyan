@@ -84,7 +84,22 @@ export const resolveAdminPassThroughPath = async (value) => {
   return resolveCanonicalPathFromNearestExistingAncestor(input);
 };
 
+/** Whether nothing that trims this text later makes it name another place. */
+const isTrimmed = (value) => typeof value === 'string' && value === value.trim();
+
+/**
+ * The real path of `value`, or null when the person has no right to it. Code
+ * behind this check trims paths, and the trimmed text is another path that
+ * nobody checked. So for a limited person neither the text that came nor the
+ * path that is handed on may start or end with white space.
+ */
 export const translateDirectoryValue = async (principal, value) => {
+  if (!isLimitedPrincipal(principal)) return translateDirectoryText(principal, value);
+  const translated = isTrimmed(value) ? await translateDirectoryText(principal, value) : null;
+  return isTrimmed(translated) ? translated : null;
+};
+
+const translateDirectoryText = async (principal, value) => {
   const assignment = resolveAssignmentForValue(principal, value);
   if (!assignment) {
     if (principal?.role === 'admin') return resolveAdminPassThroughPath(value);
@@ -122,16 +137,19 @@ export const translateDirectoryHeaderValue = async (principal, value) => {
   const input = typeof value === 'string' ? value : '';
   if (!input) return null;
 
-  const rawTranslation = await translateDirectoryValue(principal, input);
-  if (rawTranslation) return rawTranslation;
-
-  let decoded;
+  let decoded = null;
   try {
     decoded = decodeURIComponent(input);
   } catch {
-    return null;
+    // Not encoded: only the raw text can name a directory.
   }
-  if (decoded === input) return null;
+  // Readers of the header decode it once more, so both forms must hold.
+  if (isLimitedPrincipal(principal) && decoded !== null && !isTrimmed(decoded)) return null;
+
+  const rawTranslation = await translateDirectoryValue(principal, input);
+  if (rawTranslation) return rawTranslation;
+
+  if (decoded === null || decoded === input) return null;
   return translateDirectoryValue(principal, decoded);
 };
 

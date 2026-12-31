@@ -1,6 +1,7 @@
 import { resolveDevRyanDataRoot } from '@devryan/shared-runtime/node/data-root.js';
 import { readVersionedFile, writeVersionedFile } from './file-versions.js';
 import { openRealFile, readRealFile } from './real-file.js';
+import { isLimitedPrincipal } from '../multi-user/path-translation.js';
 import { createDeterministicGitReadCache } from './git-read-cache.js';
 import { createFsWatchHandler, createFsWatchHub, FS_WATCH_MAX_DIRECTORIES } from './watch.js';
 import { isProtectedDotenvPath, shouldHideProtectedDotenv } from '../multi-user/dotenv-visibility.js';
@@ -1364,9 +1365,13 @@ export const registerFsRoutes = (app, dependencies) => {
   });
 
   app.get('/api/fs/list', async (req, res) => {
-    const rawPath = typeof req.query.path === 'string' && req.query.path.trim().length > 0
-      ? req.query.path.trim()
-      : os.homedir();
+    let rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    if (!rawPath) {
+      // Only somebody who may see the whole host starts at its home folder.
+      const limited = isLimitedPrincipal(req.principal);
+      rawPath = limited ? (await resolveProjectDirectory(req)).directory : os.homedir();
+      if (!rawPath) return res.status(403).json({ error: 'Access to directory denied' });
+    }
     const respectGitignore = req.query.respectGitignore === 'true';
     let resolvedPath = '';
 

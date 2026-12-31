@@ -714,6 +714,11 @@ const normalizeDirectoryPath = (value) => {
   }
 
   const trimmed = value.trim();
+  // The trimmed text names another folder, which nobody checked. The gate refuses such a path in a request;
+  // this one came from Git itself, for example from its list of worktrees.
+  if (trimmed !== value && hasLimitedAccess()) {
+    throw Object.assign(new Error('Directory is outside your assigned workspace'), { statusCode: 403 });
+  }
   if (!trimmed) {
     return trimmed;
   }

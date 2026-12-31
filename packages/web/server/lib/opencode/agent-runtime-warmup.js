@@ -5,6 +5,7 @@ import {
   withHarnessResult,
 } from './harness-result.js';
 import { resolveGen2OpenCodeClient } from './opencode-client-seam.js';
+import { isDirectoryAllowed } from '../multi-user/path-translation.js';
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 70_000;
@@ -415,8 +416,13 @@ function registerAgentRuntimeWarmupRoute(app, warmupRuntime) {
   app.post('/api/startup/agent-runtime-warmup', express.json({ limit: '16kb' }), async (req, res) => {
     try {
       const body = isObject(req.body) ? req.body : {};
+      const directory = normalizeDirectory(body.directory);
+      // This body is parsed behind the accounts' check, so the check is made here.
+      if (directory && !await isDirectoryAllowed(req.principal, directory)) {
+        return res.status(403).json({ error: 'Directory is outside your assigned workspace' });
+      }
       const result = await warmupRuntime.warm({
-        directory: normalizeDirectory(body.directory),
+        directory,
         timeoutMs: DEFAULT_TIMEOUT_MS,
         commandTimeoutMs: DEFAULT_COMMAND_TIMEOUT_MS,
         mcpTimeoutMs: DEFAULT_MCP_TIMEOUT_MS,

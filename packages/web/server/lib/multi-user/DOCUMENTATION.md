@@ -116,6 +116,15 @@ The secret key is sent only in Supabase's `apikey` header when it is a modern
   path first, otherwise decodes exactly once, then applies the same canonical
   assignment and symlink-containment checks before forwarding the canonical
   header upstream.
+- A limited person's path is refused when it, its decoded form or the real path
+  behind it starts or ends with white space: later code trims paths, and the
+  trimmed text would be a path that nobody checked. It is also refused when it
+  is not text. The Git service refuses such a folder too when Git names it.
+- The gate checks `directory`, `cwd`, `root` and `workingDirectory`, outside Git
+  and GitHub also `path`, `oldPath` and `newPath`, and in a body `projectPath` and
+  `worktreeRoot`. A route that reads another path field, or parses its body
+  behind the gate, checks it itself; `runtime.auth.test.js` lists every field and
+  who checks it.
 - That check is the first of two. `isDirectoryAllowed` asks again for the path
   that is sent to OpenCode, after its last decoding and with links followed
   ([native host](../opencode/runtime-host/DOCUMENTATION.md)). Code between the

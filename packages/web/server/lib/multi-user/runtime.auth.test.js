@@ -20,6 +20,8 @@ import { createDotenvVisibilityMiddleware } from './dotenv-visibility.js';
 import { getRequestPrincipal, runWithRequestPrincipal } from './request-context.js';
 import { createOpenCodeClient } from '../opencode/opencode-client/index.js';
 import { registerQuestionRoutes } from '../opencode/question-routes.js';
+import { registerAgentRuntimeWarmupRoute } from '../opencode/agent-runtime-warmup.js';
+import { registerFsRoutes } from '../fs/routes.js';
 import { createNativeAuthorization } from '../opencode/runtime-host/native-authorization.js';
 import { createOpenCodeV2FacadeRouter } from '../opencode/v2/facade-routes.js';
 
@@ -1098,6 +1100,213 @@ describe('Git routes behind the access gate', () => {
       expect(await remotes()).toBe(before);
     }
   }, 30_000);
+});
+
+describe('paths of a request behind the access gate', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  // Every path field that the server's routes read, and who checks it. A field that is new here needs a decision:
+  // the gate checks it (`rewriteUrlQuery`, `rewriteBodyPaths`), or the reason stands next to its name.
+  const PATH_FIELDS = {
+    directory: 'gate', cwd: 'gate', root: 'gate', workingDirectory: 'gate', path: 'gate', oldPath: 'gate', newPath: 'gate',
+    projectPath: 'gate, body', worktreeRoot: 'gate, body',
+    workspace: 'the question routes ask isDirectoryAllowed; the facade refuses it',
+    destinationPath: 'clone is for administrators',
+    file: 'Git resolves it inside the checked project; evidence is for administrators',
+    files: 'Git resolves each inside the checked project', selectedFiles: 'Git resolves each inside the checked project',
+    filePath: 'read only to hide environment files',
+    expanded: 'relative to the checked directory, never through a link', selected: 'relative to the checked directory, never through a link',
+    subpath: 'inside a remote skill repository', configPath: 'tunnel settings are for administrators',
+    repositoryPath: 'project management is for administrators',
+  };
+  const isPathName = (name) => name !== 'allowOutsideWorkspace'
+    && /(?:path|dir|directory|folder|root|cwd|(?<!pro)files?|workspace|worktree|location|expanded|selected)$/i.test(name);
+
+  const readPathFields = async () => {
+    const server = path.resolve(import.meta.dirname, '../..');
+    const names = new Set(['root', 'workingDirectory', 'projectPath']);
+    for (const entry of await fs.readdir(server, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !/\.m?js$/.test(entry.name) || /\.test\.|^test-|fixture/.test(entry.name)) continue;
+      const file = path.join(entry.parentPath, entry.name);
+      // The bodies that DevRyan itself sends to OpenCode and its host.
+      if (/node_modules|opencode-client|route-policy\.js|native-process-protocol\.js/.test(file)) continue;
+      const text = await fs.readFile(file, 'utf8');
+      for (const [, name] of text.matchAll(/\b(?:(?:req|request)\??\.(?:query|body|params)|body|submitted|query|params)\??\.(\w+)/g)) names.add(name);
+      for (const [, name] of text.matchAll(/(?<!eaders)\.(?:get|getAll|has)\(\s*['"](\w+)['"]/g)) if (/earchParams|URL\(/.test(text)) names.add(name);
+      for (const [, list] of text.matchAll(/\{([^{}]*)\}\s*=\s*(?:req|request)\??\.(?:query|body)\b/g)) {
+        for (const part of list.split(',')) names.add(part.trim().split(/[:=\s]/)[0]);
+      }
+    }
+    return [...names].filter(isPathName).sort();
+  };
+
+  const FAMILIES = {
+    fs: [['get', 'fs/list', 'path'], ['get', 'fs/read', 'path'], ['get', 'fs/raw', 'path'], ['get', 'fs/stat', 'path'], ['get', 'fs/watch', 'directory'],
+      ['post', 'fs/mkdir', 'path'], ['post', 'fs/write', 'path'], ['post', 'fs/delete', 'path'], ['post', 'fs/rename', 'oldPath'], ['post', 'fs/rename', 'newPath'],
+      ['post', 'fs/reveal', 'path'], ['post', 'fs/exec', 'cwd']],
+    find: [['get', 'find/file', 'directory'], ['get', 'file/content', 'path']],
+    git: [...['status', 'branches', 'log', 'diff', 'file-diff', 'worktrees', 'worktree-type'].map((route) => ['get', `git/${route}`, 'directory']),
+      ...['commit', 'stage', 'revert', 'checkout', 'pull', 'push', 'fetch'].map((route) => ['post', `git/${route}`, 'directory', 'query']),
+      ['post', 'git/validate-directory', 'directory'], ['post', 'git/validate-directory', 'worktreeRoot']],
+    github: [['get', 'github/pr/status', 'directory'], ['post', 'github/pr/create', 'directory']],
+    evidence: [['get', 'evidence/project', 'directory'], ['put', 'evidence/project', 'directory']],
+    diagnostics: [['post', 'diagnostics/harness', 'directory']],
+    orchestration: [['get', 'orchestration/objective/verification', 'directory']],
+    terminal: [['post', 'terminal/create', 'cwd'], ['post', 'terminal/x/restart', 'cwd']],
+    preview: [['get', 'preview/instances', 'directory'], ['post', 'preview/targets', 'directory'], ['post', 'preview/instances/register', 'directory']],
+    session: [['get', 'session', 'directory'], ['get', 'permission', 'directory'], ['post', 'session/x/plan-revisions/y', 'directory']],
+  };
+  const PADS = { space: ' ', tab: '\t', 'line break': '\n', 'no-break space': '\u00a0' };
+
+  /** The real accounts edge, then the real file, Git and warm-up routes; `passed` is every request the edge let through. */
+  const createPathHarness = async (role) => {
+    const mine = await createGitRepo(), other = await createGitRepo();
+    await fs.writeFile(path.join(other, 'secret.txt'), 'elsewhere\n');
+    await fs.symlink(other, path.join(mine, 'link'));
+    await fs.mkdir(path.join(mine, 'sub'));
+    // A real folder whose name ends in a space, next to a link with the same name without it.
+    await fs.mkdir(path.join(mine, 'twin '));
+    await fs.symlink(other, path.join(mine, 'twin'));
+    await fs.symlink(path.join(mine, 'twin '), path.join(mine, 'to-twin'));
+    const projectId = '63333333-3333-4333-8333-333333333333', userId = USER_IDS[role];
+    const harness = await createHarness({
+      profiles: [fixtureProfile(role)], signedInRole: role,
+      projects: [{ id: projectId, label: 'Project', repository_path: mine, remote_url: 'https://github.com/example/project.git', default_branch: 'main', status: 'active' }],
+      accessRows: [{ user_id: userId, project_id: projectId, is_default: true, github_account_id: null }],
+      branchRows: [{ user_id: userId, project_id: projectId, branch_name: 'main', workspace_path: mine, is_default: true }],
+      userPolicies: role === 'admin' ? [] : [{ user_id: userId, capabilities: { files: true, terminal: true, browser: true, manageGit: true, push: true, github: true } }],
+    });
+    const { cookie } = await passwordLogin(harness, { role });
+    const passed = [], warmed = [];
+    const app = express();
+    app.use('/api/startup', (_req, _res, next) => next());
+    app.use((req, res, next) => (req.path.startsWith('/api/startup') ? next() : express.json()(req, res, next)));
+    app.use('/api', (req, res, next) => harness.runtime.authController.requireAuth(req, res, next));
+    app.use('/api', (req, _res, next) => { passed.push(req.originalUrl); next(); });
+    registerFsRoutes(app, {
+      os: { ...os, homedir: () => other }, path, fsPromises: fs, spawn: vi.fn(() => { throw new Error('no program in this test'); }), crypto,
+      normalizeDirectoryPath: (value) => (typeof value === 'string' ? value.trim() : value),
+      resolveProjectDirectory: async () => ({ directory: mine }), buildAugmentedPath: () => process.env.PATH,
+      resolveGitBinaryForSpawn: () => 'git', devryanUserConfigRoot: path.join(mine, '.config'), authorizeImageAssetGrant: async () => null,
+    });
+    registerGitRoutes(app);
+    registerAgentRuntimeWarmupRoute(app, { warm: async ({ directory }) => { warmed.push(directory); return { status: 'ready' }; } });
+    app.use('/api', (_req, res) => res.status(501).json({ error: 'not in this test' }));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const ask = async (method, route, { query = {}, body, header } = {}) => {
+      passed.length = 0;
+      let call = request(app)[method](`/api/${route}`).query(query).set('Cookie', cookie).set('X-DevRyan-CSRF', '1');
+      if (header !== undefined) call = call.set('x-opencode-directory', header);
+      const { status, text } = method === 'get' ? await call : await call.send(body ?? {});
+      return { status, text, passed: passed.length };
+    };
+    const outside = async () => ({
+      files: (await fs.readdir(other, { recursive: true })).filter((name) => !name.startsWith('.git')).sort(),
+      secret: await fs.readFile(path.join(other, 'secret.txt'), 'utf8'),
+      head: (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: other })).stdout,
+    });
+    return { mine, other, ask, warmed, outside };
+  };
+
+  it('knows every path field that a route reads', async () => {
+    const found = await readPathFields();
+    expect(found).toEqual(Object.keys(PATH_FIELDS).sort());
+    const { other, ask } = await createPathHarness('developer');
+    for (const [name, who] of Object.entries(PATH_FIELDS)) {
+      const inQuery = await ask('get', 'probe', { query: { [name]: other } });
+      const inBody = await ask('post', 'probe', { body: { [name]: other } });
+      expect([inQuery.passed, inBody.passed], name).toEqual(who === 'gate' ? [0, 0] : who === 'gate, body' ? [1, 0] : [1, 1]);
+    }
+  });
+
+  it('lets a limited person reach no other project on any kind of route', async () => {
+    const { mine, ask, outside } = await createPathHarness('developer');
+    const before = await outside();
+    const link = path.join(mine, 'link');
+    const places = [link, path.join(mine, 'to-twin'), path.join(mine, 'twin '),
+      ...Object.values(PADS).flatMap((pad) => [`${link}${pad}`, `${pad}${link}`, `${link}/${pad}`, `${mine}/sub/../link${pad}`])];
+    for (const [family, routes] of Object.entries(FAMILIES)) {
+      for (const [method, route, field, where = method === 'get' ? 'query' : 'body'] of routes) {
+        for (const place of places) {
+          const answer = await ask(method, route, { [where]: { [field]: place } });
+          const label = `${family}: ${method} ${route} ${field}=${JSON.stringify(place.slice(mine.length))}`;
+          expect([400, 403, 404], label).toContain(answer.status);
+          expect(answer.passed, label).toBe(0);
+          expect(answer.text, label).not.toMatch(/secret|elsewhere/);
+        }
+      }
+    }
+    // The header, as it is and encoded once.
+    for (const place of places) {
+      for (const header of [encodeURIComponent(place), ...(/^[\x21-\x7e][\x20-\x7e]*[\x21-\x7e]$/.test(place) ? [place] : [])]) {
+        for (const route of ['fs/list', 'git/status', 'permission']) {
+          expect(await ask('get', route, { header }), `${route} ${JSON.stringify(header.slice(-14))}`).toMatchObject({ status: 403, passed: 0 });
+        }
+      }
+    }
+    expect(await outside()).toEqual(before);
+  }, 60_000);
+
+  it('follows no folder that Git names to another project', async () => {
+    const { mine, other, ask, outside } = await createPathHarness('developer');
+    const before = await outside();
+    // A worktree and a repository in folders whose names end in a space, each next to a link without it.
+    await git(mine, 'worktree', 'add', '-q', '-b', 'topic', path.join(mine, 'tree '));
+    await git(mine, 'init', '-q', path.join(mine, 'twin '));
+    await fs.symlink(other, path.join(mine, 'tree'));
+    await fs.mkdir(path.join(mine, 'twin ', 'inner'));
+    for (const directory of [mine, path.join(mine, 'twin ', 'inner'), path.join(mine, 'tree ', '.git')]) {
+      for (const route of ['worktrees', 'status', 'branches', 'worktree-type', 'worktree-root', 'log']) {
+        expect((await ask('get', `git/${route}`, { query: { directory } })).text, `${route} ${directory}`).not.toMatch(/secret/);
+      }
+      for (const [route, body] of [['branches', { name: 'new' }], ['checkout', { branch: 'topic' }], ['pull', {}], ['fetch', {}]]) {
+        await ask('post', `git/${route}`, { query: { directory }, body });
+      }
+    }
+    const { status } = await runWithRequestPrincipal({ scope: 'managed', role: 'developer', assignments: [{ repositoryPath: mine }] },
+      () => getRangeDiff(path.join(mine, 'tree '), { base: 'main', head: 'topic', path: 'README.md' }).then(() => ({}), (error) => ({ status: error.statusCode })));
+    expect(status).toBe(403);
+    expect(await outside()).toEqual(before);
+  }, 30_000);
+
+  it('takes a path from a limited person only as text, and starts no list outside the project', async () => {
+    const { mine, other, ask, warmed } = await createPathHarness('developer');
+    for (const value of [[other], { href: `file://${other}`, protocol: 'file:', pathname: other }, 1]) {
+      for (const [route, field] of [['terminal/create', 'cwd'], ['fs/write', 'path'], ['git/validate-directory', 'directory']]) {
+        expect(await ask('post', route, { body: { [field]: value } }), `${route} ${JSON.stringify(value)}`).toMatchObject({ status: 403, passed: 0 });
+      }
+    }
+    expect((await ask('post', 'probe', { body: { directory: null } })).passed).toBe(1);
+    const home = await ask('get', 'fs/list');
+    expect(home.status).toBe(200);
+    expect(JSON.parse(home.text).path).toBe(mine);
+    // This body is read behind the gate.
+    for (const directory of [other, path.join(mine, 'link'), `${path.join(mine, 'link')} `, `\u00a0${path.join(mine, 'link')}`]) {
+      expect((await ask('post', 'startup/agent-runtime-warmup', { body: { directory } })).status, directory).toBe(403);
+    }
+    expect(warmed).toEqual([]);
+    for (const body of [{ directory: mine }, {}]) expect((await ask('post', 'startup/agent-runtime-warmup', { body })).status).toBe(200);
+    expect(warmed).toEqual([mine, null]);
+  });
+
+  it('serves a limited person the own project, and an administrator every path as before', async () => {
+    const own = await createPathHarness('developer');
+    for (const place of [own.mine, `${own.mine}/sub`, `${own.mine}/sub/`, `${own.mine}/sub/../sub`]) {
+      expect((await own.ask('get', 'fs/list', { query: { path: place } })).status, place).toBe(200);
+      expect((await own.ask('get', 'git/status', { query: { directory: place } })).status, place).toBe(200);
+      expect((await own.ask('get', 'probe', { header: encodeURIComponent(place) })).passed, place).toBe(1);
+    }
+    const admin = await createPathHarness('admin');
+    for (const pad of ['', ...Object.values(PADS)]) {
+      for (const place of [`${admin.mine}/link${pad}`, `${pad}${admin.other}`]) {
+        const list = await admin.ask('get', 'fs/list', { query: { path: place } });
+        expect(list.status, JSON.stringify(place)).toBe(200);
+        expect(list.text).toContain('secret.txt');
+        expect((await admin.ask('get', 'git/status', { query: { directory: place } })).status, JSON.stringify(place)).toBe(200);
+      }
+    }
+    expect(JSON.parse((await admin.ask('get', 'fs/list')).text).path).toBe(admin.other);
+  });
 });
 
 describe('multi-user failure projection runtime', () => {

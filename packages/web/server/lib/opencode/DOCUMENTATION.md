@@ -472,7 +472,7 @@ discard them when the call ends: measured on 2026-09-30 at 10 to 20 seconds and
 - `createAgentRuntimeWarmup(dependencies)`: creates a read-only warmup runtime. Returned API:
   - `warm({ directory?, timeoutMs?, commandTimeoutMs?, mcpTimeoutMs? })`: runs health, directory-scoped config/provider/agent/session-status/OpenCode skill/MCP/command fetches, optional Cursor SDK worker prewarm, and capped visible-skill file read tasks; returns per-task ready/error/timeout results and never starts prompts, command execution, or sessions. MCP status and command discovery run concurrently with independent longer timeouts because cold OpenCode MCP/runtime loading can sit on the first-prompt critical path. Concurrent calls for the same normalized directory share one in-flight promise and its first caller's timeout configuration; different directories remain concurrent.
   - `getLatestResult()`: returns the latest in-memory warmup diagnostics, including timestamp, directory, task statuses, errors, timeout state, and additive harness metadata.
-- `registerAgentRuntimeWarmupRoute(app, warmupRuntime)`: registers `POST /api/startup/agent-runtime-warmup` for optional project prewarming after UI readiness.
+- `registerAgentRuntimeWarmupRoute(app, warmupRuntime)`: registers `POST /api/startup/agent-runtime-warmup` for optional project prewarming after UI readiness. Its body is parsed behind the accounts' gate, so the route itself refuses a directory outside the person's projects.
 
 ## Public exports (project-prewarm-runtime.js)
 - `createProjectPrewarmRuntime(dependencies)`: creates a non-throwing project prewarm coordinator. Returned API:
