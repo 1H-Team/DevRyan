@@ -183,7 +183,10 @@ test('detached work needs live ownership and the full reviewed tool origin', () 
   await expect(authorization.authorizeOperation({ ...tool, input: { ...tool.input, provenance: { ...tool.input.provenance, manifestDigest: 'b'.repeat(64) } } }, session))
     .rejects.toMatchObject({ code: 'native_registration_origin_denied' });
   await expect(authorization.authorizeOperation({ operation: 'session.remove' }, session)).rejects.toMatchObject({ code: 'native_owned_operation_required' });
+  for (const gone of [{ ...session, time: { archived: 1 } }, null])
+    await expect(authorization.authorizeOperation(tool, gone)).rejects.toMatchObject({ code: 'native_session_owner_required' });
   allowed = false;
+  await expect(authorization.authorizeOperation(tool, session)).rejects.toMatchObject({ code: 'native_session_access_revoked' });
   await expect(authorization.authorizeOperation({ operation: 'runner.drain' }, session)).rejects.toMatchObject({ code: 'native_session_access_revoked' });
 }));
 
