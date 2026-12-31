@@ -2158,6 +2158,9 @@ async function constructWebHost(options = {}) {
     void validateZenModelAtStartup();
 
     const app = express();
+    // A route answers to its own spelling only, as the access gate reads it. Set before the first route.
+    app.enable('case sensitive routing');
+    app.enable('strict routing');
     // The edge forwards /api/openchamber targets as /api/devryan, holds the
     // runtime-bundle admission gate, answers /robots.txt and puts X-Powered-By,
     // X-Robots-Tag and the no-store headers at the front of every response

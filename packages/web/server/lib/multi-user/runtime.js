@@ -120,6 +120,7 @@ import {
   translateDirectoryHeaderValue,
   translateDirectoryValue,
 } from './path-translation.js';
+import { routeFormRefusal } from './route-form.js';
 import {
   createDotenvVisibilityMiddleware,
   filterProtectedDotenvReferences,
@@ -352,7 +353,8 @@ const extractManagedTaskRootSessionId = (payload) => {
 };
 
 const restrictedGitRoute = (req) => {
-  if (req.method === 'GET') {
+  // Express answers HEAD with the GET route.
+  if (req.method === 'GET' || req.method === 'HEAD') {
     if (req.path === '/worktree-root' || /^\/worktrees(?:\/|$)/.test(req.path)) return false;
     return /^\/(?:identities|global-identity|current-identity|has-local-identity|discover-credentials|stashes|worktrees|worktree-root)(?:\/|$)/.test(req.path);
   }
@@ -400,11 +402,20 @@ const isOwnershipScopedSessionDelete = (requestPath, method) => (
   method === 'DELETE' && /^\/session\/[^/]+\/?$/.test(requestPath)
 );
 
+// Only the query is ever rewritten. The path stays the text the gate decided on:
+// a URL parser would resolve dot segments and so name another route.
+const splitTarget = (target) => {
+  const at = target.indexOf('?');
+  return at < 0 ? [target, new URLSearchParams()] : [target.slice(0, at), new URLSearchParams(target.slice(at))];
+};
+const joinTarget = (sentPath, query) => (query.size > 0 ? `${sentPath}?${query}` : sentPath);
+
 const removeUrlQueryParameter = (value, key) => {
-  if (typeof value !== 'string' || !value.includes('?')) return value;
-  const parsed = new URL(value, 'http://127.0.0.1');
-  parsed.searchParams.delete(key);
-  return `${parsed.pathname}${parsed.search}`;
+  if (typeof value !== 'string') return value;
+  const [sentPath, query] = splitTarget(value);
+  if (!query.has(key)) return value;
+  query.delete(key);
+  return joinTarget(sentPath, query);
 };
 
 const stripSessionDeleteDirectoryScope = (req) => {
@@ -421,27 +432,21 @@ const stripSessionDeleteDirectoryScope = (req) => {
 };
 
 const rewriteUrlQuery = async (req, principal, { translatePathFields = true } = {}) => {
-  const rawUrl = typeof req.url === 'string' ? req.url : '';
-  if (!rawUrl.includes('?')) return;
-  const parsed = new URL(rawUrl, 'http://127.0.0.1');
   const keys = ['directory', 'cwd', 'root', 'workingDirectory', ...(translatePathFields ? ['path', 'oldPath', 'newPath'] : [])];
-  for (const key of keys) {
-    if (!parsed.searchParams.has(key)) continue;
-    const translated = await translateDirectoryValue(principal, parsed.searchParams.get(key));
-    if (!translated) throw Object.assign(new Error('Directory is outside your assigned workspace'), { statusCode: 403 });
-    parsed.searchParams.set(key, translated);
-  }
-  req.url = `${parsed.pathname}${parsed.search}`;
-  if (typeof req.originalUrl === 'string') {
-    const original = new URL(req.originalUrl, 'http://127.0.0.1');
-    for (const key of keys) {
-      if (!original.searchParams.has(key)) continue;
-      const translated = await translateDirectoryValue(principal, original.searchParams.get(key));
+  const rewrite = async (target) => {
+    const [sentPath, query] = splitTarget(target);
+    const present = keys.filter((key) => query.has(key));
+    if (present.length === 0) return target;
+    for (const key of present) {
+      const translated = await translateDirectoryValue(principal, query.get(key));
       if (!translated) throw Object.assign(new Error('Directory is outside your assigned workspace'), { statusCode: 403 });
-      original.searchParams.set(key, translated);
+      query.set(key, translated);
     }
-    req.originalUrl = `${original.pathname}${original.search}`;
-  }
+    return joinTarget(sentPath, query);
+  };
+  if (typeof req.url !== 'string' || !req.url.includes('?')) return;
+  req.url = await rewrite(req.url);
+  if (typeof req.originalUrl === 'string') req.originalUrl = await rewrite(req.originalUrl);
 };
 
 const rewriteBodyPaths = async (body, principal, { translatePathFields = true } = {}) => {
@@ -2006,6 +2011,11 @@ export async function createMultiUserRuntime({
   const authorizeManagedRequest = async (req) => {
     const principal = req.principal;
     if (principal?.scope !== 'managed') return;
+    if (isLimitedPrincipal(principal)) {
+      const refusal = routeFormRefusal(req);
+      if (refusal === 'spelling') throw Object.assign(new Error('Not found'), { statusCode: 404 });
+      if (refusal) throw Object.assign(new Error('This route is not open to your account'), { statusCode: 403 });
+    }
     const requestPath = typeof req.path === 'string'
       ? req.path
       : new URL(req.url || '/', 'http://127.0.0.1').pathname.replace(/^\/api/, '') || '/';
@@ -2146,7 +2156,6 @@ export async function createMultiUserRuntime({
     multiUser: true,
     resolvePrincipal,
     async requireAuth(req, res, next) {
-      if (req.method === 'OPTIONS') return next();
       try {
         const principal = await resolvePrincipal(req, res);
         if (!principal) return jsonError(res, 401, 'Authentication required', { authenticated: false, locked: true, mode: 'multi-user' });

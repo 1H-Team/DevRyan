@@ -114,6 +114,9 @@ const register = (await import(pathToFileURL(registrarFile).href))[group.registr
 if (typeof register !== 'function') fail(`${registrarFile} exports no ${group.registrar.export}`);
 
 const app = express();
+// The host matches routes exactly, whatever composes the layers below.
+app.enable('case sensitive routing');
+app.enable('strict routing');
 const envelopeOf = (req) => { try { return JSON.parse(Buffer.from(String(req.harnessEnvelope ?? ''), 'base64').toString('utf8')); } catch { return null; } };
 // The envelope, as the edge would leave it on the request (design §6).
 const envelopeLayer = (req, res, next) => {

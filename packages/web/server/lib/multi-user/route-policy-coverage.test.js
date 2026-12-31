@@ -3,9 +3,9 @@
 //
 // Managed (multi-user, non-administrator) requests are authorized by
 // authorizeManagedRequest in runtime.js, which classifies the request path
-// with regular expressions. A path that no expression mentions passes the
-// gate (see "passes an /api path that no policy rule mentions" below), so a
-// new route under an unlisted prefix would be open to every managed user and
+// with regular expressions. It refuses a route family it does not know
+// (route-form.js), but a path of a known family that no expression mentions
+// passes, so a new route there would be open to every managed user and
 // nothing would notice. This test enumerates every route and path mount the
 // main server registers, from the real registrars (test-route-registry.js),
 // sends each one through the real gate as a signed-in managed developer and
@@ -377,9 +377,6 @@ const CLASSES = [
     name: 'path middleware in front of classified routes',
     expect: ALLOW,
     rules: [
-      // proxy.js: generation check, readiness hold, facade router; the
-      // facade ends in a 404 for unknown paths.
-      'USE /api',
       // Creation tracing (application.js), session-create shaping (proxy.js).
       'USE /api/session',
       // Control journal and primary recovery (application.js), prompt admission and timing.
@@ -392,6 +389,14 @@ const CLASSES = [
       // Remote addresses in answers (git/routes.js).
       'USE /api/git',
     ],
+  },
+  {
+    // proxy.js: generation check, readiness hold, facade router; the facade
+    // ends in a 404 for unknown paths. The probe asks for the bare mount,
+    // which is no route: whether a request passes is decided by its family.
+    name: 'middleware for the whole of /api',
+    expect: deny(/^Not found$/, 404),
+    rules: ['USE /api'],
   },
   {
     name: 'path middleware: ownership check (runtime.js) and control journal',
@@ -714,18 +719,15 @@ describe('managed-user route policy coverage', () => {
     expect(unused, `Classification rules that match no entry:\n${unused.join('\n')}`).toEqual([]);
   });
 
-  // Characterizes the gate as it is today: authorizeManagedRequest only
-  // denies paths that one of its expressions names, so an /api path under a
-  // prefix none of them mentions passes for a managed user (after the CSRF
-  // header check for mutations). If the gate becomes default-deny, update this
-  // expectation together with the classes above.
-  it('passes an /api path that no policy rule mentions', async () => {
+  // A route family that route-form.js does not list is refused for a limited
+  // person, so a new one is closed until somebody decides about it.
+  it('refuses an /api path of a family it does not know', async () => {
     const unlisted = '/api/route-policy-unlisted-prefix/probe';
     const handler = gate.handlers[0];
     for (const role of ROLES) {
       for (const method of ['GET', 'POST', 'DELETE']) {
         const result = await probeManagedDecision({ gate: handler, method, routePath: unlisted, principal: harness.principals[role] });
-        expect(result, `${role} ${method}`).toMatchObject({ decision: 'allow' });
+        expect(result, `${role} ${method}`).toMatchObject({ decision: 'deny', status: 403, reason: 'This route is not open to your account' });
       }
     }
     // Without a signed-in principal the same path is refused.

@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 import express from 'express';
 
+import { buildUserPolicyResetRow, CAPABILITY_KEYS } from './policy.js';
+
 const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const THIS_FILE = fileURLToPath(import.meta.url);
 export const ROUTE_METHODS = Object.freeze(['get', 'post', 'put', 'patch', 'delete', 'all']);
@@ -205,6 +207,16 @@ export const FAKE_USERS = Object.freeze({
     github_account_id: null,
     account_kind: 'agent_test',
   }),
+  // A developer whose every right an administrator switched off.
+  no_rights: Object.freeze({
+    id: '0a0a0a0a-0000-4000-8000-00000000e001',
+    email: 'route-policy-no-rights@example.test',
+    display_name: 'Route Policy No Rights',
+    role: 'developer',
+    status: 'active',
+    github_account_id: null,
+    account_kind: 'agent_test',
+  }),
   admin: Object.freeze({
     id: '0a0a0a0a-0000-4000-8000-00000000a001',
     email: 'route-policy-admin@example.test',
@@ -263,6 +275,13 @@ const createFakeControlPlane = ({ repositoryPath }) => {
       return jsonResponse(assigned.map((profile) => (table === 'user_project_access'
         ? { user_id: profile.id, project_id: FAKE_PROJECT_ID, is_default: true }
         : { user_id: profile.id, project_id: FAKE_PROJECT_ID, branch_name: branchFor(profile.role), is_default: true })));
+    }
+    if (table === 'user_policies' && eq(query.get('user_id')) === FAKE_USERS.no_rights.id) {
+      return jsonResponse([{
+        ...buildUserPolicyResetRow(FAKE_USERS.no_rights.id),
+        settings_pages: [],
+        capabilities: Object.fromEntries(CAPABILITY_KEYS.map((key) => [key, false])),
+      }]);
     }
     if (table === 'app_sessions') {
       if (method === 'POST') {
@@ -372,6 +391,7 @@ export const createManagedPolicyHarness = async ({ createMultiUserRuntime }) => 
   const principals = {
     developer: await login('developer'),
     senior_developer: await login('senior_developer'),
+    no_rights: await login('no_rights'),
   };
   return {
     runtime,

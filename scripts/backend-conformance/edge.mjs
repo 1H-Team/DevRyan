@@ -119,6 +119,7 @@ export const COMPOSED_VALUES = Object.freeze({
  */
 export const EDGE_STEPS = Object.freeze([
   { id: 'express-app', compose: async () => {} /* the host creates the app with the product's express */ },
+  { id: 'exact-routes', compose: async ({ app }) => { app.enable('case sensitive routing'); app.enable('strict routing'); } },
   // X-Powered-By, X-Robots-Tag, the no-store headers and /robots.txt are devryan-edge's (front.rs, X4c).
   { id: 'x-powered-by-off', compose: async ({ app }) => { app.disable('x-powered-by'); } },
   { id: 'runtime-instance', compose: async ({ state }) => { state.runtimeInstanceId = crypto.randomUUID(); } },

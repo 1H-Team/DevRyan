@@ -42,7 +42,8 @@ const createApp = (principal) => {
   return app;
 };
 
-const managed = { id: 'managed-principal', role: 'developer', scope: 'managed', assignments: [] };
+// Only an administrator gets this far; a managed one still starts from the managed environment.
+const managed = { id: 'managed-principal', role: 'admin', scope: 'managed', assignments: [] };
 const owner = { id: '4f5c1f0e-6f0b-4a55-9a57-0d8f0f6f2a11', role: 'admin', scope: 'local-admin', assignments: [] };
 
 describe.skipIf(process.platform === 'win32')('the environment of /api/fs/exec', () => {

@@ -103,6 +103,12 @@ describe('terminal websocket protocol', () => {
     expect(parseRequestPathname('http://localhost:3000/api/terminal/ws')).toBe('/api/terminal/ws');
   });
 
+  it('answers to the path as it was sent, never to one that parsing made of it', () => {
+    for (const other of ['/api/x/../terminal/ws', '/api/%2e/terminal/ws', '/api\\terminal/ws']) {
+      expect(parseRequestPathname(other), other).toBe('');
+    }
+  });
+
   it('returns empty pathname for non-string request url', () => {
     expect(parseRequestPathname(null)).toBe('');
   });

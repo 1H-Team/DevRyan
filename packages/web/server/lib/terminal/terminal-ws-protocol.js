@@ -8,7 +8,10 @@ export const parseRequestPathname = (requestUrl) => {
   }
 
   try {
-    return new URL(requestUrl, 'http://localhost').pathname;
+    const { pathname } = new URL(requestUrl, 'http://localhost');
+    // Only the path as it was sent names a route, never one that parsing made of it.
+    if (requestUrl.startsWith('/') && requestUrl.split('?', 1)[0] !== pathname) return '';
+    return pathname;
   } catch {
     return '';
   }

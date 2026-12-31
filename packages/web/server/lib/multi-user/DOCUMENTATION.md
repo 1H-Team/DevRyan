@@ -116,6 +116,19 @@ The secret key is sent only in Supabase's `apikey` header when it is a modern
   path first, otherwise decodes exactly once, then applies the same canonical
   assignment and symlink-containment checks before forwarding the canonical
   header upstream.
+- The gate decides by the text of the route path, so exactly one spelling of a
+  route answers: the app and every router match letter case and slashes exactly.
+  For a limited person the gate also refuses (404) a path that is not written
+  plainly, and (403) a route family that `ROUTE_FAMILIES` does not list
+  ([`route-form.js`](route-form.js)). A new family is therefore closed to them
+  until it is added there and classified in `route-policy-coverage.test.js`.
+  `route-spelling.test.js` sends every registered route in other spellings.
+- The gate rewrites only the query of a request, never its path, and asks for a
+  login whatever the method, `OPTIONS` included.
+- Handlers that act on the host as its owner also refuse a limited person
+  themselves (`requireUnlimitedAccess`): shell commands, clones, clearing
+  diagnostics, and changing or sharing a tunnel. A delegated Tunnel or About
+  settings page does not open these.
 - A limited person's path is refused when it, its decoded form or the real path
   behind it starts or ends with white space: later code trims paths, and the
   trimmed text would be a path that nobody checked. It is also refused when it

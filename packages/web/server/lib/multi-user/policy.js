@@ -282,7 +282,7 @@ export function restoreSecretSettings(submitted, stored) {
   return settingsOverrides;
 }
 
-const CAPABILITY_KEYS = Object.freeze([
+export const CAPABILITY_KEYS = Object.freeze([
   'files', 'terminal', 'browser', 'createWorktrees', 'createBranches', 'manageProjects', 'manageUsers', 'manageGlobalSettings',
   'manageGit', 'push', 'github',
 ]);

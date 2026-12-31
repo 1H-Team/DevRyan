@@ -8,7 +8,7 @@ import { isProtectedDotenvPath, shouldHideProtectedDotenv } from '../multi-user/
 import { withoutAddressUsers } from '../git/remote-address.js';
 import { sshCommandKeyPath } from '../git/ssh-command.js';
 import { managedGitProcessEnv } from '../managed-process-env.js';
-import { getRequestPrincipal } from '../multi-user/request-context.js';
+import { getRequestPrincipal, requireUnlimitedAccess } from '../multi-user/request-context.js';
 import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const EXEC_JOB_TTL_MS = 30 * 60 * 1000;
@@ -657,8 +657,14 @@ export const registerFsRoutes = (app, dependencies) => {
     job.updatedAt = Date.now();
   };
 
-  app.get('/api/fs/home', (_req, res) => {
+  app.get('/api/fs/home', async (req, res) => {
     try {
+      if (isLimitedPrincipal(req.principal)) {
+        // Their world is the project: neither the host's home folder nor the runtime's settings folder.
+        const { directory } = await resolveProjectDirectory(req);
+        if (!directory) return res.status(403).json({ error: 'Access to directory denied' });
+        return res.json({ home: directory, configDirectory: null });
+      }
       const home = os.homedir();
       if (!home || typeof home !== 'string' || home.length === 0) {
         return res.status(500).json({ error: 'Failed to resolve home directory' });
@@ -726,7 +732,7 @@ export const registerFsRoutes = (app, dependencies) => {
     }
   });
 
-  app.post('/api/fs/clone', async (req, res) => {
+  app.post('/api/fs/clone', requireUnlimitedAccess, async (req, res) => {
     try {
       const { remoteUrl, destinationPath, gitIdentityId } = req.body ?? {};
       const remote = typeof remoteUrl === 'string' ? remoteUrl.trim() : '';
@@ -1260,7 +1266,7 @@ export const registerFsRoutes = (app, dependencies) => {
     }
   });
 
-  app.post('/api/fs/exec', async (req, res) => {
+  app.post('/api/fs/exec', requireUnlimitedAccess, async (req, res) => {
     const { commands, cwd, background } = req.body || {};
     if (!Array.isArray(commands) || commands.length === 0) {
       return res.status(400).json({ error: 'Commands array is required' });
@@ -1342,7 +1348,7 @@ export const registerFsRoutes = (app, dependencies) => {
     }
   });
 
-  app.get('/api/fs/exec/:jobId', (req, res) => {
+  app.get('/api/fs/exec/:jobId', requireUnlimitedAccess, (req, res) => {
     const jobId = typeof req.params?.jobId === 'string' ? req.params.jobId : '';
     if (!jobId) {
       return res.status(400).json({ error: 'Job id is required' });

@@ -41,6 +41,7 @@ export function createRuntimeBundleRecoveryApplication({ binding = selectedRunti
     if (!['127.0.0.1', 'localhost', '::1'].includes(edge.listenHost)) throw Object.assign(new Error('bundle_recovery_loopback_required'), { code: 'bundle_recovery_loopback_required' });
     // The edge puts Cache-Control: no-store at the front of every answer (its recovery profile, front.rs).
     app = express(); app.disable('x-powered-by');
+    app.enable('case sensitive routing'); app.enable('strict routing');
     const status = async (_req, res) => res.status(503).json({ ok: false, isOpenCodeReady: false,
       executionRuntime: { state: 'held', code: 'bundle_rollback_reconciliation_required' }, runtimeBundle: await inspect() });
     app.get('/health', status); app.get('/api/health', status);

@@ -18,7 +18,7 @@ const action: DevRyanProjectAction = {
 const withMockProjectConfig = async (
   initialConfig: Record<string, unknown>,
   callback: (saved: { files: Map<string, string>; directories: string[] }) => Promise<void>,
-  configDirectory?: string,
+  configDirectory?: string | null,
 ) => {
   const previousFetch = globalThis.fetch;
   const previousWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -100,6 +100,13 @@ describe("project actions config", () => {
       });
       expect(await getProjectActionsState(project)).toEqual({ actions: [{ ...action, icon: null }], primaryActionId: action.id });
     }, configDirectory);
+  });
+
+  test("puts nothing into the project when the server names no config folder", async () => {
+    await withMockProjectConfig({}, async ({ files, directories }) => {
+      expect(await saveProjectActionsState(project, { actions: [action], primaryActionId: action.id })).toBe(false);
+      expect([directories, [...files.keys()]]).toEqual([[], []]);
+    }, null);
   });
 
   test("keeps a valid user action primary ID", async () => {

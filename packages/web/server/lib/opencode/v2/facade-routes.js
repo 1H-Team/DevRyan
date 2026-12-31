@@ -119,7 +119,7 @@ export const listFacadeSessionPage = async (client, req, options = {}) => {
  * No privileged client or arbitrary upstream URL is accepted by this boundary.
  */
 export const createOpenCodeV2FacadeRouter = (deps) => {
-  const router = express.Router({ caseSensitive: true });
+  const router = express.Router({ caseSensitive: true, strict: true });
   const request = createV2Requester({
     getRuntime: deps.getOpenCodeRuntime,
     getAuthHeaders: deps.getOpenCodeAuthHeaders,
@@ -135,10 +135,10 @@ export const createOpenCodeV2FacadeRouter = (deps) => {
     try {
       const client = resolveFacadeClient(deps.openCodeClient);
       resolveOpenCodeGeneration(client);
-      // Express matches case-insensitively and decodes parameters by default.
+      // Express decodes parameters by default.
       // Reject ambiguous targets before any facade path can elevate an operation.
       const normalized = normalizeOpenCodeV2Path(req.url);
-      if (!normalized.ok || normalized.canonicalPath !== req.path.replace(/\/$/, '')) {
+      if (!normalized.ok || normalized.canonicalPath !== req.path) {
         return res.status(404).json(createUnknownOpenCodeRoutePayload());
       }
       req.openCodeFacadeClient = client;

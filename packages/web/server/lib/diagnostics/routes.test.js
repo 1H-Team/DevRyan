@@ -49,7 +49,7 @@ describe('diagnostics clear ranges', () => {
     const app = {
       get() {},
       post() {},
-      delete(_path, handler) {
+      delete(_path, _administratorOnly, handler) {
         deleteHandler = handler;
       },
     };

@@ -193,7 +193,8 @@ const writeTextFile = async (path: string, content: string): Promise<boolean> =>
   return Boolean(res.ok);
 };
 
-type HomeDirectories = { home: string; configDirectory: string | null };
+// `configDirectory` is undefined when the server did not say, and null when this person has none.
+type HomeDirectories = { home: string; configDirectory: string | null | undefined };
 
 const resolveHomeDirectories = async (): Promise<HomeDirectories | null> => {
   // Use server-reported home as the source of truth for user config paths.
@@ -211,7 +212,7 @@ const resolveHomeDirectories = async (): Promise<HomeDirectories | null> => {
     const home = typeof payload?.home === 'string' ? payload.home.trim() : '';
     const configDirectory = typeof payload?.configDirectory === 'string' ? payload.configDirectory.trim() : '';
     if (home) {
-      return { home: normalize(home), configDirectory: configDirectory ? normalize(configDirectory) : null };
+      return { home: normalize(home), configDirectory: payload?.configDirectory === null ? null : configDirectory ? normalize(configDirectory) : undefined };
     }
   } catch {
     // fall through
@@ -221,7 +222,7 @@ const resolveHomeDirectories = async (): Promise<HomeDirectories | null> => {
 
     const desktopHome = await getDesktopHomeDirectory().catch(() => null);
     if (desktopHome && desktopHome.trim().length > 0) {
-      return { home: normalize(desktopHome), configDirectory: null };
+      return { home: normalize(desktopHome), configDirectory: undefined };
     }
 
   return null;
@@ -232,6 +233,8 @@ const getUserProjectsDirectory = async (): Promise<string | null> => {
   if (!directories) {
     return null;
   }
+  // A limited person's home is the project itself: nothing of the app's own belongs there.
+  if (directories.configDirectory === null) return null;
   // An older server reports only home; its data is still in the pre-rename folder,
   // which after migration is a link to ~/.config/devryan.
   const configDirectory = directories.configDirectory

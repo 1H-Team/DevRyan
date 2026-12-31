@@ -65,6 +65,8 @@ export const EDGE_PROBES = Object.freeze([
     const express = await importFromServer('express');
     const reference = express();
     reference.set('trust proxy', EXPECTED.trustProxy);
+    reference.enable('case sensitive routing');
+    reference.enable('strict routing');
     // x-powered-by is the x-powered-by-off probe's, read through the answers.
     const settings = (all) => Object.fromEntries(Object.entries(all ?? {}).filter(([name, value]) => typeof value !== 'function' && name !== 'x-powered-by'));
     const expected = settings(reference.settings);

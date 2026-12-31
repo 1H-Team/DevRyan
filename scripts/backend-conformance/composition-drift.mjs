@@ -46,6 +46,8 @@ export const APPLICATION_TABLE = Object.freeze({
   roots: Object.freeze(['app', 'server', 'expressApp', 'multiUserRuntime', 'tunnelAuthController', 'bootstrapRuntime', 'uiAuthController']),
   entries: Object.freeze([
     entry("composed", "express-app", "0ba021d569ddf3ab", "const app = express();", ["express"], "the host creates its app with the product's express"),
+    entry("composed", "exact-routes", "53bf372ce3cd8f19", "app.enable('case sensitive routing');", [], "composed as is: a route answers to its own letter case only"),
+    entry("composed", "exact-routes", "147dde1025215723", "app.enable('strict routing');", [], "composed as is: a slash at the end names no route"),
     entry("composed", "x-powered-by-off", "fd435e2844a65f4b", "app.disable('x-powered-by');", [], "composed as is: X-Powered-By, X-Robots-Tag, the no-store headers and /robots.txt are devryan-edge's (front.rs)"),
     entry("composed", "runtime-instance", "214e06add2f269aa", "const runtimeInstanceId = crypto.randomUUID();", [], "the host draws its own instance id the same way"),
     entry("composed", "trust-proxy", "c117ba93e7ea3ac6", "app.set('trust proxy', true);", [], "composed as is"),

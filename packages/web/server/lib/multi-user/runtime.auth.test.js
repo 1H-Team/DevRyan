@@ -1213,10 +1213,21 @@ describe('paths of a request behind the access gate', () => {
     expect(found).toEqual(Object.keys(PATH_FIELDS).sort());
     const { other, ask } = await createPathHarness('developer');
     for (const [name, who] of Object.entries(PATH_FIELDS)) {
-      const inQuery = await ask('get', 'probe', { query: { [name]: other } });
-      const inBody = await ask('post', 'probe', { body: { [name]: other } });
+      const inQuery = await ask('get', 'page-state/probe', { query: { [name]: other } });
+      const inBody = await ask('post', 'page-state/probe', { body: { [name]: other } });
       expect([inQuery.passed, inBody.passed], name).toEqual(who === 'gate' ? [0, 0] : who === 'gate, body' ? [1, 0] : [1, 1]);
     }
+  });
+
+  it('names the project as a limited person\'s home, and nothing of the host', async () => {
+    const limited = await createPathHarness('developer');
+    const answer = await limited.ask('get', 'fs/home');
+    expect(JSON.parse(answer.text)).toEqual({ home: limited.mine, configDirectory: null });
+    expect(answer.text).not.toContain(limited.other);
+    const administrator = await createPathHarness('admin');
+    expect(JSON.parse((await administrator.ask('get', 'fs/home')).text)).toEqual({
+      home: administrator.other, configDirectory: path.join(administrator.mine, '.config'),
+    });
   });
 
   it('lets a limited person reach no other project on any kind of route', async () => {
@@ -1276,7 +1287,7 @@ describe('paths of a request behind the access gate', () => {
         expect(await ask('post', route, { body: { [field]: value } }), `${route} ${JSON.stringify(value)}`).toMatchObject({ status: 403, passed: 0 });
       }
     }
-    expect((await ask('post', 'probe', { body: { directory: null } })).passed).toBe(1);
+    expect((await ask('post', 'page-state/probe', { body: { directory: null } })).passed).toBe(1);
     const home = await ask('get', 'fs/list');
     expect(home.status).toBe(200);
     expect(JSON.parse(home.text).path).toBe(mine);
@@ -1294,7 +1305,7 @@ describe('paths of a request behind the access gate', () => {
     for (const place of [own.mine, `${own.mine}/sub`, `${own.mine}/sub/`, `${own.mine}/sub/../sub`]) {
       expect((await own.ask('get', 'fs/list', { query: { path: place } })).status, place).toBe(200);
       expect((await own.ask('get', 'git/status', { query: { directory: place } })).status, place).toBe(200);
-      expect((await own.ask('get', 'probe', { header: encodeURIComponent(place) })).passed, place).toBe(1);
+      expect((await own.ask('get', 'page-state/probe', { header: encodeURIComponent(place) })).passed, place).toBe(1);
     }
     const admin = await createPathHarness('admin');
     for (const pad of ['', ...Object.values(PADS)]) {
@@ -2417,9 +2428,11 @@ describe('multi-user authentication runtime', () => {
 
     for (const path of ['/bots/capabilities', '/bot-runs/run-1']) {
       const response = makeResponse();
-      const passed = vi.fn(() => response.json({ ok: true }));
+      const passed = vi.fn();
       await harness.runtime.authController.requireAuth(makeRequest({ cookie: login.cookie, path }), response, passed);
-      expect(passed, `${path} has no Bot policy gate`).toHaveBeenCalledOnce();
+      expect(passed).not.toHaveBeenCalled();
+      expect([response.statusCode, response.payload.error], `${path} is a route family like any unknown one`)
+        .toEqual([403, 'This route is not open to your account']);
     }
 
     const agentsResponse = makeResponse();

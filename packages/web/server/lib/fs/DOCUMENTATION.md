@@ -13,7 +13,7 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
 ## Public exports
 - `registerFsRoutes(app, dependencies)` from `routes.js`
   - Registers all filesystem routes:
-    - `GET /api/fs/home` (`{ home, configDirectory }`; `configDirectory` is the injected active runtime config folder, matching filesystem policy and project-config storage. Without an injected root, it falls back to `~/.config/devryan` or the pre-rename folder while it holds the data.)
+    - `GET /api/fs/home` (`{ home, configDirectory }`; `configDirectory` is the injected active runtime config folder, matching filesystem policy and project-config storage. Without an injected root, it falls back to `~/.config/devryan` or the pre-rename folder while it holds the data. A limited person gets their project as `home`, and `configDirectory: null`.)
     - `POST /api/fs/mkdir`
     - `POST /api/fs/clone` (see [Clone with a Git identity](#clone-with-a-git-identity) and [Clone credentials](#clone-credentials))
     - `GET /api/fs/read`

@@ -132,7 +132,8 @@ changes and hostname changes invalidate authorization and close associated strea
 Expired/lost sessions require another locally issued link; remote passkey enrollment
 is unsupported. `POST /api/devryan/tunnel/links` issues an owner link;
 `DELETE /api/devryan/tunnel/grants/:grantId` revokes an owner grant. Both require direct-local
-owner authentication and CSRF protection.
+owner authentication and CSRF protection. The routes that start, stop, share or
+configure a tunnel refuse a non-administrator themselves.
 
 Electron enrolls an absent local owner through its in-process server handle.
 Standalone web owners explicitly run

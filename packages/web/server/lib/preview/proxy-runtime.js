@@ -2,6 +2,7 @@ const DEFAULT_TARGET_TTL_MS = 30 * 60 * 1000;
 const TOKEN_COOKIE_NAME = 'oc_preview_token';
 import { isEncryptedSocket, peerAddress } from '../security/edge-facts.js';
 import { requestUiSessionCookieName } from '../ui-auth/session-cookie.js';
+import { parseRequestPathname } from '../terminal/terminal-ws-protocol.js';
 const isReservedPreviewCookieName = (name) => {
   const normalized = String(name || '').toLowerCase();
   return normalized.startsWith('oc_')
@@ -2221,7 +2222,7 @@ export const createPreviewProxyRuntime = ({
 
     server.on('upgrade', (req, socket, head) => {
       const rawUrl = req?.url || '';
-      if (!/^\/api\/preview\/proxy\/[a-f0-9]{16,64}(?:\/|$)/i.test(new URL(rawUrl, 'http://localhost').pathname)) {
+      if (!/^\/api\/preview\/proxy\/[a-fA-F0-9]{16,64}(?:\/|$)/.test(parseRequestPathname(rawUrl))) {
         return;
       }
 
