@@ -60,6 +60,7 @@ class RelayedProcess extends EventEmitter implements SpawnedProcess {
 export function createClaudeAgentChannel(write: (value: unknown) => void) {
   const processes = new Map<string, RelayedProcess>(), requests = new Map<string, Pending>();
   let closed = false;
+  const opening = Promise.withResolvers<void>();
   const request = (fields: Record<string, unknown>) => new Promise<unknown>((resolve, reject) => {
     if (closed) return reject(fail('claude_agent_closed'));
     const id = randomUUID();
@@ -90,6 +91,9 @@ export function createClaudeAgentChannel(write: (value: unknown) => void) {
   };
   return {
     io,
+    /** Settles once the host's replies are read; whatever waits for an answer with a deadline starts after it. */
+    opened: opening.promise,
+    open: () => opening.resolve(),
     /** Accepts one host reply frame from the controller's stdin. */
     accept(value: unknown) {
       const reply = parseClaudeAgentReply(value);

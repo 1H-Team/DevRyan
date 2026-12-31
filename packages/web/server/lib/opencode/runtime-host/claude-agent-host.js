@@ -17,6 +17,8 @@ const fail = code => Object.assign(new Error(code), { code });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,127}$/;
 const MAX_PROCESSES = 32;
+// A probe lists models and closes: it keeps no session and names no model.
+const isProbe = args => args.includes('--no-session-persistence') && !args.some(arg => /^--model(?:=|$)/.test(arg));
 
 const FLAGS = new Set(['--verbose', '--strict-mcp-config', '--include-partial-messages', '--no-session-persistence', '--fork-session',
   '--thinking=adaptive', '--thinking=disabled']);
@@ -203,8 +205,10 @@ export function createClaudeAgentHost({ usageFile, resolveExecutable = resolveCl
     else if (frame.action === 'kill') { state.stopReason = 'sdk_kill'; state.child.kill(frame.signal); }
   };
   const spawnProcess = async request => {
-    if (processes.size >= MAX_PROCESSES) throw fail('claude_agent_limit');
-    const state = { child: undefined, queued: [], line: '', stderr: Buffer.alloc(0), settled: false,
+    // Counted apart, so listing models never takes the place of a session.
+    const probe = isProbe(request.args);
+    if ([...processes.values()].filter(state => state.probe === probe).length >= MAX_PROCESSES) throw fail('claude_agent_limit');
+    const state = { probe, child: undefined, queued: [], line: '', stderr: Buffer.alloc(0), settled: false,
       startedAt: performance.now(), outputBytes: 0, stopReason: null };
     processes.set(request.id, state);
     try { await launch(request, state); }

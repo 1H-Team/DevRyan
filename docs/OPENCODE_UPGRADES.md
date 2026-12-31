@@ -264,6 +264,7 @@ Replaying the three packaging failures with the pre-fix `build.files` on the cur
   rebuilds the plugin over host-relayed IO (`runtime-host/claude-agent-io.ts`). On an
   upgrade, recheck `ClaudeIO.Interface`, the SDK's argv against `assertClaudeAgentArgs`,
   and the `rate_limit_event` shape. An unreviewed builtin fails the native `agent` catalog read.
+  Take the new chunk names for `runtime-host/claude-agent-core.d.ts`; the build fails until then.
 - `@opencode/ai/effect` exports `LLM` as a type only; use `ai.request`. The `Tool`,
   `Image`, `Video`, `Speech`, `Transcription` and `Decision` namespaces are gone.
 - New interface members: `Permission.allows` (scoped like `assertNotDenied`; the writer

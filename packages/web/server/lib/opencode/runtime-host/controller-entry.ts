@@ -68,9 +68,10 @@ try {
     const {startNativeController}=await import('./controller-startup.js');
     const {createClaudeAgentChannel}=await import('./claude-agent-io.js');
     const claudeAgent=createClaudeAgentChannel(write);
-    const host=await startNativeController(boot,{coreDigest:DEVRYAN_CORE_DIGEST,hostDigest:DEVRYAN_HOST_DIGEST,reviewedPlugins:DEVRYAN_REVIEWED_PLUGIN_ORIGINS,migration:migration.marker,claudeAgentIO:claudeAgent.io});
+    const host=await startNativeController(boot,{coreDigest:DEVRYAN_CORE_DIGEST,hostDigest:DEVRYAN_HOST_DIGEST,reviewedPlugins:DEVRYAN_REVIEWED_PLUGIN_ORIGINS,migration:migration.marker,claudeAgent});
     close=async()=>{claudeAgent.close();await host.close();};
     write(nativeBoundMessage(boot,host,migration.marker));
+    claudeAgent.open();
     const dispatcher=createNativeCommandDispatcher({run:host.command,closeStartup:host.closeStartup,respond:(id,result)=>write({protocol:1,id,...result})});
     for await(const value of lines){
       if(value&&typeof value==='object'&&'type'in value&&value.type==='claude-agent-reply'){claudeAgent.accept(value);continue;}

@@ -2139,8 +2139,8 @@ OpenCode's `opencode.provider.claude-agent` runs the user's own Claude Code thro
 Agent SDK. The controller runs under Seatbelt (no mach lookups, writes only inside the
 bundle), so a `claude` it spawned could neither read the login keychain nor write
 `~/.claude`. Admission therefore activates the reviewed builtin only with
-`claudeAgentPlugin`: core's `make(io)` over `claude-agent-io.ts`, provided the ambient
-Bus core gives its internal plugins. Without that IO the builtin stays inert.
+`claudeAgentPlugin` (`claude-agent-plugin.ts`): core's `make(io)` over `claude-agent-io.ts`,
+provided the ambient Bus core gives its internal plugins. Without that IO the builtin stays inert.
 
 `claude-agent-io.ts` reports the sentinel executable `CLAUDE_AGENT_EXECUTABLE` and an
 empty environment, and relays every SDK spawn and every Claude session-file operation
@@ -2162,6 +2162,27 @@ per-controller `claude-agent-host.js` created by `native-runtime-owner.js`, and 
 - records `rate_limit_event` usage, and on request (`refreshUsage`) asks a prompt-less
   Agent SDK session for Claude Code's `/usage` answer (see `../../quota/DOCUMENTATION.md`);
 - terminates its processes when the controller exits.
+
+Core checks Claude Code's login and lists its models with one `claude` per open project,
+all at once: at a connect or disconnect, and at a start while no models are stored.
+`createClaudeAgentPlugin` replaces that check (`status.refresh`) with a shared one:
+
+- The check does not depend on the project folder. Projects share one answer when the
+  provider's connection settings and the active credential are the same. A connect creates a
+  new credential, so an answer from before it is never used for it.
+- A complete answer is kept for `CLAUDE_ANSWER_KEPT_MS` (10 seconds) for projects that ask a
+  moment later. After that, OpenCode's own stored model list serves every project.
+- A failed answer, or one without the models' context windows, is not kept. The projects that
+  waited for it ask once more, together, and only then report the failure.
+- `CLAUDE_PROBES_AT_ONCE` (2) processes run at a time for all projects together. The place is
+  free when the process has gone. Waiting for it, and for the host to read frames (`opened`,
+  after the `bound` message), comes before core's 30 seconds start.
+- Sessions do not wait for any of this, and the host counts their processes apart
+  (32 of each kind).
+- It uses core's modules from the chunks the provider loads anyway (`claude-agent-core.d.ts`),
+  so the core digest stays the released one. A release with another digest at the same OpenCode
+  version upgrades by a cloned database instead of new artifacts on the same one, and refuses
+  a profile whose database came from OpenCode 1.
 
 The relay journals process start/settlement with the same request ID, elapsed time,
 stdout byte count, exit code and a bounded reason (`sdk_spawn`, `sdk_kill`,

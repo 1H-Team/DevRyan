@@ -157,6 +157,31 @@ test('refusals settle the process with a readable error', async () => {
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
+test('listing models never takes the place of a session or holds up its stop', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-claude-agent-')));
+  const claude = path.join(root, 'claude');
+  await fs.writeFile(claude, '#!/bin/sh\nexec cat\n', { mode: 0o755 });
+  const { host, channel } = connect({ resolveExecutable: () => claude });
+  try {
+    const start = (args: string[]) => {
+      const spawn = channel.io.spawn;
+      if (!spawn) throw new Error('spawn missing');
+      return spawn({ command: CLAUDE_AGENT_EXECUTABLE, args, cwd: root, env: {}, signal: new AbortController().signal });
+    };
+    const listing = PROBE.filter(arg => !arg.startsWith('--model'));
+    const probes = Array.from({ length: 32 }, () => start(listing));
+    const refused = await collect(start(listing));
+    expect(refused.errors[0]).toBe('Too many Claude Code processes are running.');
+    const session = start(SESSION), ended = collect(session);
+    const answered = new Promise(resolve => session.stdout.once('data', resolve));
+    session.stdin.write('hello');
+    await answered;
+    session.kill('SIGTERM');
+    expect((await ended).errors).toEqual([]);
+    expect(probes.every(probe => probe.exitCode === null)).toBe(true);
+  } finally { await host.close(); await fs.rm(root, { recursive: true, force: true }); }
+});
+
 test('session files are read and written on the host', async () => {
   const calls: string[] = [];
   const sessionID = '0b6c5f8e-6a0e-4f0f-9a43-0f1c2d3e4f50', copy = '1b6c5f8e-6a0e-4f0f-9a43-0f1c2d3e4f51';
