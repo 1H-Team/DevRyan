@@ -295,6 +295,17 @@ test('the Rust pin is one exact release that CI installs with what the build use
     [`${APP_DIR}/rust-toolchain.toml`, `${CRATE_DIR}/rust-toolchain.toml`, `${NATIVE_DIR}/rust-toolchain.toml`].sort());
 });
 
+test('the App workflow runs for every source another Rust tree lends the app', () => {
+  const sources = tracked('packages/app/crates/*.rs', 'packages/native/crates/edge/src/*.rs', 'packages/native/crates/client-engine/src/*.rs');
+  const lent = sources.flatMap(file => [...read(file).matchAll(/^#\[path = "(\.\.\/[^"]+)"\]/gm)]
+    .map(([, to]) => path.posix.normalize(path.posix.join(path.posix.dirname(file), to))))
+    .filter(file => !file.startsWith('packages/app/') && !file.startsWith('packages/native/'));
+  assert.ok(lent.length > 0, 'the client engine compiles the ledger core\'s number layout in');
+  const [push, pullRequest] = read('.github/workflows/app.yml').split('\n  pull_request:\n');
+  const covers = (text, file) => [...text.matchAll(/^ {6}- '([^']+)\/\*\*'$/gm)].some(([, directory]) => file.startsWith(`${directory}/`));
+  for (const file of lent) assert.ok(covers(push, file) && covers(pullRequest, file), `app.yml does not run when ${file} changes`);
+});
+
 test('first-party sources pin the packageManager Bun and the engines Node minimum', () => {
   const builder = read('scripts/build-native-runtime.mjs');
   assert.match(builder, /packageManager/, 'scripts/build-native-runtime.mjs must read the Bun pin from package.json');
