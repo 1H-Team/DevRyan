@@ -40,6 +40,7 @@ const STARTUP_NOTICE_TITLES: Record<string, string> = {
   startup_upgrade_not_applied: 'Runtime upgrade not applied',
   startup_records_isolated: 'Startup set records aside',
   startup_projects_left_out: 'Some projects are not open',
+  project_settings_left_out: 'Some project settings are not used',
 };
 
 const retireLegacyCursorPlugin = async (): Promise<void> => {

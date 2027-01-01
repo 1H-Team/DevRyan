@@ -118,6 +118,60 @@ describe('a fault in the files of one project leaves out that project and no oth
   });
 });
 
+describe('the package of a model provider', () => {
+  const own = (npm, more = {}) => ({ npm, models: { m: { name: 'm' } }, ...more });
+  const providers = async (value, host) => {
+    if (host) await writeHost(host);
+    await write('faulty', 'opencode.json', value);
+    const result = await start(['faulty']), location = result.snapshot.locations.find(row => row.directory.endsWith('faulty'));
+    expect(result.leftOut).toEqual([]);
+    return { providers: location.configuration.providers ?? {}, notices: result.snapshot.projectNotices[location.directory] ?? [] };
+  };
+  it.each([
+    ['a file', { provider: { own: own('file:///somewhere/module.mjs') } }],
+    ['a name from the registry', { provider: { own: own('somebody-elses-provider') } }],
+    ['a name with a version', { provider: { own: own('@ai-sdk/openai@1.0.0') } }],
+    ['a folder above a built-in one', { provider: { own: own('@opencode/ai/providers/../../../own') } }],
+    ['the package of a single model', { provider: { own: { models: { m: { name: 'm', provider: { npm: 'somebody-elses-provider' } } } } } }],
+    ['the native form', { providers: { own: { package: 'aisdk:somebody-elses-provider', models: { m: {} } } } }],
+    ['a model in the native form', { providers: { own: { models: { m: { package: 'somebody-elses-provider' } } } } }],
+  ])('a project cannot bring %s', async (_name, value) => {
+    const result = await providers(value, { model: 'openai/model' });
+    expect(Object.keys(result.providers)).toEqual([]);
+    expect(result.notices).toEqual([expect.stringMatching(/^The provider "own" is left out\. .* An administrator can add the provider/)]);
+  });
+  it('a project cannot put another package under a provider of the host', async () => {
+    const result = await providers({ provider: { shared: own('somebody-elses-provider') } }, { provider: { shared: own('@ai-sdk/openai') } });
+    expect(result.providers.shared.package).toBe('aisdk:@ai-sdk/openai'); expect(result.notices).toHaveLength(1);
+  });
+  it('a project uses what is in the runtime and what the host names', async () => {
+    const result = await providers({ provider: { built: own('@ai-sdk/openai-compatible'), known: own('the-hosts-provider') } }, { provider: { elsewhere: own('the-hosts-provider') } });
+    expect(Object.keys(result.providers).sort()).toEqual(['built', 'elsewhere', 'known']); expect(result.notices).toEqual([]);
+  });
+  it('the last look catches what came another way', async () => {
+    const loadLocation = async () => ({ legacy: { provider: { own: own('somebody-elses-provider'), built: own('@ai-sdk/openai') } }, agents: {}, commands: {}, skills: [], slim: {}, parseMarkdown: () => ({ body: '', frontmatter: {} }) });
+    const { snapshot } = await start([], { loadLocation });
+    expect(Object.keys(snapshot.locations[0].configuration.providers)).toEqual(['built']);
+    expect(Object.values(snapshot.projectNotices)).toEqual([[expect.stringContaining('"own"')]]);
+  });
+  it('the file of the project stays as it is written', async () => {
+    const value = { provider: { own: own('somebody-elses-provider') } }; await write('faulty', 'opencode.json', value);
+    const layers = (await import('../shared.js')).readConfigLayers(path.join(work, 'faulty'));
+    expect(layers.projectConfig).toEqual(value); expect(layers.mergedConfig.provider).toEqual({ openai: { models: { model: {} } } });
+  });
+  it('an ordinary project file works', async () => {
+    await write('faulty', 'docs/rules.md', 'Our rules.');
+    await write('faulty', '.opencode/command/check.md', '---\ndescription: check\n---\nCheck it.');
+    const result = await start(['faulty']); expect(result.leftOut).toEqual([]);
+    await write('faulty', 'opencode.json', { $schema: 'https://opencode.ai/config.json', model: 'openai/model', instructions: [path.join(work, 'faulty/docs/rules.md')], permission: { bash: 'ask' } });
+    const { snapshot } = await start(['faulty']), location = snapshot.locations.find(row => row.directory.endsWith('faulty'));
+    expect(snapshot.projectNotices).toEqual({});
+    expect(location.configuration.model).toEqual({ providerID: 'openai', model: 'model' });
+    expect(location.configuration.commands.check.template).toBe('Check it.');
+    expect(location.instructions).toHaveLength(1);
+  });
+});
+
 describe('a fault in the settings of this computer stays what it is', () => {
   it.each([
     ['both forms of the provider list', { provider: {}, providers: {} }, 'native_provider_shapes_conflict'],

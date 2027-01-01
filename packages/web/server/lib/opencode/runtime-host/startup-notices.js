@@ -38,9 +38,10 @@ export const projectLeftOutError = (fault = FOR_SPACE) => Object.assign(new Erro
 
 /** What the open app tells its owner about a startup that continued. The argument is `getProjectsLeftOut()` of the running
  * launch; only counts of it are told. */
-export function startupNotices({ directories = [], faults = {} } = {}) {
+export function startupNotices({ directories = [], faults = {}, notices = {} } = {}) {
   const closed = directories.length, projectsAtFault = directories.filter(directory => faults[directory] && faults[directory] !== FOR_SPACE).length;
   const projectsLeftOut = closed - projectsAtFault, projects = count => `${count} ${count === 1 ? 'project is' : 'projects are'} not open`;
+  const inPart = Object.keys(notices).length;
   const rows = readStartupFindings(), upgrade = rows.find(row => row.source === 'bundle_upgrade');
   const dataRoot = rows.find(row => row.source === 'data_root');
   const isolated = rows.filter(row => row.source !== 'bundle_upgrade' && row.source !== 'data_root' && !QUIET_FINDINGS.has(row.code));
@@ -49,6 +50,8 @@ export function startupNotices({ directories = [], faults = {} } = {}) {
       ...(projectsLeftOut ? [`${projects(projectsLeftOut)}: ${LEFT_OUT}`] : []),
       ...(projectsAtFault ? [`${projects(projectsAtFault)} because of something in ${projectsAtFault === 1 ? 'its' : 'their'} own files. All other projects work. Open ${projectsAtFault === 1 ? 'it' : 'one of them'} to see the reason.`] : []),
     ].join(' ') }] : []),
+    ...(inPart ? [{ code: 'project_settings_left_out', count: inPart,
+      message: `${inPart} ${inPart === 1 ? 'project names' : 'projects name'} a model provider that is not used: a project can only use provider packages that come with DevRyan or that the host's own settings name. An administrator can add the provider to the host's settings. The application log names it.` }] : []),
     ...(dataRoot?.code === 'data_root_merged' ? [{ code: 'data_root_merged', count: 1,
       message: 'DevRyan moved its data from ~/.config/openchamber to ~/.config/devryan. Older files whose names already existed there were kept in a legacy-openchamber folder inside it.' }] : []),
     ...(dataRoot && dataRoot.code !== 'data_root_merged' ? [{ code: 'data_root_kept_in_place', count: 1,

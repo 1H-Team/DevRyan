@@ -16,6 +16,7 @@ import { Config } from '@opencode/schema/config';
 import { Schema } from 'effect';
 import { reviewedMcpConfiguration } from './reviewed-mcp-configuration.js';
 import { projectFaultCode } from './project-faults.js';
+import { acceptProviderPackages } from '../project-provider-packages.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const fail = code => Object.assign(new Error(code), { code, status: 503 });
@@ -100,7 +101,7 @@ async function loadCurrentLocation({ directory, launch }) {
     }
     await walk(folder);
   }
-  return { legacy: layers.mergedConfig, agents, commands, skills: skillModule.discoverSkills(directory),
+  return { hostProviderPackages: layers.hostProviderPackages, projectNotices: layers.projectNotices, legacy: layers.mergedConfig, agents, commands, skills: skillModule.discoverSkills(directory),
     slim: slimModule.resolveSlimConfig(directory, options), parseMarkdown: shared.parseMdFile };
 }
 
@@ -178,7 +179,10 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
       const aliases = reviewedSkillAliases(skills);
       const mcp = loaded.legacy.mcp ?? {};
       const requiredMCPs = Object.entries(mcp).filter(([, value]) => value?.enabled !== false).map(([id]) => id);
-      const configuration = translateNativeSkillPermissions(translateNativeConfiguration({...loaded,opencodeVersion,agents:textSettings.agents,commands:textSettings.commands}),directory,skills);
+      const translated = translateNativeSkillPermissions(translateNativeConfiguration({...loaded,opencodeVersion,agents:textSettings.agents,commands:textSettings.commands}),directory,skills);
+      // The last look before the handover: whatever way the settings took, no other package reaches OpenCode.
+      const { config: configuration, notices } = acceptProviderPackages(translated, loaded.hostProviderPackages);
+      notices.unshift(...loaded.projectNotices ?? []);
       const compatibility = { legacy: loaded.legacy, agents: activeSlim?textSettings.agents:{...loaded.agents,...buildRuntimeHelperAgents()}, commands: loaded.commands, slim: loaded.slim, mcp };
       // What the controller decodes and refuses for everybody is refused here for this project.
       Schema.decodeUnknownSync(Config.Info)(configuration, { onExcessProperty: 'error' });
@@ -195,7 +199,7 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
           agents:[...new Set([...requiredAgents,...Object.entries(configuration.agents).filter(([,agent])=>agent.disabled!==true).map(([name])=>name)])],
           skills: skills.map(value => value.id), commands: Object.keys(loaded.commands), mcp: requiredMCPs } };
       try { reviewedMcpConfiguration({ locations: [row] }, [directory]); } catch { throw fail('native_mcp_configuration_unqualified'); }
-      return row;
+      return { row, notices };
     };
     // Once per start, and only after a project failed: whose fault is it?
     let hostSettings;
@@ -210,7 +214,7 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
     const stamps = new Map();
     const stampSources = async roots => { const key = JSON.stringify(roots); if (!stamps.has(key)) stamps.set(key, { roots, stamp: await captureSourceStamp(roots) }); };
     await stampSources(sharedSourceRoots({ launch, skillSources: policy.skillSources }));
-    const locations = [], written = [], leftOut = [], faults = {}, textReferences = [], projectStamps = new Map(), sharedParts = sharedForm ? createSharedConfiguration() : undefined;
+    const locations = [], written = [], leftOut = [], faults = {}, projectNotices = {}, textReferences = [], projectStamps = new Map(), sharedParts = sharedForm ? createSharedConfiguration() : undefined;
     let retry = false, rowBytes = 0, plainBytes = 0, firstFault;
     const leave = (directory, code, error = fail(code)) => { leftOut.push(directory); faults[directory] = code; firstFault ??= error; };
     for (const [directory, code] of getRuntimeLocations?.faults?.() ?? []) if (!runtimeLocations.some(value => value.directory === directory)) { leftOut.push(directory); faults[directory] = code; }
@@ -221,12 +225,12 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
       if (typeof getRuntimeLocations !== 'function' && await fs.realpath(directory) !== directory || (typeof getRuntimeLocations!=='function'&&!descriptor.projectMap.some(value => value.targetDirectory === directory))
         || locations.some(value => value.directory === directory)) throw fail('native_snapshot_location_unreviewed');
       if (changed.get(directory) >= (reading > 2 ? 1 : 2)) { leave(directory, 'native_configuration_sources_changed'); continue; }
-      const own = []; let row;
+      const own = []; let row, notices;
       try {
         if (await fs.realpath(directory).catch(() => undefined) !== directory) throw fail('native_project_directory_link');
         const stampOwn = async roots => { own.push(roots); await stampSources(roots); };
         await stampOwn(projectSourceRoots(directory));
-        row = await readProject(directory, { stampSources: stampOwn });
+        ({ row, notices } = await readProject(directory, { stampSources: stampOwn }));
       } catch (error) {
         const hostError = await requireHostSettings();
         if (hostError?.code === 'native_configuration_sources_changed') { hostSettings = undefined; hostChanges++; retry = true; break; }
@@ -244,6 +248,7 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
       rowBytes += ownRowBytes; plainBytes += ownPlainBytes;
       locations.push(entry ? entry.value : row); if (entry) written.push(entry.written);
       textReferences.push([directory, row.textReferences]);
+      if (notices.length) projectNotices[directory] = notices;
     }
     if (retry) continue;
     // Without any project there is nothing to start with.
@@ -261,9 +266,9 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
     if (hash(await fs.readFile(launch.reviewedNativeConfigPath)) !== hash(policyBytes)) throw fail('native_configuration_policy_changed');
     if (hash(await fs.readFile(launch.reviewedPluginManifestPath)) !== expectedRegistrationDigest) throw fail('native_registration_revision_mismatch');
     const body = { schema: 1, revision, sourceStamp:hash(JSON.stringify([...stamps.values()].map(value=>value.stamp))), registrationManifestDigest: expectedRegistrationDigest, locations };
-    if (!sharedParts) return freeze({ ...body, digest: hash(JSON.stringify(body)), leftOut, faults });
+    if (!sharedParts) return freeze({ ...body, digest: hash(JSON.stringify(body)), leftOut, faults, projectNotices });
     const wire = { ...body, schema: 2, shared: sharedParts.shared, locations: written }, digest = hash(JSON.stringify(wire));
-    return freeze({ ...body, digest, leftOut, faults, wire: { ...wire, digest } });
+    return freeze({ ...body, digest, leftOut, faults, projectNotices, wire: { ...wire, digest } });
     }
     throw fail('native_configuration_sources_changed');
   };

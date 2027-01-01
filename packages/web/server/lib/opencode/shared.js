@@ -4,6 +4,7 @@ import os from 'os';
 import yaml from 'yaml';
 import { writeFileAtomicSync } from '@devryan/harness-runtime/lib/atomic-file.js';
 import { InvalidJsoncError, isInvalidJsoncError, parseConfigJsonc, removeJsoncKeyPaths } from './jsonc-config.js';
+import { acceptProviderPackages, namedProviderPackages } from './project-provider-packages.js';
 import { selectedRuntimeBundle, getRuntimeHome } from './runtime-host/runtime-bundle-binding.js';
 
 // ============== PATH CONSTANTS ==============
@@ -266,13 +267,18 @@ function readConfigLayers(workingDirectory) {
   const userConfig = readLayer(userPath);
   const projectConfig = readLayer(projectPath);
   const customConfig = readLayer(customPath);
-  const mergedConfig = mergeConfigs(mergeConfigs(userConfig, projectConfig), customConfig);
+  // `projectConfig` stays as written, for editing; what counts is the part a project may set.
+  const hostProviderPackages = namedProviderPackages(userConfig, customConfig);
+  const accepted = acceptProviderPackages(projectConfig, hostProviderPackages);
+  const mergedConfig = mergeConfigs(mergeConfigs(userConfig, accepted.config), customConfig);
 
   return {
     userConfig,
     projectConfig,
     customConfig,
     mergedConfig,
+    hostProviderPackages,
+    projectNotices: accepted.notices,
     paths: { userPath, projectPath, customPath }
   };
 }

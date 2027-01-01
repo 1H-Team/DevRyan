@@ -2390,6 +2390,13 @@ last, those with waiting work (an undone message, input in the inbox, an enabled
 scheduled task), then the last used (`native-location-use.js` reads the store; without an
 answer the list keeps its order).
 
+A project cannot bring the package of a model provider
+(`../project-provider-packages.js`). It uses one that is in the runtime or that the host's
+own settings name. A provider with another package is left out, in `readConfigLayers` and
+once more on the translated configuration right before the handover. The project opens;
+`projectNotices` of the snapshot has the sentence, the log repeats it, and the startup
+notice `project_settings_left_out` counts the projects. The project's file is not changed.
+
 Each set of settings folders is stamped once before a snapshot and once after it: the
 shared folders, and those of each project.
 

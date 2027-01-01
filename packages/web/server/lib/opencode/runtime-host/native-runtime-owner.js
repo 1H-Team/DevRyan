@@ -99,7 +99,7 @@ const startupFailureCode = cause => {
   // Any finite code is journaled; collapsing it hid which step refused.
   return typeof code === 'string' && (startupFailureCodes.has(code) || catalogStartupCode.test(code) || /^[a-z][a-z0-9_]{1,100}$/.test(code)) ? code : 'native_startup_failed';
 };
-const snapshotForBoot = ({ wire, leftOut: _leftOut, faults: _faults, ...snapshot }) => wire ?? snapshot;
+const snapshotForBoot = ({ wire, leftOut: _leftOut, faults: _faults, projectNotices: _projectNotices, ...snapshot }) => wire ?? snapshot;
 export const collectionContinuationDiagnostic = (input, locations) => {
   if(!locations.some(location=>location.directory===input.directory))return null;
   return {type:'lifecycle',event:'native_collection_continuation_failed',directory:input.directory,
@@ -647,7 +647,7 @@ export function createNativeRuntimeOwner(options) {
       await timeStartupPhase('native_configuration_locations', async () => bundle.refreshLocations?.());
       configurationSnapshot = await timeStartupPhase('native_configuration_snapshot', async () => bundle.resolveConfiguration?.(++configurationRevision));
       // Projects that did not fit stay registered; this launch grants them no location.
-      projectsLeftOut={directories:[...configurationSnapshot?.leftOut??[]],faults:{...configurationSnapshot?.faults}};judged={registered:locationKey(bundle.locations),leftOut:projectsLeftOut.directories,faults:projectsLeftOut.faults,at:Date.now()};
+      projectsLeftOut={directories:[...configurationSnapshot?.leftOut??[]],faults:{...configurationSnapshot?.faults},notices:{...configurationSnapshot?.projectNotices}};judged={registered:locationKey(bundle.locations),leftOut:projectsLeftOut.directories,faults:projectsLeftOut.faults,at:Date.now()};
       if(configurationSnapshot){
         const leftOut=new Set(configurationSnapshot.leftOut??[]),order=new Map(configurationSnapshot.locations.map((location,index)=>[location.directory,index]));
         bundle.locations.splice(0,bundle.locations.length,...bundle.locations.filter(location=>!leftOut.has(location.directory))
@@ -656,6 +656,7 @@ export function createNativeRuntimeOwner(options) {
       if(!configurationSnapshot||JSON.stringify(configurationSnapshot.locations.map(location=>location.directory))===JSON.stringify(bundle.locations.map(location=>location.directory)))break;
       if(reading===3)throw fail('native_configuration_sources_changed');
       }
+      for(const [directory,sentences] of Object.entries(projectsLeftOut.notices))for(const sentence of sentences)console.warn(`[project settings] ${JSON.stringify(directory)}: ${sentence}`);
       slim=configurationSnapshot&&bundle.reviewedConfiguration?createNativeSlimOwner({admissionOwner:nativeOwner,openCodeClient,
         configurationSnapshot,locations:bundle.locations}):undefined;
       slimContext=configurationSnapshot&&bundle.reviewedConfiguration?createNativeSlimContextOwner({admissionOwner:nativeOwner,openCodeClient,primaryRuntime,
@@ -1073,7 +1074,7 @@ export function createNativeRuntimeOwner(options) {
           judged={registered,leftOut,faults,at:Date.now()};
         }
         if(!judged.leftOut.includes(directory))return true;
-        projectsLeftOut={directories:[...new Set([...projectsLeftOut.directories,directory])],faults:{...projectsLeftOut.faults,[directory]:judged.faults?.[directory]}};
+        projectsLeftOut={...projectsLeftOut,directories:[...new Set([...projectsLeftOut.directories,directory])],faults:{...projectsLeftOut.faults,[directory]:judged.faults?.[directory]}};
         return false;
       });
       judging=check;

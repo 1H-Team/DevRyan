@@ -728,7 +728,7 @@ test('projects that do not fit are left out of the launch and named, and the boo
     try {
       await owner.start();
       expect(launch.boot.locations.map(location => location.directory)).toEqual([root]);
-      expect(owner.getProjectsLeftOut()).toEqual({ directories: [path.join(root, 'left-out')], faults: { [path.join(root, 'left-out')]: 'INVALID_JSONC' } });
+      expect(owner.getProjectsLeftOut()).toEqual({ directories: [path.join(root, 'left-out')], faults: { [path.join(root, 'left-out')]: 'INVALID_JSONC' }, notices: {} });
       expect(launch.boot.configurationSnapshot).not.toHaveProperty('faults');
       // The first read missed a worktree; both reads were made again.
       expect(refreshes).toBe(2);
