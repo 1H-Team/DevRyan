@@ -89,7 +89,7 @@ fn a_person_signs_in_and_the_session_goes_with_every_request_after() {
         answer(
             200,
             "Set-Cookie: one=a%2F1; Path=/; HttpOnly\r\nSet-Cookie: two=b; Path=/\r\n",
-            &json!({ "authenticated": true }),
+            &json!({ "authenticated": true, "principal": { "id": "one" } }),
         ),
         answer(200, "Set-Cookie: two=; Max-Age=0\r\n", &json!([])),
         answer(200, "", &json!([])),
@@ -105,7 +105,7 @@ fn a_person_signs_in_and_the_session_goes_with_every_request_after() {
         password: password.into(),
     };
     assert_eq!(connection.sign_in(person("not this")), Access::Asked(Gate::default()));
-    assert_eq!(connection.sign_in(person("made up")), Access::Granted);
+    assert_eq!(connection.sign_in(person("made up")), Access::Granted("one".into()));
     connection.get("/api/devryan/x").unwrap();
     // A page's clone of it has the session as it is now.
     connection.clone().get("/api/devryan/x").unwrap();
@@ -165,11 +165,17 @@ fn every_answer_of_the_session_has_a_meaning() {
             body,
         })
     };
-    let gate = |body| match read(401, body) {
-        Access::Asked(gate) => gate,
-        other => panic!("{other:?}"),
+    let gate = |mut body: Value| {
+        (body["authenticated"], body["locked"]) = (false.into(), true.into());
+        super::gate(&Answer {
+            status: 401,
+            next_cursor: None,
+            body,
+        })
+        .unwrap()
     };
     assert!(gate(json!({ "tunnelLocked": true })).tunnel);
+    assert_eq!(read(200, json!({ "authenticated": true })), Access::Granted(OWNER.into()));
     let offered = json!([{ "role": "admin", "label": "Agent admin" }, { "role": "owner", "label": "x" }, { "role": "developer", "label": " " }]);
     assert_eq!(
         gate(json!({ "agentTestIdentities": offered })).tests,
@@ -177,6 +183,7 @@ fn every_answer_of_the_session_has_a_meaning() {
     );
     for (status, body, refusal) in [
         (200, json!({}), Refusal::Unexpected),
+        (401, json!({ "error": "Local administrator access is loopback-only" }), Refusal::Unexpected),
         (429, json!({ "retryAfter": 61 }), Refusal::TooManyAttempts { minutes: 2 }),
         (429, json!({}), Refusal::TooManyAttempts { minutes: 1 }),
         (503, json!({ "code": "managed_account_auth_required" }), Refusal::AccountsRequired),
@@ -185,6 +192,81 @@ fn every_answer_of_the_session_has_a_meaning() {
         (503, json!({}), Refusal::Unexpected),
     ] {
         assert_eq!(read(status, body), Access::Refused(refusal));
+    }
+}
+
+/// What answers 401 to everything is asked for no password; a DevRyan behind a gate says how it wants one.
+#[test]
+fn only_a_server_that_shows_it_is_devryan_may_ask_for_a_password() {
+    let stranger = "HTTP/1.1 401 X\r\nConnection: close\r\nContent-Length: 15\r\n\r\n<h1>Router</h1>";
+    for says in [
+        stranger.to_owned(),
+        answer(401, "", &json!({ "error": "no" })),
+        answer(401, "", &json!({ "authenticated": false })),
+    ] {
+        let (address, asked) = server(vec![says.clone(), says.clone()]);
+        assert_eq!(reached(&address).err(), Some(Refusal::NotDevRyan), "{says}");
+        assert!(asked.iter().all(|(head, _)| head.starts_with("get ")));
+    }
+    for asks in [
+        json!({ "authenticated": false, "locked": true }),
+        json!({ "authenticated": false, "mode": "multi-user" }),
+    ] {
+        let asks = answer(401, "", &asks);
+        let (address, _asked) = server(vec![asks.clone(), asks.clone(), asks]);
+        assert!(matches!(reached(&address).unwrap().access(), Access::Asked(_)));
+    }
+}
+
+#[test]
+fn a_password_does_not_follow_a_redirect() {
+    for status in [301, 302, 303, 307, 308] {
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let to = format!("Location: http://{}/auth/session\r\n", elsewhere.local_addr().unwrap());
+        let (address, asked) = server(vec![answer(200, "", &now()), answer(status, &to, &Value::Null)]);
+        let person = Person::Password {
+            email: String::new(),
+            password: "made up".into(),
+        };
+        let connection = reached(&address).unwrap();
+        // One who follows it may wait for an answer that nobody gives.
+        let (tell, told) = channel();
+        thread::spawn(move || tell.send(connection.sign_in(person)));
+        let said = told.recv_timeout(Duration::from_secs(5));
+        assert_eq!(
+            elsewhere.accept().err().map(|error| error.kind()),
+            Some(std::io::ErrorKind::WouldBlock),
+            "{status}"
+        );
+        assert_eq!(said, Ok(Access::Refused(Refusal::Unexpected)), "{status}");
+        assert!(asked.iter().nth(1).unwrap().1.contains("made up"));
+    }
+}
+
+#[test]
+fn plain_http_is_open_to_everyone_but_this_machine() {
+    let open = |text: &str| Address::read(text).unwrap().is_open();
+    for text in [
+        "http://office.example.com",
+        "http://10.0.0.2:3000",
+        "http://[2001:db8::1]:80/devryan",
+        "HTTP://192.168.1.2",
+        "http://127.evil.example.com",
+        "http://localhost.example.com",
+    ] {
+        assert!(open(text), "{text}");
+    }
+    for text in [
+        "https://office.example.com",
+        "https://10.0.0.2",
+        "http://127.0.0.1:3000",
+        "http://127.9.9.9",
+        "http://[::1]:3000",
+        "http://localhost",
+        "http://LocalHost:80/devryan",
+    ] {
+        assert!(!open(text), "{text}");
     }
 }
 

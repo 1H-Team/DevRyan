@@ -4,7 +4,8 @@
 /// What a server answers a client that wants its pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Access {
-    Granted,
+    /// To this person, by the server's id for them.
+    Granted(String),
     /// A person signs in.
     Asked(Gate),
     Refused(Refusal),

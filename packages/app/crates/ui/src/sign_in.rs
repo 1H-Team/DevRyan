@@ -61,7 +61,7 @@ pub fn view<S: 'static>(door: &Door, theme: &Theme, cx: &Cx<S>, hears: Hears<S>)
     let content = match (door.signing_in, door.access) {
         (Some(gate), _) | (None, Some(Access::Asked(gate))) => ask(door, gate, theme, hears),
         (None, Some(Access::Refused(refusal))) => refused(door, *refusal, theme, hears),
-        (None, Some(Access::Granted) | None) => screens::waiting(theme, "Connecting…"),
+        (None, Some(Access::Granted(_)) | None) => screens::waiting(theme, "Connecting…"),
     };
     screens::framed(content, theme, cx)
 }
