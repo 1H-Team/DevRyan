@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { createManagedTaskScheduler, decodeLedgerSnapshot } from '@devryan/orchestration-runtime';
 import { createAtomicManagedOrchestrationLedger } from '../../orchestration/atomic-ledger.js';
+import { REGISTRY_FILE_NAME, reapOrphanedManagedOpenCodeProcesses } from '../managed-process-registry.js';
 import { assertNoLiveOwner } from './native-bundle-startup-upgrade.js';
 import { assertSelectedBundleLeasesSettled } from './native-bundle-lease-recovery.js';
 import { captureRollbackRegistries } from './bundle-rollback-intent.js';
@@ -46,6 +47,9 @@ export async function recoverStoppedBundleManagedTasks({ controlRoot, launch, lo
   catch (error) { if (error.code === 'ENOENT') return { status: 'clean' }; throw error; }
   if (!snapshot.tasks.some(active)) return { status: 'clean' };
 
+  // A crash leaves its controller in the process registry, and only a later launch took it out: with a task running the
+  // start was then refused every time. A live owner stays listed, and the receipts below still have to prove the end.
+  await reapOrphanedManagedOpenCodeProcesses({ registryPath: path.join(launch.global.state, REGISTRY_FILE_NAME) });
   await assertNoLiveOwner(launch);
   const assertPhysicalStop = async () => {
     await assertControllerReceipts(launch);

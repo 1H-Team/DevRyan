@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { recoverStoppedBundleManagedTasks } from './native-bundle-task-recovery.js';
 import { MANAGED_NATIVE_JOB_PROOF_DIRECTORY, compactManagedOrchestrationState, createManagedTaskRecord, createManagedTaskResultEnvelope,
@@ -64,6 +65,17 @@ test('cold recovery settles a stopped active task once without relaunching its r
   expect(await recoverStoppedBundleManagedTasks(f)).toEqual({ status: 'clean' });
   expect(await fs.readFile(f.ledgerFile, 'utf8')).toBe(bytes);
   await expect(fs.access(path.join(path.dirname(f.ledgerFile), 'owner.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('a crash leaves its controller in the process registry, which keeps nothing back once its supervisor has written the receipt', async () => {
+  const f = await fixture(), ended = spawnSync(process.execPath, ['-e', '']).pid, registry = path.join(f.launch.global.state, 'managed-opencode-processes.json');
+  const entry = { instanceId: randomUUID(), childPid: ended, port: 1, binary: '/fixture/launcher', runtime: 'electron', startedAt: 1 };
+  await fs.writeFile(registry, JSON.stringify({ version: 2, processes: [{ ...entry, ownerPid: process.pid }] }));
+  await expect(recoverStoppedBundleManagedTasks(f)).rejects.toMatchObject({ code: 'bundle_upgrade_owner_active' });
+  expect(await fs.readFile(f.ledgerFile, 'utf8')).toBe(f.before);
+  await fs.writeFile(registry, JSON.stringify({ version: 2, processes: [{ ...entry, ownerPid: ended }] }));
+  expect(await recoverStoppedBundleManagedTasks(f)).toEqual({ status: 'recovered' });
+  expect((await f.read()).tasks.find(task => task.taskId === f.running.taskId)?.status).toBe('interrupted');
 });
 
 for (const kind of ['missing-receipt', 'unconfined-receipt', 'active-owner', 'unverifiable-owner', 'provider-writer', 'symlink-receipt']) {
