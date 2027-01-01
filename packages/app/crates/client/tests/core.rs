@@ -285,6 +285,38 @@ fn a_stream_cut_in_an_event_is_opened_again_and_read_again() {
     assert!(world.titles().contains(&"Cut".into()));
 }
 
+/// The one before may still bring something once the new one is subscribed.
+#[test]
+fn an_older_stream_neither_changes_nor_ends_anything() {
+    let mut world = World::ready();
+    let old = world.connection;
+    world.news(News::Ended);
+    world.pass(Duration::from_secs(1));
+    world.subscribed();
+    world.answer();
+    world.list();
+    let (now, asked) = (world.connection, world.asked.len());
+    assert_eq!(now, old + 1);
+    let renamed = json!({ "payload": { "type": "session.updated", "properties": { "info": session("a", "/one", "Ghost") } } });
+    let part = |name: &str, data: &Value| {
+        Part::Event(Event {
+            name: name.into(),
+            id: Some("old".into()),
+            data: data.to_string().into_bytes(),
+        })
+    };
+    let parts = vec![part("message", &renamed), part("devryan.replay-gap", &json!({}))];
+    for news in [News::Parts(parts), News::Status(500), News::Ended] {
+        world.tell(Input::Stream { connection: old, news });
+    }
+    world.pass(Duration::from_secs(10));
+    assert_eq!((world.connection, world.asked.len()), (now, asked));
+    assert!(world.snapshot().is_none(), "an older stream changed the list");
+    world.news(News::Ended);
+    world.pass(Duration::from_secs(1));
+    assert_ne!(world.last_event.as_deref(), Some("old"));
+}
+
 #[test]
 fn a_server_that_is_away_is_tried_again_and_the_list_stays() {
     let mut world = World::ready();

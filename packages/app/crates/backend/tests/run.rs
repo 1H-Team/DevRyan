@@ -168,6 +168,47 @@ fn a_server_that_dies_and_an_edge_that_dies_are_each_told_and_leave_nothing() {
     }
 }
 
+/// The server, the edge, or the app's end of the channel goes at each stage of a start: before the server has
+/// said a word, while it reports a phase, while it takes long after one, and while it is held.
+#[test]
+fn whatever_dies_at_any_stage_of_a_start_is_told_once_and_leaves_nothing() {
+    let edge = repository().join("packages/web/server/lib/edge/native/devryan-edge").display().to_string();
+    for stage in ["silent", "previous", "ok", "held"] {
+        for dies in ["node ", edge.as_str(), ""] {
+            let home = Home::new();
+            let mut run = Run::start(home.config(stage));
+            let since = Instant::now();
+            let there = |run: &mut Run| match stage {
+                "silent" => home.processes().iter().any(|(_, command)| command.starts_with("node ")),
+                "held" => run.fact() == Fact::Held(Held { revision: 7, can_resume: true }),
+                _ => loop {
+                    if let Report::Fact(Fact::Progress(Progress::Phase(_))) = run.reports.recv_timeout(WAIT).expect("a phase") {
+                        break true;
+                    }
+                },
+            };
+            while !there(&mut run) {
+                assert!(since.elapsed() < WAIT, "{stage}: {:?}", home.processes());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if dies.is_empty() {
+                run.backend.abandon();
+            } else {
+                home.kill(dies);
+                let fact = run.fact();
+                let told = match &fact {
+                    Fact::StartFailed(failure) => stage != "held" && !failure.code.is_empty(),
+                    Fact::Lost(loss) => stage == "held" && *loss == if dies == "node " { Loss::Server } else { Loss::Edge },
+                    _ => false,
+                };
+                assert!(told, "{stage}, {dies}: {fact:?}");
+            }
+            home.assert_empty();
+            run.assert_over();
+        }
+    }
+}
+
 #[test]
 fn a_start_that_fails_says_why() {
     let home = Home::new();
