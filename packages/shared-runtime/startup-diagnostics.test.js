@@ -53,5 +53,9 @@ test('a start that a person can repair is explained without its internal code', 
     expect(describeStartupCode(code)).toMatch(/^(?!.*native_)[A-Z].*then try again\. Your existing data has not been reset\.$/);
   for (const code of ['bundle_restart_required', 'bundle_execution_unsettled', 'bundle_task_unsettled', 'bundle_upgrade_owner_active', 'bundle_reboot_recovery_changed'])
     expect(describeStartupCode(code)).toMatch(/^(?!.*bundle_)[A-Z].*(?:[Rr]estart your Mac|then try again).*\. Your existing data has not been reset\.$/);
+  // A restart helps only where the next start can settle what is left; where it may not, the sentence says what else to do.
+  for (const code of ['bundle_restart_required', 'bundle_execution_unsettled', 'bundle_task_unsettled'])
+    expect(describeStartupCode(code)).toMatch(/second restart, copy the diagnostics and report it\./);
+  expect(describeStartupCode('migration_revert_pending')).toMatch(/^(?!.*[Rr]estart).*copy the diagnostics and report it\. Your existing data/);
   for (const other of ['native_process_failed', 'toString', undefined, 7]) expect(describeStartupCode(other)).toBeUndefined();
 });

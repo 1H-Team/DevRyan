@@ -77,14 +77,14 @@ const ownSettings = {
 };
 
 // A start after a run that did not end by itself: a crash, a forced quit, a power cut.
-const UNFINISHED = 'Work from the last run could not be closed. Try again. If this message stays, restart your Mac, then open DevRyan.';
+const UNFINISHED = 'Work from the last run could not be closed. Restart your Mac, then open DevRyan. If this message is still there after a second restart, copy the diagnostics and report it.';
 const DAMAGED = 'A file that DevRyan saved in the last run is damaged or incomplete. Install the latest DevRyan, then try again. If this message stays, copy the diagnostics and report it.';
 const afterCrash = {
-  bundle_restart_required: 'DevRyan did not end normally, and a command it had started may still be running. Restart your Mac, then open DevRyan.',
+  bundle_restart_required: 'DevRyan did not end normally, and a command it had started may still be running. Restart your Mac, then open DevRyan. If this message is still there after a second restart, copy the diagnostics and report it.',
   bundle_upgrade_owner_active: 'Another DevRyan is using the same data. Quit it, then try again.',
   bundle_execution_unsettled: UNFINISHED,
   bundle_task_unsettled: UNFINISHED,
-  migration_revert_pending: UNFINISHED,
+  migration_revert_pending: 'An undo or redo stopped halfway, and this version cannot finish it. Install the latest DevRyan, then try again. If this message stays, copy the diagnostics and report it.',
   bundle_execution_path_unknown: UNFINISHED,
   bundle_reboot_identity_unavailable: UNFINISHED,
   bundle_reboot_recovery_changed: 'The saved work changed after the recovery was prepared. Prepare it once more, then restart your Mac.',
