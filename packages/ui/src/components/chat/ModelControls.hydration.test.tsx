@@ -65,7 +65,8 @@ const model: Model = {
   },
   cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
   limit: { context: 1000, output: 100 }, status: 'active',
-  options: {}, headers: {}, release_date: '2026-01-01', variants: { low: {}, medium: {}, high: {} },
+  // Released today: the picker folds models older than a year away under "Legacy models".
+  options: {}, headers: {}, release_date: new Date().toISOString().slice(0, 10), variants: { low: {}, medium: {}, high: {} },
 };
 const cachedCatalog = async (options?: { directory?: string | null }) => {
   if (options?.directory && options.directory !== directory) throw new Error('Unexpected fixture catalog scope');
