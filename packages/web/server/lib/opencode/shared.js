@@ -82,8 +82,10 @@ function parseFrontmatter(text) {
   return structuredClone(parsed);
 }
 
+const MAX_MD_FILE_BYTES = 4 * 1024 * 1024;
+
 function parseMdFile(filePath) {
-  const content = fs.readFileSync(filePath, 'utf8');
+  const content = readBoundedConfigText(filePath, MAX_MD_FILE_BYTES);
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
 
   if (!match) {
@@ -669,7 +671,9 @@ export {
   ALLOWED_SKILL_SOURCES,
   isAllowedSkillSource,
   ensureDirs,
+  readBoundedConfigText,
   parseMdFile,
+  MAX_MD_FILE_BYTES,
   writeMdFile,
   getProjectConfigCandidates,
   getProjectConfigPath,

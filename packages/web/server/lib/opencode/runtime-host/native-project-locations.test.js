@@ -21,11 +21,13 @@ it('rederives only registered canonical projects and preserves exact protected r
  expect(locations[1].readRoots[0]).toBe(f.second);expect(locations[1].readRoots).not.toContain(path.dirname(f.second));expect(locations[1].protectedRoots).toContain(f.privateRoot);
  f.set([]);expect((await f.read()).map(location=>location.directory)).toEqual([f.base]);
 });
-it('refuses malformed/symlink/protected locations without turning paths into a grant',async()=>{
+it('leaves out a malformed, linked or protected project without turning its path into a grant, and keeps the others',async()=>{
  const f=await fixture();const alias=f.second+'-alias';await fs.symlink(f.second,alias);
- for(const directory of ['relative',f.second+'/..',alias,f.privateRoot]){
-  f.set([{path:directory}]);await expect(f.read()).rejects.toMatchObject({code:directory===f.privateRoot?'native_project_directory_protected':'native_project_directory_invalid'});
+ for(const [directory,code] of [['relative','native_project_directory_invalid'],[f.second+'/..','native_project_directory_invalid'],[alias,'native_project_directory_link'],[f.privateRoot,'native_project_directory_protected']]){
+  f.set([{path:directory},{path:f.second}]);expect((await f.read()).map(row=>row.directory)).toEqual([f.base,f.second]);
+  expect([...f.read.faults()]).toEqual([[directory,code]]);
  }
+ f.set([]);await f.read();expect([...f.read.faults()]).toEqual([]);
  f.set({length:1});await expect(f.read()).rejects.toMatchObject({code:'native_project_directory_invalid'});
 });
 
@@ -50,7 +52,7 @@ it('original application project callbacks accept missing settings without weake
   const alias=f.second+'-composition-alias';
   await fs.symlink(f.second,alias).catch(error=>{if(error.code!=='EEXIST')throw error;});
   const malformed=await readProjects(normalization.sanitizeProjects,async()=>({projects:[{id:'alias',path:alias}]}),async()=>({projects:[{id:'alias',path:alias}]}));
-  f.set(malformed);await expect(f.read()).rejects.toMatchObject({code:'native_project_directory_invalid'});
+  f.set(malformed);expect((await f.read()).map(row=>row.directory)).toEqual([f.base]);expect([...f.read.faults()]).toEqual([[alias,'native_project_directory_link']]);
  }
 });
 
@@ -61,7 +63,7 @@ it('protects the target of a sealed root that is now a compatibility link',async
  await fs.symlink('devryan',legacy);
  const launch={webDataDirectory:base,webConfigDirectory:base,opencodeConfigDirectory:base,global:{tmp:base,home:base}};
  const read=createNativeProjectLocations({baseLocations:[{directory:base,readRoots:[base],protectedRoots:[legacy]}],launch,getRegisteredProjects:async()=>[{path:inside}]});
- await expect(read()).rejects.toMatchObject({code:'native_project_directory_protected'});
+ expect((await read()).map(row=>row.directory)).toEqual([base]);expect([...read.faults()]).toEqual([[inside,'native_project_directory_protected']]);
 });
 
 it('admits listed worktrees of a location and skips unsafe ones without failing the list',async()=>{

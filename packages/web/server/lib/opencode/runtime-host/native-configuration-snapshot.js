@@ -12,6 +12,10 @@ import { buildRuntimeHelperAgents } from '../runtime-helper-agents.js';
 import { NATIVE_CORE_REGISTRATION_IDS } from './native-core-registrations.js';
 import { NATIVE_PROCESS_LIMITS, nativeBootBytes } from './native-process-protocol.js';
 import { createSharedConfiguration, hasNativeSharedConfiguration } from './native-shared-configuration.js';
+import { Config } from '@opencode/schema/config';
+import { Schema } from 'effect';
+import { reviewedMcpConfiguration } from './reviewed-mcp-configuration.js';
+import { projectFaultCode } from './project-faults.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const fail = code => Object.assign(new Error(code), { code, status: 503 });
@@ -69,6 +73,7 @@ export function nativeCatalogModels(configuration, compatibility, explicit = [])
   })).values()];
 }
 
+/** Without a `directory`, the host's own settings alone. */
 async function loadCurrentLocation({ directory, launch }) {
   const shared = await import('../shared.js'), agentModule = await import('../agents.js'), skillModule = await import('../skills.js'), slimModule = await import('../slim-config.js');
   if (shared.OPENCODE_CONFIG_DIR !== launch.opencodeConfigDirectory) throw fail('native_configuration_binding_mismatch');
@@ -76,14 +81,14 @@ async function loadCurrentLocation({ directory, launch }) {
   // The UI parser tolerates malformed layers. A native snapshot must refuse
   // them rather than replace the user's saved route with a default.
   for (const file of Object.values(layers.paths).filter(Boolean)) {
-    if (!within(launch.opencodeConfigDirectory, file) && !within(directory, file)) throw fail('native_configuration_source_unreviewed');
+    if (!within(launch.opencodeConfigDirectory, file) && !(directory && within(directory, file))) throw fail('native_configuration_source_unreviewed');
     shared.readConfigFile(file);
   }
   const options = { userConfigPath: layers.paths.userPath, slimConfigDirectory: launch.opencodeConfigDirectory };
   const agents = Object.fromEntries(agentModule.listConfigAgents(directory, options).map(agent => [agent.name, agentModule.getAgentConfig(agent.name, directory, options).config]));
   const commands = { ...(layers.mergedConfig.command ?? {}) };
   for (const folder of [path.join(launch.opencodeConfigDirectory, 'command'), path.join(launch.opencodeConfigDirectory, 'commands'),
-    path.join(directory, '.opencode', 'command'), path.join(directory, '.opencode', 'commands')]) {
+    ...(directory ? [path.join(directory, '.opencode', 'command'), path.join(directory, '.opencode', 'commands')] : [])]) {
     async function walk(current) {
       let entries; try { entries = await fs.readdir(current, { withFileTypes: true }); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
       for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
@@ -101,7 +106,9 @@ async function loadCurrentLocation({ directory, launch }) {
 
 /** Constructor-only loader seam permits deterministic fixtures; production uses the existing settings owners.
  * `opencodeVersion` and `compiledContracts` come from the verified manifest of the selected runtime, never from the host pin.
- * A project that does not fit the boot message of that runtime is named in `leftOut` instead of stopping the start of all others. */
+ * A project that does not fit the boot message of that runtime, or whose own files cannot be used, is named in
+ * `leftOut`, with a code in `faults`, instead of stopping the start of all others. The host's own settings are
+ * tried without any project once a project fails: if they fail as well, the start fails as it would without projects. */
 export function createNativeConfigurationSnapshotResolver({ loadLocation = loadCurrentLocation, resolveSlimAgents, getRuntimeLocations, opencodeVersion, compiledContracts } = {}) {
   const sharedForm = hasNativeSharedConfiguration({ compiledContracts });
   const capacity = nativeBootBytes({ compiledContracts }) - BOOT_RESERVE_BYTES;
@@ -118,29 +125,16 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
     if (!policy.catalogRequirements || typeof policy.catalogRequirements !== 'object' || Array.isArray(policy.catalogRequirements)
       || explicitAgents !== undefined && (!Array.isArray(explicitAgents) || explicitAgents.some(id => typeof id !== 'string' || !id))) throw fail('native_snapshot_policy_invalid');
     const requiredAgents = explicitAgents ?? [];
-    const runtimeLocations=typeof getRuntimeLocations==='function'?await getRuntimeLocations({ordered:true}):policy.locations;
+    let runtimeLocations=typeof getRuntimeLocations==='function'?await getRuntimeLocations({ordered:true}):policy.locations;
     if(!Array.isArray(runtimeLocations)||!runtimeLocations.length)throw fail('native_snapshot_location_unreviewed');
     // Use changes the order while this reads; only another set of locations starts over.
     const locationSet = rows => JSON.stringify([...rows].sort((a, b) => a.directory < b.directory ? -1 : 1));
-    for (let attempt = 0; attempt < 3; attempt++) {
-    // Each root set once, however many projects read it; taken before its files are.
-    const stamps = new Map();
-    const stampSources = async roots => { const key = JSON.stringify(roots); if (!stamps.has(key)) stamps.set(key, { roots, stamp: await captureSourceStamp(roots) }); };
-    await stampSources(sharedSourceRoots({ launch, skillSources: policy.skillSources }));
-    const locations = [], written = [], leftOut = [], textReferences = [], sharedParts = sharedForm ? createSharedConfiguration() : undefined;
-    let rowBytes = 0, plainBytes = 0;
-    for (const location of runtimeLocations) {
-      if (locations.length >= NATIVE_PROCESS_LIMITS.locations) { leftOut.push(location.directory); continue; }
-      const directory = await fs.realpath(location.directory);
-      if (directory !== location.directory || (typeof getRuntimeLocations!=='function'&&!descriptor.projectMap.some(value => value.targetDirectory === directory))
-        || locations.some(value => value.directory === directory)) throw fail('native_snapshot_location_unreviewed');
-      // Too many files in this project leave out this project. In the first one they are the settings to repair.
-      const tooManyFiles = async roots => { try { await stampSources(roots); return false; }
-        catch (error) { if (error.code !== 'native_configuration_sources_too_large' || !locations.length) throw error; return true; } };
-      if (await tooManyFiles(projectSourceRoots(directory))) { leftOut.push(directory); continue; }
-      const loaded = await loadLocation({ directory, launch });
+    // How often the files of a project changed between reading and checking them.
+    const changed = new Map();
+    const readProject = async (directory, { hostOnly = false, stampSources }) => {
+      const loaded = await loadLocation({ directory: hostOnly ? undefined : directory, launch });
       const additionalPaths = await configuredNativeSkillDirectories({settings:loaded.legacy.skills,directory,launch});
-      if (additionalPaths.length && await tooManyFiles(additionalPaths)) { leftOut.push(directory); continue; }
+      if (additionalPaths.length) await stampSources(additionalPaths);
       loaded.skills.push(...await discoverConfiguredNativeSkills({directories:additionalPaths,directory,parseMarkdown:loaded.parseMarkdown}));
       const specs = loaded.legacy.plugin ?? loaded.legacy.plugins ?? [];
       if (!Array.isArray(specs)) throw fail('native_plugin_settings_invalid');
@@ -167,6 +161,7 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
         skills.push(captured);
       }
       const activeSlim=activeRegistrationIDs.includes('devryan.slim');
+      if(activeSlim&&Object.keys(loaded.slim?.projectConfig?.acpAgents??{}).length)throw fail('native_slim_acp_owner_required');
       if(activeSlim&&typeof resolveSlimAgents!=='function')throw fail('native_slim_configuration_owner_required');
       const textSettings = await captureNativeTextSettings({loaded,directory,launch,captureSlimPrompts:activeSlim});
       if(activeSlim){
@@ -185,6 +180,8 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
       const requiredMCPs = Object.entries(mcp).filter(([, value]) => value?.enabled !== false).map(([id]) => id);
       const configuration = translateNativeSkillPermissions(translateNativeConfiguration({...loaded,opencodeVersion,agents:textSettings.agents,commands:textSettings.commands}),directory,skills);
       const compatibility = { legacy: loaded.legacy, agents: activeSlim?textSettings.agents:{...loaded.agents,...buildRuntimeHelperAgents()}, commands: loaded.commands, slim: loaded.slim, mcp };
+      // What the controller decodes and refuses for everybody is refused here for this project.
+      Schema.decodeUnknownSync(Config.Info)(configuration, { onExcessProperty: 'error' });
       const row = { directory, configuration, skills, aliases,
         instructions:textSettings.instructions,textReferences:textSettings.textReferences,
         activePlugins,activeRegistrationIDs, compatibility,
@@ -197,28 +194,76 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
           plugins:activeRegistrationIDs.filter(id=>id!=='devryan.browser'||policy.catalogRequirements.plugins?.includes(id)),
           agents:[...new Set([...requiredAgents,...Object.entries(configuration.agents).filter(([,agent])=>agent.disabled!==true).map(([name])=>name)])],
           skills: skills.map(value => value.id), commands: Object.keys(loaded.commands), mcp: requiredMCPs } };
+      try { reviewedMcpConfiguration({ locations: [row] }, [directory]); } catch { throw fail('native_mcp_configuration_unqualified'); }
+      return row;
+    };
+    // Once per start, and only after a project failed: whose fault is it?
+    let hostSettings;
+    const requireHostSettings = () => hostSettings ??= (async () => {
+      try { await readProject(launch.opencodeConfigDirectory, { hostOnly: true, stampSources: async () => {} }); }
+      catch (error) { return error; }
+    })();
+    // The host's settings get three tries. From the third reading on one change is enough to leave a project out,
+    // so every further reading has fewer projects.
+    for (let reading = 1, hostChanges = 0; hostChanges < 3; reading++) {
+    // Each root set once, however many projects read it; taken before its files are.
+    const stamps = new Map();
+    const stampSources = async roots => { const key = JSON.stringify(roots); if (!stamps.has(key)) stamps.set(key, { roots, stamp: await captureSourceStamp(roots) }); };
+    await stampSources(sharedSourceRoots({ launch, skillSources: policy.skillSources }));
+    const locations = [], written = [], leftOut = [], faults = {}, textReferences = [], projectStamps = new Map(), sharedParts = sharedForm ? createSharedConfiguration() : undefined;
+    let retry = false, rowBytes = 0, plainBytes = 0, firstFault;
+    const leave = (directory, code, error = fail(code)) => { leftOut.push(directory); faults[directory] = code; firstFault ??= error; };
+    for (const [directory, code] of getRuntimeLocations?.faults?.() ?? []) if (!runtimeLocations.some(value => value.directory === directory)) { leftOut.push(directory); faults[directory] = code; }
+    const before = leftOut.length;
+    for (const location of runtimeLocations) {
+      if (locations.length >= NATIVE_PROCESS_LIMITS.locations) { leave(location.directory, 'left_out_for_space'); continue; }
+      const { directory } = location;
+      if (typeof getRuntimeLocations !== 'function' && await fs.realpath(directory) !== directory || (typeof getRuntimeLocations!=='function'&&!descriptor.projectMap.some(value => value.targetDirectory === directory))
+        || locations.some(value => value.directory === directory)) throw fail('native_snapshot_location_unreviewed');
+      if (changed.get(directory) >= (reading > 2 ? 1 : 2)) { leave(directory, 'native_configuration_sources_changed'); continue; }
+      const own = []; let row;
+      try {
+        if (await fs.realpath(directory).catch(() => undefined) !== directory) throw fail('native_project_directory_link');
+        const stampOwn = async roots => { own.push(roots); await stampSources(roots); };
+        await stampOwn(projectSourceRoots(directory));
+        row = await readProject(directory, { stampSources: stampOwn });
+      } catch (error) {
+        const hostError = await requireHostSettings();
+        if (hostError?.code === 'native_configuration_sources_changed') { hostSettings = undefined; hostChanges++; retry = true; break; }
+        if (hostError) throw hostError;
+        for (const roots of own) stamps.delete(JSON.stringify(roots));
+        if (error.code === 'native_configuration_sources_changed') { changed.set(directory, (changed.get(directory) ?? 0) + 1); retry = true; continue; }
+        leave(directory, projectFaultCode(error), error); continue;
+      }
+      projectStamps.set(directory, own);
       const entry = sharedParts?.add(row), ownRowBytes = Buffer.byteLength(JSON.stringify(location)) + 1;
       const ownPlainBytes = entry ? 0 : Buffer.byteLength(JSON.stringify(row)) + 1;
       if (rowBytes + ownRowBytes + (sharedParts?.bytes() ?? plainBytes + ownPlainBytes) > capacity) {
-        // Without the first project there is nothing to start with: the settings themselves are too large.
-        if (!locations.length) throw fail('native_configuration_snapshot_too_large');
-        entry?.undo(); leftOut.push(directory); continue;
+        entry?.undo(); leave(directory, 'left_out_for_space', fail('native_configuration_snapshot_too_large')); continue;
       }
       rowBytes += ownRowBytes; plainBytes += ownPlainBytes;
       locations.push(entry ? entry.value : row); if (entry) written.push(entry.written);
-      textReferences.push(row.textReferences);
+      textReferences.push([directory, row.textReferences]);
     }
-    if (!locations.length || locations.length + leftOut.length !== runtimeLocations.length) throw fail('native_snapshot_location_unreviewed');
-    try { await Promise.all(textReferences.map(verifyNativeTextSettings)); }
-    catch(error) { if(error.code==='native_configuration_sources_changed') continue; throw error; }
-    if (typeof getRuntimeLocations==='function'&&locationSet(runtimeLocations)!==locationSet(await getRuntimeLocations()))continue;
-    if ((await Promise.all([...stamps.values()].map(async ({ roots, stamp }) => stamp === await captureSourceStamp(roots).catch(error => { if (error.code === 'native_configuration_sources_too_large') return undefined; throw error; })))).some(same => !same)) continue;
+    if (retry) continue;
+    // Without any project there is nothing to start with.
+    if (!locations.length) throw firstFault ?? fail('native_snapshot_location_unreviewed');
+    if (locations.length + leftOut.length - before !== runtimeLocations.length) throw fail('native_snapshot_location_unreviewed');
+    const stale = new Set();
+    await Promise.all(textReferences.map(([directory, references]) => verifyNativeTextSettings(references).catch(() => stale.add(directory))));
+    const current = new Map(await Promise.all([...stamps].map(async ([key, { roots, stamp }]) => [key, stamp === await captureSourceStamp(roots).catch(() => undefined)])));
+    for (const [directory, own] of projectStamps) if (own.some(roots => current.get(JSON.stringify(roots)) === false)) stale.add(directory);
+    for (const directory of stale) changed.set(directory, (changed.get(directory) ?? 0) + 1);
+    const projectRoots = new Set([...projectStamps.values()].flat().map(roots => JSON.stringify(roots)));
+    if ([...current].some(([key, same]) => !same && !projectRoots.has(key))) { hostChanges++; continue; }
+    if (stale.size) continue;
+    if (typeof getRuntimeLocations==='function'&&locationSet(runtimeLocations)!==locationSet(await getRuntimeLocations())){hostChanges++;runtimeLocations=await getRuntimeLocations({ordered:true});continue;}
     if (hash(await fs.readFile(launch.reviewedNativeConfigPath)) !== hash(policyBytes)) throw fail('native_configuration_policy_changed');
     if (hash(await fs.readFile(launch.reviewedPluginManifestPath)) !== expectedRegistrationDigest) throw fail('native_registration_revision_mismatch');
     const body = { schema: 1, revision, sourceStamp:hash(JSON.stringify([...stamps.values()].map(value=>value.stamp))), registrationManifestDigest: expectedRegistrationDigest, locations };
-    if (!sharedParts) return freeze({ ...body, digest: hash(JSON.stringify(body)), leftOut });
+    if (!sharedParts) return freeze({ ...body, digest: hash(JSON.stringify(body)), leftOut, faults });
     const wire = { ...body, schema: 2, shared: sharedParts.shared, locations: written }, digest = hash(JSON.stringify(wire));
-    return freeze({ ...body, digest, leftOut, wire: { ...wire, digest } });
+    return freeze({ ...body, digest, leftOut, faults, wire: { ...wire, digest } });
     }
     throw fail('native_configuration_sources_changed');
   };

@@ -125,6 +125,7 @@ const createRuntime = ({
   resolveScheduledTaskAccess,
   maxRunDurationMs,
   getProjectState,
+  getProjectFault,
 } = {}) => {
   const projectConfigRuntime = createTaskConfigRuntime(tasks || []);
   const client = createClient();
@@ -139,6 +140,7 @@ const createRuntime = ({
     recordTaskSessionOwnership,
     maxRunDurationMs,
     getProjectState,
+    getProjectFault,
     openCodeClient: client,
     logger: { info: vi.fn(), warn: vi.fn() },
   });
@@ -968,10 +970,11 @@ describe('scheduled tasks of a project that is not open', () => {
 
   it('a run by hand answers with the sentence and changes nothing', async () => {
     const task = createTask({ schedule: { kind: 'once', date: '2099-12-31', time: '08:00', timezone: 'UTC' }, state: { nextRunAt: Date.UTC(2099, 11, 31, 8) } });
-    const { runtime, projectConfigRuntime, client } = createRuntime({ tasks: [task], projects, getProjectState: () => 'left-out' });
+    const { runtime, projectConfigRuntime, client } = createRuntime({ tasks: [task], projects, getProjectState: () => 'left-out',
+      getProjectFault: () => 'INVALID_JSONC' });
     await runtime.start();
     try {
-      expect(await runtime.runNow('project-1', 'task-1')).toEqual({ ok: false, code: 'native_project_left_out', error: expect.stringContaining('This project is not open') });
+      expect(await runtime.runNow('project-1', 'task-1')).toEqual({ ok: false, code: 'native_project_left_out', error: expect.stringContaining('This project is not open: a settings file is broken') });
       expect(await projectConfigRuntime.listScheduledTasks()).toEqual([task]);
       expect(client.sessions.create).not.toHaveBeenCalled();
     } finally { runtime.stop(); }

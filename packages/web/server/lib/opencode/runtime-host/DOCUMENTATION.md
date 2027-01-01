@@ -2362,7 +2362,27 @@ too many projects, a boot message that would be too large, or more than 8192 set
 files of its own. It is in `leftOut` of the snapshot, `getProjectsLeftOut()` on the
 owner, and the startup notice `startup_projects_left_out`; opening it answers
 `native_project_left_out` (409). It stays registered and is tried again at every start.
-Only settings that do not fit for the first project alone refuse the start.
+
+Whatever is wrong with the files of one project leaves out that project only, in the same
+way. `faults` of the snapshot and of `getProjectsLeftOut()` holds the code by directory;
+`project-faults.js` turns it into a sentence without a path or a value of the project.
+
+| What fails | Whose fault | What happens |
+| --- | --- | --- |
+| Project folder: path not canonical, a link, protected, unreadable | project | left out (`native-project-locations.js`, `faults()`) |
+| Project files: broken, endless, unreadable, a link among the commands | project | left out |
+| Values: provider, model, permission, agent, command, MCP server, plugin, skill, instruction, agents file | project | left out |
+| Project files that change twice while they are read | project | left out |
+| Too many projects or files, too much text | project | left out |
+| The same failure with the host's own settings alone | host | the start fails with that code |
+| Policy, plugin manifest or settings folder that do not belong to the selected runtime | host | the start fails |
+| No location at all can be opened | host | the start fails with the first project's code |
+
+The host's settings are tried alone only after a project failed, and at most once for each
+reading. The strict decode and the MCP check of the controller run for each project before
+the handover, so the controller is never given something it refuses. A project that was
+left out for its files is looked at again when somebody opens it, at most every five
+seconds, without touching the running controller.
 
 `native-project-locations.js` decides who comes first: the first project, those already
 open in this process (an added project never takes their place), the one that was open

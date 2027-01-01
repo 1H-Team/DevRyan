@@ -1488,14 +1488,16 @@ async function constructWebHost(options = {}) {
   const restartOpenCode = (...args) => bundleWork.run(() => outsideRequests(() => openCodeLifecycleRuntime.restartOpenCode(...args)));
   const ensureNativeDirectory=async directory=>{
     const locations=await nativeBundle.prepareLocations();
+    const fault=nativeBundle.getLocationFaults?.().get(directory);
+    if(fault)throw projectLeftOutError(fault);
     if(!locations.some(location=>location.directory===directory))throw Object.assign(new Error('native_project_directory_unregistered'),{code:'native_project_directory_unregistered',statusCode:403});
     await openCodeLifecycleRuntime.waitForPendingStartup();
     if(nativeRuntime?.isReady()&&nativeRuntime.getConfigurationSnapshot()?.locations.some(location=>location.directory===directory))return;
     // While OpenCode still runs: a start that cannot take the project, or would fail on it, never happens.
-    if(nativeRuntime?.isReady()&&await nativeRuntime.canOpenProject?.(directory)===false)throw projectLeftOutError();
+    if(nativeRuntime?.isReady()&&await nativeRuntime.canOpenProject?.(directory)===false)throw projectLeftOutError(nativeRuntime.getProjectsLeftOut().faults?.[directory]);
     if(await getAuthoritativeActiveSessionCount()>0)throw Object.assign(new Error('Native project preparation requires idle sessions'),{code:'config_runtime_busy',statusCode:409});
     await restartOpenCode();
-    if(nativeRuntime?.isReady()&&nativeRuntime.getProjectsLeftOut?.().directories.includes(directory))throw projectLeftOutError();
+    if(nativeRuntime?.isReady()&&nativeRuntime.getProjectsLeftOut?.().directories.includes(directory))throw projectLeftOutError(nativeRuntime.getProjectsLeftOut().faults?.[directory]);
     if(!nativeRuntime?.isReady()||!nativeRuntime.getConfigurationSnapshot()?.locations.some(location=>location.directory===directory))throw Object.assign(new Error('native_runtime_not_ready'),{code:'native_runtime_not_ready',statusCode:503});
   };
   const waitForOpenCodeReady = (...args) => openCodeLifecycleRuntime.waitForOpenCodeReady(...args);
@@ -1818,6 +1820,7 @@ async function constructWebHost(options = {}) {
     // A start with many projects can take minutes; a task that is due then waits for it.
     getProjectState: directory => !nativeRuntime ? 'open' : !nativeRuntime.isReady() ? 'starting'
       : nativeRuntime.getProjectsLeftOut().directories.includes(directory) ? 'left-out' : 'open',
+    getProjectFault: directory => nativeRuntime?.getProjectsLeftOut?.().faults?.[directory],
     listProjects: async () => {
       const settings = await readSettingsFromDiskMigrated();
       return sanitizeProjects(settings?.projects || []);
@@ -2308,7 +2311,7 @@ async function constructWebHost(options = {}) {
           lastOpenCodeError,
           openCodeStartup: openCodeLifecycleState.openCodeStartup,
           openCodeProfileNotices,
-          startupNotices: startupNotices({ projectsLeftOut: nativeRuntime?.getProjectsLeftOut?.().directories.length }),
+          startupNotices: startupNotices(nativeRuntime?.getProjectsLeftOut?.()),
           openCodeProbe: openCodeLifecycleState.openCodeProbe ?? null,
           lastOpenCodeLaunchDiagnostics,
           executionRuntime: { state: executionReadiness.state, code: executionReadiness.diagnostic?.code ?? null },

@@ -95,9 +95,9 @@ test('a project left out of the launch is refused by name, to another user like 
   let enabled = false, principal = { id: 'local-admin', scope: 'local-admin' };
   const leftOut = path.join(directory, 'left-out');
   const authorization = createNativeAuthorization({ locations: [{ directory }], manifest, getRequestPrincipal: () => principal,
-    getMultiUserRuntime: () => ({ enabled, connection: { configured: enabled } }), getProjectsLeftOut: () => ({ directories: [leftOut] }) });
+    getMultiUserRuntime: () => ({ enabled, connection: { configured: enabled } }), getProjectsLeftOut: () => ({ directories: [leftOut], faults: { [leftOut]: 'INVALID_JSONC' } }) });
   await expect(authorization.captureWebAuthorization({ directory: leftOut })).rejects.toMatchObject({ code: 'native_project_left_out', status: 409,
-    message: expect.stringContaining('This project is not open') });
+    message: expect.stringContaining('This project is not open: a settings file is broken') });
   enabled = true; principal = { id: 'member', role: 'member' };
   await expect(authorization.captureWebAuthorization({ directory: leftOut })).rejects.toMatchObject({ code: 'native_session_directory_mismatch' });
 }));

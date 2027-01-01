@@ -9,6 +9,8 @@ const within=(root,file)=>file===root||file.startsWith(root+path.sep);
  * alone never add a native location; every boot rederives canonical scopes.
  * `listProjectWorktrees` names the app-created linked worktrees of a project;
  * an unsafe or unreadable worktree is skipped, never fatal to the project list.
+ * A project whose path is not canonical, or whose folder is a link, protected or unreadable, is left out as well; `faults()` of the returned
+ * function names those of its last read, with a code.
  * How many of them a start takes is the configuration snapshot's decision (`leftOut`); it takes them in the
  * order of an `ordered` read: the first project, those already open in this process (an added project never
  * takes the place of one of them), the project that was open last, those with waiting work, the last used. */
@@ -24,7 +26,9 @@ export function createNativeProjectLocations({baseLocations,launch,getRegistered
  };
  const protectedRoots=[...new Set([...baseLocations.flatMap(location=>location.protectedRoots??[]),launch.webDataDirectory,
   launch.webConfigDirectory,launch.opencodeConfigDirectory,...Object.values(launch.global)])];
- return async({ordered=false}={})=>{
+ let faults=new Map();
+ const read=async({ordered=false}={})=>{
+  const found=new Map();
   const projects=await getRegisteredProjects();
   if(!Array.isArray(projects))throw fail('native_project_directory_invalid');
   const locations=baseLocations.map(location=>({...location,readRoots:[...(location.readRoots??[location.directory]),
@@ -34,14 +38,16 @@ export function createNativeProjectLocations({baseLocations,launch,getRegistered
   const canonicalRoots=[...new Set([...protectedRoots,...await Promise.all(protectedRoots.map(root=>fs.realpath(root).catch(()=>root)))])];
   for(const project of projects){
    const directory=project?.path;
-   if(typeof directory!=='string'||!path.isAbsolute(directory)||directory!==path.resolve(directory)||/[\u0000-\u001f]/.test(directory))throw fail('native_project_directory_invalid');
+   if(typeof directory!=='string')throw fail('native_project_directory_invalid');
+   if(!path.isAbsolute(directory)||directory!==path.resolve(directory)||/[\u0000-\u001f]/.test(directory)){found.set(directory,'native_project_directory_invalid');continue;}
    if(locations.some(location=>location.directory===directory))continue;
    // A removed saved project is still inspectable in settings; it does not
    // grant a location or prevent unrelated valid projects from opening.
-   const stat=await fs.lstat(directory).catch(error=>{if(error.code==='ENOENT')return undefined;throw error;});
-   if(!stat)continue;
-   if(!stat.isDirectory()||stat.isSymbolicLink()||await fs.realpath(directory)!==directory)throw fail('native_project_directory_invalid');
-   if(canonicalRoots.some(root=>within(root,directory)))throw fail('native_project_directory_protected');
+   let stat,canonical;
+   try{stat=await fs.lstat(directory);canonical=await fs.realpath(directory);}
+   catch(error){if(error.code!=='ENOENT'||stat)found.set(directory,'native_project_directory_unreadable');continue;}
+   if(!stat.isDirectory()||canonical!==directory){found.set(directory,'native_project_directory_link');continue;}
+   if(canonicalRoots.some(root=>within(root,directory))){found.set(directory,'native_project_directory_protected');continue;}
    locations.push({directory,readRoots:[directory,nativeWebfetchBinaryDirectory(launch.global.tmp,directory)],protectedRoots});
   }
   if(typeof listProjectWorktrees==='function'){
@@ -56,6 +62,8 @@ export function createNativeProjectLocations({baseLocations,launch,getRegistered
     }
    }
   }
+  faults=found;
   return ordered?inOrder(locations,projects):locations;
  };
+ return Object.assign(read,{faults:()=>faults});
 }

@@ -3,7 +3,9 @@ import path from 'path';
 import {
   AGENT_SCOPE,
   CONFIG_FILE,
+  MAX_MD_FILE_BYTES,
   parseMdFile,
+  readBoundedConfigText,
   readConfigFile,
   writeConfig,
 } from './shared.js';
@@ -224,7 +226,7 @@ function normalizeCouncillors(value) {
 function readAgentModelsCompanion(filePath) {
   const companionPath = filePath.replace(/\.md$/, '.models.json');
   try {
-    const parsed = JSON.parse(fs.readFileSync(companionPath, 'utf8'));
+    const parsed = JSON.parse(readBoundedConfigText(companionPath, MAX_MD_FILE_BYTES));
     if (parsed?.version !== 1) return [];
     return normalizeCouncillors(parsed.councillors);
   } catch {

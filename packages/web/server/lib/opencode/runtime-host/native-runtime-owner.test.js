@@ -717,6 +717,7 @@ test('recovering and checkpoint phases are pending readiness, not missing capabi
 }));
 
 test('projects that do not fit are left out of the launch and named, and the boot carries the form its runtime reads', async () => {
+  let refreshes;
   for (const shared of [true, false]) await fixture(async ({ owner, root }) => {
     let launch, exited = false;
     transport.create.mockImplementation(async options => {
@@ -727,7 +728,10 @@ test('projects that do not fit are left out of the launch and named, and the boo
     try {
       await owner.start();
       expect(launch.boot.locations.map(location => location.directory)).toEqual([root]);
-      expect(owner.getProjectsLeftOut()).toEqual({ directories: [path.join(root, 'left-out')] });
+      expect(owner.getProjectsLeftOut()).toEqual({ directories: [path.join(root, 'left-out')], faults: { [path.join(root, 'left-out')]: 'INVALID_JSONC' } });
+      expect(launch.boot.configurationSnapshot).not.toHaveProperty('faults');
+      // The first read missed a worktree; both reads were made again.
+      expect(refreshes).toBe(2);
       expect(launch.boot.configurationSnapshot).not.toHaveProperty('leftOut');
       expect(launch.boot.configurationSnapshot).not.toHaveProperty('wire');
       expect(launch.boot.configurationSnapshot.schema).toBe(shared ? 2 : 1);
@@ -739,13 +743,14 @@ test('projects that do not fit are left out of the launch and named, and the boo
     const body = { schema: 1, revision: 1, sourceStamp: 'a'.repeat(64), digest: 'b'.repeat(64), registrationManifestDigest: 'c'.repeat(64),
       locations: [{ directory: root, configuration: {}, skills: [], aliases: [], instructions: [], textReferences: [], activePlugins: [], activeRegistrationIDs: [],
         compatibility: { legacy: {}, agents: {}, commands: {}, slim: {}, mcp: {} }, requiredCatalogs: { agents: [], plugins: [], tools: [], models: [], skills: [], commands: [], mcp: [] } }] };
-    options.bundle.refreshLocations = async () => { options.bundle.locations.splice(0, options.bundle.locations.length, first, { ...first, directory: leftOut }); };
-    options.bundle.resolveConfiguration = async () => ({ ...body, leftOut: [leftOut], ...(shared ? { wire: { ...body, schema: 2, shared: [] } } : {}) });
+    refreshes = 0;
+    options.bundle.refreshLocations = async () => { options.bundle.locations.splice(0, options.bundle.locations.length, first, { ...first, directory: leftOut }, ...(++refreshes === 1 ? [{ ...first, directory: path.join(root, 'gone') }] : [])); };
+    options.bundle.resolveConfiguration = async () => ({ ...body, leftOut: [leftOut], faults: { [leftOut]: 'INVALID_JSONC' }, ...(shared ? { wire: { ...body, schema: 2, shared: [] } } : {}) });
   });
 });
 
 test('whether an added project can open is answered beside the running controller', async () => {
-  let registered, leftOut, reads = 0, kept;
+  let registered, leftOut, faults = {}, reads = 0, kept;
   await fixture(async ({ owner, root }) => {
     let launch, exited = false;
     const at = name => name ? path.join(root, name) : root;
@@ -772,6 +777,20 @@ test('whether an added project can open is answered beside the running controlle
       // One removed and one added: as many as before, and now there is room.
       registered = ['', 'added', 'small']; leftOut = ['small'];
       expect(await owner.canOpenProject(at('added'))).toBe(true);
+      // What is wrong with the files of a project can be repaired, so it is looked at again, but not for every request.
+      registered = ['', 'faulty']; leftOut = ['faulty']; faults = { faulty: 'INVALID_JSONC' };
+      const before = reads, clock = vi.spyOn(Date, 'now');
+      try {
+        expect(await owner.canOpenProject(at('faulty'))).toBe(false);
+        expect(owner.getProjectsLeftOut().faults).toEqual({ [at('faulty')]: 'INVALID_JSONC' });
+        leftOut = []; faults = {};
+        expect(await owner.canOpenProject(at('faulty'))).toBe(false);
+        expect(reads).toBe(before + 1);
+        const now = Date.now();
+        clock.mockImplementation(() => now + 10_000);
+        expect(await owner.canOpenProject(at('faulty'))).toBe(true);
+        expect(reads).toBe(before + 2);
+      } finally { clock.mockRestore(); }
       registered = ['', 'broken']; leftOut = null;
       await expect(owner.canOpenProject(at('broken'))).rejects.toMatchObject({ code: 'native_skill_catalog_too_large' });
       expect(owner.isReady()).toBe(true);
@@ -790,7 +809,7 @@ test('whether an added project can open is answered beside the running controlle
       return { schema: 1, revision: 1, sourceStamp: 'a'.repeat(64), digest: 'b'.repeat(64), registrationManifestDigest: 'c'.repeat(64),
         locations: [{ directory: root, configuration: {}, skills: [], aliases: [], instructions: [], textReferences: [], activePlugins: [], activeRegistrationIDs: [],
           compatibility: { legacy: {}, agents: {}, commands: {}, slim: {}, mcp: {} }, requiredCatalogs: { agents: [], plugins: [], tools: [], models: [], skills: [], commands: [], mcp: [] } }],
-        leftOut: leftOut.map(name => path.join(root, name)) };
+        leftOut: leftOut.map(name => path.join(root, name)), faults: Object.fromEntries(Object.entries(faults).map(([name, code]) => [path.join(root, name), code])) };
     };
   });
 });

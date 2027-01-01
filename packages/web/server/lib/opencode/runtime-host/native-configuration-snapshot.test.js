@@ -64,13 +64,15 @@ async function fixture() {
   await fs.writeFile(reviewedPluginManifestPath, manifest);
   await fs.writeFile(reviewedNativeConfigPath, JSON.stringify({ schema: 1, configuration: {}, locations: [{ directory }],
     catalogRequirements: { agents: [], plugins: ['devryan.fixture'], tools: [], models: [] } }));
-  const loaded = { legacy: { plugin: ['./plugins/fixture.mjs'], mcp: { active: { enabled: true }, dormant: { enabled: false } } },
+  const loaded = { legacy: { plugin: ['./plugins/fixture.mjs'], mcp: { active: { type: 'remote', url: 'https://example.com/mcp', enabled: true }, dormant: { enabled: false } } },
     agents: { builder: { model: 'openai/model', variant: null, prompt: 'saved prompt\n', options: { custom: 7 }, permission: { edit: { '*': 'ask', '*.md': 'allow' } } } },
     commands: { fixture: { template: 'exact command\n', model: 'openai/model', variant: 'medium' } },
     skills: [{ name: 'fixture', path: path.join(skillRoot, 'SKILL.md'), source: 'opencode' }], slim: { agents: { builder: { variant: null } } },
     parseMarkdown: file => ({ body: file.endsWith('SKILL.md') ? 'exact skill body\n' : '', frontmatter: {} }) };
   // The loader is constructor-owned, not request data or authority metadata.
-  const resolver = createNativeConfigurationSnapshotResolver({ opencodeVersion:TARGET_OPENCODE_VERSION, loadLocation: async () => ({ ...structuredClone({ ...loaded, parseMarkdown: undefined }), parseMarkdown: loaded.parseMarkdown }) });
+  const resolver = createNativeConfigurationSnapshotResolver({ opencodeVersion:TARGET_OPENCODE_VERSION, loadLocation: async ({ directory: project }) => ({ ...structuredClone({ ...loaded, parseMarkdown: undefined }), parseMarkdown: loaded.parseMarkdown,
+    // Without a project, its own skills are not there.
+    skills: loaded.skills.filter(skill => project || !skill.path.startsWith(directory + path.sep)) }) });
   return { root, directory, skillRoot, loaded, resolver, input: { binding: { descriptor: { generation: 2,
     launch: { opencodeConfigDirectory: config, global: { home }, reviewedPluginManifestPath, reviewedNativeConfigPath },
     projectMap: [{ targetDirectory: directory }] } }, revision: 1, expectedRegistrationDigest: createHash('sha256').update(manifest).digest('hex') } };
@@ -452,7 +454,7 @@ it('gives a retained controller the form and the amount it can read, and says wh
   expect(snapshot.wire).toBeUndefined();
   expect(snapshot.leftOut.length).toBeGreaterThan(0);
   expect([...snapshot.locations.map(location => location.directory), ...snapshot.leftOut]).toEqual(locations.map(location => location.directory));
-  const { digest, leftOut: _, ...body } = snapshot;
+  const { digest, leftOut: _, faults: _faults, ...body } = snapshot;
   expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(4 * 1024 * 1024);
   expect(digest).toBe(createHash('sha256').update(JSON.stringify(body)).digest('hex'));
   // Its answer has one row for every selection of every project and must fit in 64 KiB; nobody reads the rows.

@@ -268,6 +268,7 @@ export const createScheduledTasksRuntime = (deps) => {
     emitProjectMetadataChanged,
     resolveScheduledTaskAccess,
     getProjectState,
+    getProjectFault,
     resolveTaskExecutionContext,
     recordTaskSessionOwnership,
     assertTaskAuthority,
@@ -944,7 +945,7 @@ export const createScheduledTasksRuntime = (deps) => {
       return { ok: false, skipped: true };
     }
     if (projectState === 'left-out') {
-      const { code, message: error } = projectLeftOutError();
+      const { code, message: error } = projectLeftOutError(getProjectFault?.(prepared.projectPath));
       return { ok: false, code, error };
     }
 

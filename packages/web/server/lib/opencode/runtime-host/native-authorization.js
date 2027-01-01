@@ -24,7 +24,7 @@ export function createNativeAuthorization({ locations, manifest, getRequestPrinc
     // Registered, but not in this launch. Another user learns no more than for any other directory.
     if (getProjectsLeftOut?.()?.directories.includes(directory)
       && (!getMultiUserRuntime()?.enabled || getRequestPrincipal()?.role === 'admin'))
-      throw projectLeftOutError();
+      throw projectLeftOutError(getProjectsLeftOut().faults?.[directory]);
     if (!isOpen(directory)) throw fail('native_session_directory_mismatch');
   };
   const directoryAllowed = async directory => {

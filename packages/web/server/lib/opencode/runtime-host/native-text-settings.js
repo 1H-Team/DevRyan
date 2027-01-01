@@ -15,7 +15,8 @@ export async function captureNativeTextSettings({loaded,directory,launch,capture
  async function capture(file){
   const canonical=await fs.realpath(file);
   if(git(file)||git(canonical)||!roots.some(root=>within(root,canonical)))throw fail('native_text_source_unreviewed');
-  const descriptor=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW);
+  // Without O_NONBLOCK, opening a pipe waits for its writer.
+  const descriptor=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{
    const stat=await descriptor.stat();if(!stat.isFile()||stat.size>1024*1024)throw fail('native_text_source_too_large');
    total+=stat.size;if(total>4*1024*1024||references.length>=256)throw fail('native_text_sources_too_large');
@@ -60,7 +61,7 @@ export async function captureNativeTextSettings({loaded,directory,launch,capture
 }
 export async function verifyNativeTextSettings(references){
  for(const reference of references){
-  const file=await fs.open(reference.path,constants.O_RDONLY|constants.O_NOFOLLOW);
+  const file=await fs.open(reference.path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{const stat=await file.stat();if(!stat.isFile()||stat.size!==reference.size||await fs.realpath(reference.path)!==reference.path||hash(await file.readFile())!==reference.sha256)throw fail('native_configuration_sources_changed');}
   finally{await file.close();}
  }

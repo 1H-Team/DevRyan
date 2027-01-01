@@ -421,14 +421,14 @@ it('managed-task dispatch stays held across teardown, verification and readiness
 });
 
 // The composition's own function, so that a change of it is noticed here.
-function projectOpener({registered,open,leftOut=[],canOpen=async()=>true,afterRestart=()=>{}}){
+function projectOpener({registered,open,leftOut=[],faults,folderFault,canOpen=async()=>true,afterRestart=()=>{}}){
  const state={open:[...open],leftOut:[...leftOut],ready:true};
  const restartOpenCode=vi.fn(async()=>{afterRestart(state);});
  const nativeRuntime={isReady:()=>state.ready,getConfigurationSnapshot:()=>({locations:state.open.map(directory=>({directory}))}),
-  getProjectsLeftOut:()=>({directories:state.leftOut}),canOpenProject:vi.fn(canOpen)};
+  getProjectsLeftOut:()=>({directories:state.leftOut,faults}),canOpenProject:vi.fn(canOpen)};
  const source=readFileSync(new URL('../../application.js',import.meta.url),'utf8');
  const composition=source.slice(source.indexOf('  const ensureNativeDirectory='),source.indexOf('  const waitForOpenCodeReady ='));
- const ensure=runInNewContext(composition+';ensureNativeDirectory',{nativeBundle:{prepareLocations:async()=>registered.map(directory=>({directory}))},nativeRuntime,projectLeftOutError,
+ const ensure=runInNewContext(composition+';ensureNativeDirectory',{nativeBundle:{prepareLocations:async()=>registered.map(directory=>({directory})),getLocationFaults:()=>new Map(folderFault?[folderFault]:[])},nativeRuntime,projectLeftOutError,
   openCodeLifecycleRuntime:{waitForPendingStartup:async()=>{}},restartOpenCode,getAuthoritativeActiveSessionCount:async()=>0});
  return {ensure,restartOpenCode,nativeRuntime};
 }
@@ -437,6 +437,13 @@ it('an added project that cannot open is refused with the sentence, and OpenCode
  const f=projectOpener({registered:['/one','/added'],open:['/one'],canOpen:async()=>false});
  await expect(f.ensure('/added')).rejects.toMatchObject(leftOutAnswer);
  expect(f.restartOpenCode).not.toHaveBeenCalled();
+});
+it('a project that is closed because of its own files is refused with the reason',async()=>{
+ const files=projectOpener({registered:['/one','/added'],open:['/one'],canOpen:async()=>false,faults:{'/added':'native_provider_shapes_conflict'}});
+ await expect(files.ensure('/added')).rejects.toMatchObject({code:'native_project_left_out',message:expect.stringContaining('both "provider" and "providers"')});
+ const folder=projectOpener({registered:['/one'],open:['/one'],folderFault:['/added','native_project_directory_link']});
+ await expect(folder.ensure('/added')).rejects.toMatchObject({code:'native_project_left_out',message:expect.stringContaining('its folder is a link')});
+ expect(folder.restartOpenCode).not.toHaveBeenCalled();
 });
 it('settings of an added project that would stop a start are refused while OpenCode still runs',async()=>{
  const f=projectOpener({registered:['/one','/added'],open:['/one'],canOpen:async()=>{throw Object.assign(Error('x'),{code:'native_skill_catalog_too_large'});}});

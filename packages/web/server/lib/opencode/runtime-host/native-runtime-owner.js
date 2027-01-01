@@ -85,6 +85,7 @@ const managedJobWait = value => {
   return value;
 };
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const FAULT_RECHECK_MS = 5_000;
 const locationKey = locations => JSON.stringify(locations.map(location => location.directory).sort());
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const startupFailureCodes = new Set(['native_catalog_mismatch', 'native_clone_evidence_invalid', 'native_configuration_sources_changed',
@@ -98,7 +99,7 @@ const startupFailureCode = cause => {
   // Any finite code is journaled; collapsing it hid which step refused.
   return typeof code === 'string' && (startupFailureCodes.has(code) || catalogStartupCode.test(code) || /^[a-z][a-z0-9_]{1,100}$/.test(code)) ? code : 'native_startup_failed';
 };
-const snapshotForBoot = ({ wire, leftOut: _leftOut, ...snapshot }) => wire ?? snapshot;
+const snapshotForBoot = ({ wire, leftOut: _leftOut, faults: _faults, ...snapshot }) => wire ?? snapshot;
 export const collectionContinuationDiagnostic = (input, locations) => {
   if(!locations.some(location=>location.directory===input.directory))return null;
   return {type:'lifecycle',event:'native_collection_continuation_failed',directory:input.directory,
@@ -163,6 +164,8 @@ export async function loadNativeRuntimeBundle({ binding, launcher, verify = crea
   return { descriptor, artifacts, controlRoot: binding.controlRoot, artifactPurpose: binding.selection.transition === 'rollback' ? 'bundle-rollback' : undefined,
     preparedManifestSha256: binding.selection.preparedManifestSha256, configuration: reviewed.configuration, locations,
     reviewedConfiguration, refreshLocations, prepareLocations:deriveLocations??(async()=>locations),
+    /** Registered projects that got no location at the last read, with a code (`project-faults.js`). */
+    getLocationFaults:()=>deriveLocations?.faults()??new Map(),
     // What a launch opened keeps its place in every later start of this process.
     keepOpen:directories=>{openDirectories=[...directories];},
     catalogRequirements: reviewed.catalogRequirements,
@@ -639,16 +642,20 @@ export function createNativeRuntimeOwner(options) {
       await beforeConfiguration?.();
       nextStage('configuration');
       const recoveredSessionIDs=await recoveredInputs.install(instanceID);
+      // A project or worktree that comes or goes between the two reads asks for both again, not for a failed start.
+      for(let reading=1;;reading++){
       await timeStartupPhase('native_configuration_locations', async () => bundle.refreshLocations?.());
       configurationSnapshot = await timeStartupPhase('native_configuration_snapshot', async () => bundle.resolveConfiguration?.(++configurationRevision));
       // Projects that did not fit stay registered; this launch grants them no location.
-      projectsLeftOut={directories:[...configurationSnapshot?.leftOut??[]]};judged={registered:locationKey(bundle.locations),leftOut:projectsLeftOut.directories};
+      projectsLeftOut={directories:[...configurationSnapshot?.leftOut??[]],faults:{...configurationSnapshot?.faults}};judged={registered:locationKey(bundle.locations),leftOut:projectsLeftOut.directories,faults:projectsLeftOut.faults,at:Date.now()};
       if(configurationSnapshot){
         const leftOut=new Set(configurationSnapshot.leftOut??[]),order=new Map(configurationSnapshot.locations.map((location,index)=>[location.directory,index]));
         bundle.locations.splice(0,bundle.locations.length,...bundle.locations.filter(location=>!leftOut.has(location.directory))
           .sort((a,b)=>(order.get(a.directory)??Infinity)-(order.get(b.directory)??Infinity)));
       }
-      if(configurationSnapshot&&JSON.stringify(configurationSnapshot.locations.map(location=>location.directory))!==JSON.stringify(bundle.locations.map(location=>location.directory)))throw fail('native_configuration_sources_changed');
+      if(!configurationSnapshot||JSON.stringify(configurationSnapshot.locations.map(location=>location.directory))===JSON.stringify(bundle.locations.map(location=>location.directory)))break;
+      if(reading===3)throw fail('native_configuration_sources_changed');
+      }
       slim=configurationSnapshot&&bundle.reviewedConfiguration?createNativeSlimOwner({admissionOwner:nativeOwner,openCodeClient,
         configurationSnapshot,locations:bundle.locations}):undefined;
       slimContext=configurationSnapshot&&bundle.reviewedConfiguration?createNativeSlimContextOwner({admissionOwner:nativeOwner,openCodeClient,primaryRuntime,
@@ -1059,9 +1066,14 @@ export function createNativeRuntimeOwner(options) {
     canOpenProject: directory => {
       const check=judging.catch(()=>{}).then(async()=>{
         const registered=locationKey(await bundle.prepareLocations());
-        if(judged?.registered!==registered)judged={registered,leftOut:(await bundle.resolveConfiguration(configurationRevision+1)).leftOut??[]};
+        // The files of a project can be repaired, so a fault in them is looked at again; many requests at once share one look.
+        const mayBeRepaired=judged?.faults?.[directory]&&judged.faults[directory]!=='left_out_for_space'&&Date.now()-judged.at>FAULT_RECHECK_MS;
+        if(judged?.registered!==registered||mayBeRepaired){
+          const {leftOut=[],faults={}}=await bundle.resolveConfiguration(configurationRevision+1);
+          judged={registered,leftOut,faults,at:Date.now()};
+        }
         if(!judged.leftOut.includes(directory))return true;
-        if(!projectsLeftOut.directories.includes(directory))projectsLeftOut={directories:[...projectsLeftOut.directories,directory]};
+        projectsLeftOut={directories:[...new Set([...projectsLeftOut.directories,directory])],faults:{...projectsLeftOut.faults,[directory]:judged.faults?.[directory]}};
         return false;
       });
       judging=check;

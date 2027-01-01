@@ -1,4 +1,4 @@
-import { NATIVE_PROCESS_LIMITS } from './native-process-protocol.js';
+import { projectFaultReason } from './project-faults.js';
 
 /** Process-local record of what startup isolated or deferred instead of
  * refusing. Rows carry codes and identifiers only, never record contents. */
@@ -31,18 +31,24 @@ const UPGRADE_ACTIONS = {
   queued_prompt: 'A prompt is still waiting in a session. Open that session, run or discard the prompt, then restart DevRyan.',
 };
 
-const LEFT_OUT = `there are more projects, or larger settings in them, than this runtime can load (at most ${NATIVE_PROCESS_LIMITS.locations} projects and worktrees). Remove projects you no longer need from the project list, or remove large skills and agents, then restart DevRyan.`;
-const projectLeftOutMessage = `This project is not open: ${LEFT_OUT}`;
-export const projectLeftOutError = () => Object.assign(new Error(projectLeftOutMessage), { code: 'native_project_left_out', status: 409, statusCode: 409 });
+const FOR_SPACE = 'left_out_for_space';
+const LEFT_OUT = projectFaultReason(FOR_SPACE);
+/** `fault` is the code from `project-faults.js`. Who opens the project reads the reason. */
+export const projectLeftOutError = (fault = FOR_SPACE) => Object.assign(new Error(`This project is not open: ${projectFaultReason(fault)}`), { code: 'native_project_left_out', status: 409, statusCode: 409 });
 
-/** What the open app tells its owner about a startup that continued. `projectsLeftOut` is the running launch's own count. */
-export function startupNotices({ projectsLeftOut = 0 } = {}) {
+/** What the open app tells its owner about a startup that continued. The argument is `getProjectsLeftOut()` of the running
+ * launch; only counts of it are told. */
+export function startupNotices({ directories = [], faults = {} } = {}) {
+  const closed = directories.length, projectsAtFault = directories.filter(directory => faults[directory] && faults[directory] !== FOR_SPACE).length;
+  const projectsLeftOut = closed - projectsAtFault, projects = count => `${count} ${count === 1 ? 'project is' : 'projects are'} not open`;
   const rows = readStartupFindings(), upgrade = rows.find(row => row.source === 'bundle_upgrade');
   const dataRoot = rows.find(row => row.source === 'data_root');
   const isolated = rows.filter(row => row.source !== 'bundle_upgrade' && row.source !== 'data_root' && !QUIET_FINDINGS.has(row.code));
   return [
-    ...(projectsLeftOut ? [{ code: 'startup_projects_left_out', count: projectsLeftOut,
-      message: `${projectsLeftOut} ${projectsLeftOut === 1 ? 'project is' : 'projects are'} not open: ${LEFT_OUT}` }] : []),
+    ...(closed ? [{ code: 'startup_projects_left_out', count: closed, message: [
+      ...(projectsLeftOut ? [`${projects(projectsLeftOut)}: ${LEFT_OUT}`] : []),
+      ...(projectsAtFault ? [`${projects(projectsAtFault)} because of something in ${projectsAtFault === 1 ? 'its' : 'their'} own files. All other projects work. Open ${projectsAtFault === 1 ? 'it' : 'one of them'} to see the reason.`] : []),
+    ].join(' ') }] : []),
     ...(dataRoot?.code === 'data_root_merged' ? [{ code: 'data_root_merged', count: 1,
       message: 'DevRyan moved its data from ~/.config/openchamber to ~/.config/devryan. Older files whose names already existed there were kept in a legacy-openchamber folder inside it.' }] : []),
     ...(dataRoot && dataRoot.code !== 'data_root_merged' ? [{ code: 'data_root_kept_in_place', count: 1,
