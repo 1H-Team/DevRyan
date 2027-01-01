@@ -242,6 +242,11 @@ const workflows = workflowProblems(workflowFiles.map(file => ({ file, text: read
 pins.releaseNodeMajor = workflows.releaseMajor;
 const rustToolchain = readToolchainFile(root);
 const nativeToolchain = readNativeToolchain(root);
+// The new desktop app's Rust tree.
+const APP_DIR = 'packages/app';
+const appPin = read(`${APP_DIR}/rust-toolchain.toml`);
+const appToolchain = { channel: /^channel = "([^"]+)"$/m.exec(appPin)?.[1],
+  components: [...(/^components = \[(.*)\]$/m.exec(appPin)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map(match => match[1]) };
 pins.rust = rustToolchain.channel;
 const rustInstalls = [{ command: installCommand(rustToolchain), source: `${CRATE_DIR}/rust-toolchain.toml` },
   { command: nativeInstallCommand(nativeToolchain), source: `${NATIVE_DIR}/rust-toolchain.toml` }];
@@ -259,6 +264,7 @@ test('workflow Node and Bun versions agree with their sources', () => {
 test('the Rust pin is one exact release that CI installs with what the build uses', () => {
   assert.match(rustToolchain.channel, /^\d+\.\d+\.\d+$/, `${CRATE_DIR}/rust-toolchain.toml`);
   assert.equal(nativeToolchain.channel, rustToolchain.channel, `${NATIVE_DIR}/rust-toolchain.toml pins the ledger core's Rust ${rustToolchain.channel}`);
+  assert.equal(appToolchain.channel, rustToolchain.channel, `${APP_DIR}/rust-toolchain.toml pins the ledger core's Rust ${rustToolchain.channel}`);
   const workflowTexts = workflowFiles.map(file => ({ file, text: read(file) }));
   const rust = rustWorkflowProblems(workflowTexts, rustInstalls);
   assert.deepEqual(rust.problems, [], rust.problems.join('\n'));
@@ -266,6 +272,9 @@ test('the Rust pin is one exact release that CI installs with what the build use
   const ci = read('.github/workflows/ci.yml');
   assert.ok(ci.includes(installCommand(rustToolchain)), 'ci.yml installs the ledger core toolchain');
   assert.ok(ci.includes(nativeInstallCommand(nativeToolchain)), 'ci.yml installs the packages/native toolchain');
+  // The app is built only by its own workflow, with the packages/native install: the same Rust and the same components.
+  assert.ok(read('.github/workflows/app.yml').includes(nativeInstallCommand(nativeToolchain)), 'app.yml installs the packages/native toolchain');
+  assert.deepEqual(appToolchain.components, nativeToolchain.components, `${APP_DIR}/rust-toolchain.toml names what app.yml installs`);
   // The release builds one Rust binary, devryan-ledger, in its packaging job (plan package X2b), with the pinned install.
   const release = read('.github/workflows/release.yml');
   const releaseInstalls = rust.installs.filter(where => where.startsWith('.github/workflows/release.yml:'));
@@ -281,9 +290,9 @@ test('the Rust pin is one exact release that CI installs with what the build use
   assert.ok(edgeBuilt > packagingJob.indexOf('bun install') && edgeBuilt < packagingJob.indexOf('- name: Package the app'),
     'the packaging job builds devryan-edge (X4b) after installing and before packaging, with the same Rust');
   assert.ok(packagingJob.includes(installCommand(rustToolchain)), 'with the pinned Rust');
-  // The two Rust trees hold the only Rust toolchain files outside the frozen Tauri package.
+  // The three Rust trees hold the only Rust toolchain files outside the frozen Tauri package.
   assert.deepEqual(tracked('*rust-toolchain', '*rust-toolchain.toml').filter(file => !file.startsWith('packages/desktop/')).sort(),
-    [`${CRATE_DIR}/rust-toolchain.toml`, `${NATIVE_DIR}/rust-toolchain.toml`].sort());
+    [`${APP_DIR}/rust-toolchain.toml`, `${CRATE_DIR}/rust-toolchain.toml`, `${NATIVE_DIR}/rust-toolchain.toml`].sort());
 });
 
 test('first-party sources pin the packageManager Bun and the engines Node minimum', () => {
