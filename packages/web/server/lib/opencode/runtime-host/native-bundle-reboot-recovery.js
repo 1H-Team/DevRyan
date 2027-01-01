@@ -241,3 +241,30 @@ export async function finishNativeBundleRebootRecoveryAtStartup({ controlRoot, r
   });
   });
 }
+
+/** Commands whose view is outside their store, so no receipt can be read or
+ * completed there. The caller holds bootstrap.lock and has proven that the
+ * computer restarted since; `keep` gets each original record. What they did stays
+ * uncertain, as with a prepared recovery. Nothing outside the store is touched,
+ * and the record then names a place inside it, which a later copy can carry. */
+export async function settleUnreachableCommandsAfterRestart({ launch, commands, previousBoot = '00000000-0000-0000-0000-000000000000', currentBoot, keep }) {
+  const inventory = async () => (await readBundleLeaseInventory(launch, { unfinished: true })).filter(ledger => commands.some(row => row.root === ledger.root));
+  await lockLedgers(await inventory(), async () => {
+    for (const ledger of await inventory()) {
+      const fenceID = randomUUID(), leasePins = [];
+      for (const { key, value: lease } of ledger.records.filter(row => commands.some(command => command.root === ledger.root && command.key === row.key))) {
+        const settled = !['published', 'cancelled'].includes(lease.state)
+          ? recoverProcessLeaseAfterReboot(lease, { fenceID, previousBoot, currentBoot, originalLeaseSha256: rebootRecoveryHash(lease), viewSha256: rebootRecoveryHash(null) })
+          : { ...lease, cleaned: true, cleanupPending: false };
+        await keep(lease);
+        // undefined leaves the field out: every other folder it names is outside as well.
+        ledger.db.set(key, { ...settled, viewDirectory: path.join(ledger.root, 'views', lease.token, 'worktree'), workingDirectory: undefined, auxiliaryDirectory: undefined });
+        const ref = `refs/devryan/leases/${lease.token}`;
+        const oid = (await git(ledger.root, ['--git-dir', path.join(ledger.root, 'git'), 'for-each-ref', '--format=%(objectname)', ref])).toString().trim();
+        if (oid) leasePins.push({ root: ledger.root, ref, oid, archiveRef: `refs/devryan/reboot/${fenceID}/${lease.token}` });
+      }
+      await ledger.db.commit();
+      await retainLeasePins(ledger, { leasePins });
+    }
+  });
+}

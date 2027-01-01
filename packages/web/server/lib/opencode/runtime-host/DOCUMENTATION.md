@@ -1592,25 +1592,39 @@ place that clears what a run that did not end by itself left in the way, inside
 2. Entries of ended owners leave both process registries; a controller that still
    runs is ended by its exact instance, a foreign process at its number never. A
    registry that cannot be read is refused and kept; after a restart of the
-   computer it is renamed to `*.unreadable-<id>`.
-3. A change history (`session-mutations/<key>`) without a state reference and
-   without a view never reached its first record and is removed.
+   computer it is set aside.
+3. A change history (`session-mutations/<key>`) without a reference and without a
+   view never reached its first record, or lost its references, and is set aside.
+   It stays while its own `owner.lock` names a living process or, without a
+   proven restart, nobody.
 4. A prepared reboot recovery is finished. When its evidence has changed and the
    restart is proven as below, it is retired.
 5. Receipts without an end (the launcher was killed, or the power failed) are
-   completed as killed commands, when a restart of the computer is proven.
-6. Ended controller folders go, except the newest 32 and the one a rollback names:
-   every launch makes one, and recovery reads them all.
+   completed as killed commands, when a restart of the computer is proven. One that
+   says something else than a finished one is set aside first. A command whose view
+   is outside its store has no receipt to complete: its record is settled as
+   uncertain, like one of a prepared recovery, and the original is set aside. So is
+   a foreign entry among the controller folders that holds a running task.
+6. Ended controller folders of earlier boots go, except the newest 32 and the one a
+   rollback names: every launch makes one, and recovery reads them all. Folders of
+   this boot stay, whatever their time says; they are the proof that it is not over.
+
+What is set aside is in `recovery/set-aside/<kind>-<number>` of the bundle root
+(`native-bundle-set-aside.js`), readable for a diagnosis and read by nothing else:
+`change-history`, `receipt`, `command-record`, `foreign-controller`, `owner.lock`
+and the two process registries by their names. Of each kind the last 16 stay.
 
 The proof of a restart: every folder under `.native-controller` belongs to an
 earlier boot. Each launch makes its folder before anything of it runs, so nothing
 of the bundle can then be running. A folder names its boot in `boot.json` (the
 kernel's boot-session UUID). A folder of a version that wrote none (up to v2.0.17)
-counts as earlier when it was made more than five minutes before this boot and the
+counts as earlier when its last change (`ctime`, which no program can set) was more
+than five minutes before this boot and the
 kernel's boot time agrees with the start time of process 1 within two minutes; the
 first follows every change of the clock and the second does not, so a changed clock
 proves nothing. Otherwise it is marked as seen in this boot (`observed`), and the
-next restart proves it. The one case this misses is a clock set back before the
+next restart proves it. A bundle with open work and no folder at all gets one with
+that mark, so the same holds for it. The one case this misses is a clock set back before the
 crash and forward again after it, within one boot. Beside a completed receipt,
 `ended-by-restart.json` says that a later start wrote it.
 

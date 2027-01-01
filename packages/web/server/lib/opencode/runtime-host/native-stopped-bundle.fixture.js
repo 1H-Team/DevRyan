@@ -49,3 +49,18 @@ export async function stoppedBundle() {
   return { root, project, controlRoot, launch, running, receiptFile, ledgerFile, before,
     read: async () => decodeLedgerSnapshot(JSON.parse(await fs.readFile(ledgerFile, 'utf8'))) };
 }
+
+/** An unfinished rollback that names a controller folder as its proof. */
+export const rollbackIntent = instanceID => {
+  const digest = 'a'.repeat(64), root = '/owned/B';
+  return { protocol: 'devryan.bundle.rollback-intent/1', state: 'pending', revision: 2, candidateBundleID: 'B', targetBundleID: 'A',
+    candidateDescriptorSha256: digest, candidatePreparedSha256: digest, candidateManifestSha256: digest, targetDescriptorSha256: digest,
+    targetPreparedSha256: digest, targetManifestSha256: digest, expectedTargetCredentialSha256: digest, nativeCredentialSha256: digest,
+    hostOwners: { protocol: 'devryan.bundle.credential-owners/2', sha256: digest, accountDirectories: {} }, files: [{ path: 'opencode/opencode.db', sha256: digest }],
+    checkpoint: { checkpointID: 'checkpoint', ownerID: 'B', generation: 2, settledAt: 1, databasePath: `${root}/opencode/opencode.db`,
+      webDataDirectory: `${root}/web-data`, webConfigDirectory: `${root}/config/openchamber`, opencodeConfigDirectory: `${root}/config/opencode` },
+    settlement: { host: { pid: 12, startIdentity: 'host' }, credentialDrained: true, storesDrained: true,
+      controller: { pid: 13, startIdentity: 'controller', instanceID, code: 0, signal: null, receiptSha256: digest,
+        receipt: { path: `${root}/.native-controller/${instanceID}/termination.json`, terminated: true, confined: true, cancelled: false, exitCode: 0 } },
+      registries: ['managed-opencode-processes.json', 'managed-native-provider-processes.json'].map(name => ({ name, sha256: null })) } };
+};
