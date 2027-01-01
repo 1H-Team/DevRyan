@@ -23,6 +23,19 @@ function fixture(overrides={}){
  return {runtime,state,native,bundle,events,children};
 }
 it('migrates the legacy agent config before resolving it on every configured start',async()=>{const order=[];const f=fixture({migrateAgentsConfiguration:()=>{order.push('migrate');return {migrated:false,reason:'failed',code:'INVALID_JSONC'};},resolveSlimConfiguration:()=>{order.push('resolve');return {};}});await f.runtime.bootstrapOpenCodeAtStartup();expect(order).toEqual(['migrate','resolve']);expect(f.state.isOpenCodeReady).toBe(true);});
+it('a fault in the files of the open project does not stop the start, a fault in the host settings does',async()=>{
+ const broken=()=>Object.assign(Error('Invalid JSONC configuration'),{code:'INVALID_JSONC'});
+ const overlays=vi.fn(async({workingDirectory})=>{if(workingDirectory)throw broken();return {changed:false};});
+ const slim=vi.fn(directory=>{if(directory)throw broken();return {};});
+ const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
+ try{
+  const f=fixture({syncRuntimeAgentOverlays:overlays,resolveSlimConfiguration:slim});await f.runtime.startOpenCode();
+  expect(f.state.isOpenCodeReady).toBe(true);expect(overlays.mock.calls.map(([options])=>options.workingDirectory)).toEqual([f.state.openCodeWorkingDirectory,null]);
+  expect(warn.mock.calls.flat().join('\n')).toContain('a settings file is broken');
+  const host=fixture({syncRuntimeAgentOverlays:async()=>{throw broken();}});
+  await expect(host.runtime.startOpenCode()).rejects.toMatchObject({code:'INVALID_JSONC'});expect(host.state.isOpenCodeReady).toBe(false);
+ }finally{warn.mockRestore();}
+});
 it('starts only a verified native owner and waits for its catalog',async()=>{const f=fixture();await f.runtime.bootstrapOpenCodeAtStartup();expect(f.events).toEqual(['verify','agents','probe']);expect(f.state).toMatchObject({openCodeGeneration:2,openCodeVersion:'2.6.6',isOpenCodeReady:true,isExternalOpenCode:false});expect(f.state.openCodeProcess).toBe(f.children[0]);});
 it('startup deferral exists only inside the original readiness deadline, even if a probe ignores its timeout',async()=>{
  vi.useFakeTimers();let entered,release;

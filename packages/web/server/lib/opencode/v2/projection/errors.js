@@ -93,6 +93,11 @@ const V1_NAME_TO_V2_TYPE = new Map([
   ['APIError', 'provider.error'],
 ]);
 
+/** Refusals of the host that reach a person as the error of a session. OpenCode carries only their code. */
+const HOST_REFUSALS = new Map([
+  ['native_provider_of_project', "This project brings this provider itself, so the key stored on this computer is not sent there. An administrator can add the provider to the host's settings."],
+]);
+
 const isRecord = (value) => (
   value !== null && typeof value === 'object' && !Array.isArray(value)
 );
@@ -127,7 +132,7 @@ export const v1ErrorNameForV2Type = (type, message, options = {}) => {
  */
 export const toV1Error = (error, options = {}) => {
   if (!isRecord(error)) return undefined;
-  const message = typeof error.message === 'string' ? error.message : '';
+  const message = typeof error.message === 'string' ? HOST_REFUSALS.get(error.message) ?? error.message : '';
   const v2Type = typeof error.type === 'string' && error.type.length > 0 ? error.type : UNKNOWN_V2_TYPE;
   /** @type {V1ErrorData} */
   const data = isHttpStatus(error.status)

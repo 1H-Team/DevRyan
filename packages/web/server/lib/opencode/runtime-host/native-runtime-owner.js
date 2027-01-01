@@ -99,7 +99,7 @@ const startupFailureCode = cause => {
   // Any finite code is journaled; collapsing it hid which step refused.
   return typeof code === 'string' && (startupFailureCodes.has(code) || catalogStartupCode.test(code) || /^[a-z][a-z0-9_]{1,100}$/.test(code)) ? code : 'native_startup_failed';
 };
-const snapshotForBoot = ({ wire, leftOut: _leftOut, faults: _faults, projectNotices: _projectNotices, ...snapshot }) => wire ?? snapshot;
+const snapshotForBoot = ({ wire, leftOut: _leftOut, faults: _faults, projectNotices: _projectNotices, projectProviders: _projectProviders, ...snapshot }) => wire ?? snapshot;
 export const collectionContinuationDiagnostic = (input, locations) => {
   if(!locations.some(location=>location.directory===input.directory))return null;
   return {type:'lifecycle',event:'native_collection_continuation_failed',directory:input.directory,

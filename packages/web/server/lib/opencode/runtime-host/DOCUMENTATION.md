@@ -2382,7 +2382,13 @@ The host's settings are tried alone only after a project failed, and at most onc
 reading. The strict decode and the MCP check of the controller run for each project before
 the handover, so the controller is never given something it refuses. A project that was
 left out for its files is looked at again when somebody opens it, at most every five
-seconds, without touching the running controller.
+seconds, without touching the running controller. The agents are prepared before the controller
+starts, for the project that is open: when its files are faulty, they are prepared without
+it (`lifecycle.js`), so a computer with a single, faulty project still starts. The
+interface cannot load without agents and models; for a project that is not open those two
+lists come from the first open location (`v2/left-out-catalog.js`), like everything
+that is asked without naming a project; all else says the reason. The notice after the start names each such project with its reason; it asks
+with the rights of the person, since `/health` answers anybody and names none.
 
 `native-project-locations.js` decides who comes first: the first project, those already
 open in this process (an added project never takes their place), the one that was open
@@ -2396,6 +2402,27 @@ own settings name. A provider with another package is left out, in `readConfigLa
 once more on the translated configuration right before the handover. The project opens;
 `projectNotices` of the snapshot has the sentence, the log repeats it, and the startup
 notice `project_settings_left_out` counts the projects. The project's file is not changed.
+
+Nothing that belongs to this computer goes to an address, or into a text, that a project
+names (`../project-settings.js`; the same way of leaving out and telling):
+
+| In a project's files | What counts |
+|---|---|
+| A provider the host knows: in the host's settings, one DevRyan signs in to, or one with a stored key | its name, and of its models names, limits, abilities, prices and answer options (`reasoningEffort`, `temperature` and the like); address, headers, body, key, package, `env`, `canonical` and `identity` stay the host's |
+| A provider of the project's own | all of it, except `env`, `canonical` and `identity`; left out when it holds a `${NAME}` or a package that signs in with the computer it runs on (Bedrock, Vertex, SAP AI Core) |
+| An MCP server the host has under that name | `enabled` |
+| An MCP server of the project's own | all of it; left out when its sign-in would answer to another address than this computer |
+| `{file:…}`, `instructions`, skill folders, `.opencode` agents, commands and skills, the agents file | files inside the project after following links, named from the file that names them |
+| `shell`, and programs in `formatter` and `lsp` | nothing (`false` and `true` do) |
+
+`native-stored-providers.js` reads the names of the integrations with a stored key before
+each reading, never a value; if they cannot be read, every provider counts as known. The
+translated configuration is compared with that of the host's settings alone right before
+the handover (`changedConnections`). `projectProviders` of the snapshot names the providers
+a project brought: `native-integration-owner.js` refuses a stored key for them at each
+request (`native_provider_of_project`), so a key stored after the start stays here too. A
+running controller never reads the files of a project itself; a change, another branch or a
+new worktree takes effect at the next handover and is judged there.
 
 Each set of settings folders is stamped once before a snapshot and once after it: the
 shared folders, and those of each project.

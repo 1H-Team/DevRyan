@@ -6,6 +6,7 @@ import { buildVisibleSkillPolicy } from './skill-policy.js';
 import { migrateLegacyAgentsConfig, resolveSlimConfig } from './slim-config.js';
 import { probe as probeOpenCodeRuntime, resolveExpectedOpenCodeVersion } from './readiness-probe.js';
 import { isNativeOpenCodeVersion } from './version-policy.js';
+import { projectFaultCode, projectFaultReason } from './runtime-host/project-faults.js';
 import { readStartupBundleUpgradeFailure, readStartupBundleUpgradeDiagnostic } from './runtime-host/bundle-startup-upgrade-status.js';
 import { artifactDiagnostic, describeArtifactFailure, describeStartupCode, startupFailureCode } from '@devryan/shared-runtime/startup-diagnostics.js';
 
@@ -141,6 +142,18 @@ export const createOpenCodeLifecycleRuntime = (deps) => {
     return pending;
   };
   const waitForPendingStartup = () => state.currentRestartPromise ?? startupPromise ?? Promise.resolve();
+  // A fault in the files of the project that is open must not stop the start: the agents are then prepared
+  // without that project. A fault in the host's own settings shows in the second run too and still stops it.
+  const withoutFaultyProject = async (directory, prepare) => {
+    try {
+      return await prepare(directory);
+    } catch (error) {
+      if (!directory) throw error;
+      const result = await prepare(null);
+      console.warn(`[OpenCode] The agents are prepared without the settings of the open project: ${projectFaultReason(projectFaultCode(error))}`);
+      return result;
+    }
+  };
   const prepareAgentRuntimeConfig = async () => {
     let settings = {};
     try {
@@ -155,11 +168,11 @@ export const createOpenCodeLifecycleRuntime = (deps) => {
       sanitizeProjects
     );
     const hiddenSkills = sanitizeHiddenSkills(settings?.hiddenSkills) || [];
-    const skills = discoverSkills(resolvedWorkingDirectory);
+    const skills = await withoutFaultyProject(resolvedWorkingDirectory, discoverSkills);
     const skillPolicy = buildVisibleSkillPolicy({ skills, hiddenSkills });
     // Renames the former plugin's config file once; it never throws or blocks startup.
     migrateAgentsConfiguration();
-    const slimConfig = resolveSlimConfiguration(resolvedWorkingDirectory);
+    const slimConfig = await withoutFaultyProject(resolvedWorkingDirectory, directory => resolveSlimConfiguration(directory));
     return { workingDirectory: resolvedWorkingDirectory, slimConfig, skillPolicy, packagedOptions: {
       agentOverrides: {},
       skillPolicy,
@@ -194,10 +207,8 @@ export const createOpenCodeLifecycleRuntime = (deps) => {
         || 'Packaged agent sync conflict';
       console.warn(`[OpenCode] ${message} Continuing with existing runtime agent files.`);
     }
-    const overlayResult = await syncRuntimeAgentOverlays({
-      workingDirectory: state.openCodeWorkingDirectory,
-      skillPolicy,
-    });
+    const overlayResult = await withoutFaultyProject(state.openCodeWorkingDirectory,
+      directory => syncRuntimeAgentOverlays({ workingDirectory: directory, skillPolicy }));
     assertCurrentStartup(attempt);
 
     if (packagedResult?.changed) {

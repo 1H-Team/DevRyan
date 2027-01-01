@@ -122,6 +122,21 @@ test('finite physical and resolution checks use the original admitted caller, ex
   }finally{await owner.invalidate();await fs.rm(root,{recursive:true,force:true});}
 });
 
+test('a stored key is not used for a provider the project itself brings', async () => {
+  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-provider-of-project-'))),other=path.join(root,'other');
+  const instanceID='controller-fixture',permit={token:'a'.repeat(64),revision:0,sessionID:'ses_fixture'},row=directory=>({directory,configuration:{providers:{acme:{}}},compatibility:{mcp:{}}});
+  const owner=createNativeIntegrationOwner({instanceID,stateDirectory:root,snapshot:{locations:[row(root),row(other)],projectProviders:{[root]:['acme']}},
+    controller:()=>({instanceID,call:async()=>{throw Error('no_reverse_command_expected');}}),isReady:()=>true,
+    withMutationQueue:action=>action(),captureWebAuthorization:async()=>{throw Error('no_settings_grant_expected');},
+    admissionOwner:{withProviderResolution:async(_input,action)=>action(async()=>{})}});
+  const resolution={kind:'provider',valueType:'key',integrationID:'acme',controllerInstanceID:instanceID,acquisitionID:'acquisition-fixture',configurationDigest:fingerprint({}),
+    credentialID:'credential-fixture',expectedFingerprint:'b'.repeat(64),sessionID:'ses_fixture',permit};
+  try{
+    await expect(owner.handleRpc('provider.credential.assert',{...resolution,directory:root})).rejects.toMatchObject({code:'native_provider_of_project'});
+    expect(await owner.handleRpc('provider.credential.assert',{...resolution,directory:other})).toBeNull();
+  }finally{await owner.invalidate();await fs.rm(root,{recursive:true,force:true});}
+});
+
 test('provider attempts from a startup-recovery runner wait for this controller\'s startup, then recheck readiness', async () => {
   const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-provider-startup-owner-')));
   const instanceID='controller-fixture';let ready=false,starting,attempts=0,resolutions=0;

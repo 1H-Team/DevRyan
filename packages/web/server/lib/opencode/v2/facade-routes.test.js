@@ -54,6 +54,26 @@ describe('gen-2 browser facade', () => {
     expect(client.catalog.agents).toHaveBeenCalledWith({ directory: '/workspace' }, expect.objectContaining({ directory: '/workspace' }));
   });
 
+  it('a project that is not open: agents and models come from the first open location, all else says why', async () => {
+    const refusal = Object.assign(new Error('This project is not open: a settings file is broken'), { code: 'native_project_left_out', status: 409 });
+    let locations = [{ directory: '/home' }];
+    const { app, client } = setup({ resolveRequestDirectory: () => '/broken', getNativeRuntimeOwner: () => ({ getConfigurationSnapshot: () => ({ locations }) }) });
+    for (const operation of ['agents', 'providerList', 'path']) client.catalog[operation].mockImplementation(async ({ directory }) => { if (directory === '/broken') throw refusal; return [directory]; });
+    for (const path of ['agent', 'provider']) {
+      const answer = await request(app).get(`/api/${path}?directory=/broken`);
+      expect([answer.status, answer.body]).toEqual([200, ['/home']]);
+    }
+    // The app's first questions name no project.
+    expect((await request(app).get('/api/path')).body).toEqual(['/home']);
+    const why = await request(app).get('/api/path?directory=/broken');
+    expect([why.status, why.body.error]).toEqual([409, 'This project is not open: a settings file is broken']);
+    locations = [];
+    expect((await request(app).get('/api/agent?directory=/broken')).status).toBe(409);
+    client.catalog.agents.mockRejectedValue(Object.assign(new Error('other'), { code: 'native_session_directory_mismatch', status: 403 }));
+    locations = [{ directory: '/home' }];
+    expect((await request(app).get('/api/agent?directory=/broken')).status).toBe(403);
+  });
+
   it('serves unscoped UI bootstrap catalogs using the authoritative workspace', async () => {
     const { app, client } = setup();
     for (const path of ['path', 'global/config', 'provider', 'lsp']) expect((await request(app).get(`/api/${path}`)).status).toBe(200);

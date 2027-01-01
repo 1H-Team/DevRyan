@@ -106,6 +106,11 @@ describe('toV1Error', () => {
       .toBe('APIError');
   });
 
+  it('says in words why a stored key is not used for the provider of a project', () => {
+    const { data } = toV1Error({ type: 'unknown', message: 'native_provider_of_project' });
+    expect(data.message).toMatch(/^This project brings this provider itself/);
+    expect(toV1Error({ type: 'unknown', message: 'something else' }).data.message).toBe('something else');
+  });
   it('returns undefined for an absent error and normalizes malformed fields', () => {
     expect(toV1Error(undefined)).toBeUndefined();
     expect(toV1Error(null)).toBeUndefined();

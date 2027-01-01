@@ -21,6 +21,7 @@ import {
   resolveSlimConfig,
   writeSlimAgentModelOverride,
 } from './slim-config.js';
+import { isInsideProject } from './project-settings.js';
 
 const PACKAGED_AGENT_SCOPE = 'packaged';
 const AGENT_WRITE_DISABLED_MESSAGE = 'Agent configuration is read-only. Edit project .opencode/agents/*.md files directly.';
@@ -46,10 +47,12 @@ function getProjectAgentPath(workingDirectory, agentName) {
 
 function getIndexedProjectAgentPath(workingDirectory, agentName) {
   const flatPath = getProjectAgentPath(workingDirectory, agentName);
-  if (fs.existsSync(flatPath)) return flatPath;
+  // A link out of the project is no agent of the project.
+  if (fs.existsSync(flatPath)) return isInsideProject(workingDirectory, flatPath) ? flatPath : null;
 
   const agentDir = path.join(workingDirectory, '.opencode', 'agents');
   if (!fs.existsSync(agentDir)) return flatPath;
+  if (!isInsideProject(workingDirectory, agentDir)) return null;
 
   const dirsToVisit = [agentDir];
   while (dirsToVisit.length > 0) {
@@ -921,10 +924,8 @@ function listPackagedConfigAgents() {
 function listProjectAgents(workingDirectory) {
   if (!workingDirectory) return [];
 
-  return listAgentsFromRoot(
-    path.join(workingDirectory, '.opencode', 'agents'),
-    AGENT_SCOPE.PROJECT,
-  );
+  const agentDir = path.join(workingDirectory, '.opencode', 'agents');
+  return fs.existsSync(agentDir) && !isInsideProject(workingDirectory, agentDir) ? [] : listAgentsFromRoot(agentDir, AGENT_SCOPE.PROJECT);
 }
 
 function listConfigAgents(workingDirectory, options = {}) {

@@ -11,6 +11,10 @@ import type { GlobalState, State } from "./types"
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const QUESTION_PARTIAL_HEADER = "x-devryan-question-partial"
 
+const PROJECT_LEFT_OUT = "native_project_left_out"
+/** The server runs, but this project is not open because of something in its own files. */
+class ProjectLeftOutError extends Error {}
+
 /**
  * SDK returns `{ data, error, response }` without throwing on non-2xx.
  * The silent `x.data!` / `x.data ?? []` pattern lets HTTP 5xx warmup
@@ -23,10 +27,14 @@ function unwrap<T>(
   if (result.error) {
     const rawError = result.error
     const status = result.response?.status
-    const message = typeof rawError === "object" && rawError !== null && "message" in rawError
-      ? String((rawError as { message?: unknown }).message)
-      : String(rawError)
-    const err = new Error(`${name} failed${status ? ` (${status})` : ""}: ${message}`)
+    const body = typeof rawError === "object" && rawError !== null
+      ? rawError as { message?: unknown; error?: unknown; code?: unknown }
+      : undefined
+    const message = body?.message !== undefined ? String(body.message)
+      : typeof body?.error === "string" ? body.error : String(rawError)
+    // Written for the person; the name of the request would only confuse.
+    const err = body?.code === PROJECT_LEFT_OUT ? new ProjectLeftOutError(message)
+      : new Error(`${name} failed${status ? ` (${status})` : ""}: ${message}`)
     if (status !== undefined) {
       ;(err as Error & { status?: number }).status = status
     }
@@ -264,6 +272,14 @@ export async function bootstrapDirectory(input: {
   const phase1Errors = phase1Results
     .filter((r): r is PromiseRejectedResult => r.status === "rejected")
     .map((r) => r.reason)
+
+  // Nothing of a project that is not open can be loaded, and trying again changes nothing. The app goes on
+  // without it, so that its person can read why (OpenCodeProfileNotices) and use or add another project.
+  if (phase1Errors.some((error) => error instanceof ProjectLeftOutError)) {
+    await sessions
+    set({ status: "complete", bootstrapError: undefined, sessionListStatus: "ready", sessionListError: undefined })
+    return
+  }
 
   // path.get and session.status have no global-state fallback.
   // If either fails, the UI cannot safely advance to "complete".

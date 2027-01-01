@@ -5,6 +5,7 @@ import yaml from 'yaml';
 import { writeFileAtomicSync } from '@devryan/harness-runtime/lib/atomic-file.js';
 import { InvalidJsoncError, isInvalidJsoncError, parseConfigJsonc, removeJsoncKeyPaths } from './jsonc-config.js';
 import { acceptProviderPackages, namedProviderPackages } from './project-provider-packages.js';
+import { acceptProjectSettings } from './project-settings.js';
 import { selectedRuntimeBundle, getRuntimeHome } from './runtime-host/runtime-bundle-binding.js';
 
 // ============== PATH CONSTANTS ==============
@@ -249,7 +250,8 @@ function mergeConfigs(base, override) {
   return result;
 }
 
-function readConfigLayers(workingDirectory) {
+/** `storedProviders` are the providers with a stored key; whoever hands the settings to OpenCode names them. */
+function readConfigLayers(workingDirectory, { storedProviders = [] } = {}) {
   const { userPaths, projectPath, customPath } = getConfigPaths(workingDirectory);
   const userPath = getPrimaryUserConfigPath(userPaths);
   const readLayer = (layerPath) => {
@@ -269,7 +271,10 @@ function readConfigLayers(workingDirectory) {
   const customConfig = readLayer(customPath);
   // `projectConfig` stays as written, for editing; what counts is the part a project may set.
   const hostProviderPackages = namedProviderPackages(userConfig, customConfig);
-  const accepted = acceptProviderPackages(projectConfig, hostProviderPackages);
+  const hostConfig = mergeConfigs(userConfig, customConfig);
+  const packages = acceptProviderPackages(projectConfig, hostProviderPackages);
+  const accepted = acceptProjectSettings({ config: packages.config, host: hostConfig, stored: storedProviders, directory: workingDirectory,
+    base: projectPath ? path.dirname(projectPath) : workingDirectory });
   const mergedConfig = mergeConfigs(mergeConfigs(userConfig, accepted.config), customConfig);
 
   return {
@@ -277,8 +282,10 @@ function readConfigLayers(workingDirectory) {
     projectConfig,
     customConfig,
     mergedConfig,
+    hostConfig,
+    acceptedProjectConfig: accepted.config,
     hostProviderPackages,
-    projectNotices: accepted.notices,
+    projectNotices: [...packages.notices, ...accepted.notices],
     paths: { userPath, projectPath, customPath }
   };
 }

@@ -21,7 +21,7 @@ const REASONS = {
 };
 const GROUPS = [
   [/^native_skill_/, 'one of its skills cannot be used: it is too large, leads out of the project, or is set twice. Check .opencode/skills, .agents/skills and "skills" in opencode.json.'],
-  [/^native_(?:text|instruction)/, 'a file that an agent, a command or "instructions" names cannot be used. It needs the full path of a readable text file of at most 1 MB in the project or in the OpenCode settings folder.'],
+  [/^native_(?:text|instruction)/, 'a file that an agent, a command or "instructions" names cannot be used. It has to be a readable text file of at most 1 MB inside the project, also after following links.'],
   [/^native_(?:provider|model|variant|compaction)/, `a provider or model is not written the way OpenCode expects. ${CHECK_CONFIG} and the models in .opencode/agents.`],
   [/^native_(?:permission|legacy_tools)/, 'a permission is not written the way OpenCode expects, or two rules contradict each other.'],
   [/^native_(?:agent|command)/, 'an agent or a command in .opencode is not written the way OpenCode expects.'],

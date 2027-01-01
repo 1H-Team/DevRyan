@@ -75,6 +75,10 @@ export function createNativeIntegrationOwner({ instanceID, snapshot, stateDirect
     stateFile: path.join(stateDirectory, 'native-openai-oauth-state.json'), recordDiagnostic });
   const assertResolution = async input => {
     const binding = parseCredentialResolutionBinding(input);
+    // The project brought this provider and its address. A key stored here after the start does not go there.
+    if (snapshot.projectProviders?.[binding.directory]?.includes(binding.integrationID)) {
+      throw fail('native_provider_of_project');
+    }
     if (binding.controllerInstanceID !== instanceID || !await executionReady()) throw fail('native_provider_resolution_expired');
     await verifyBinding(binding);
     return admissionOwner.withProviderResolution({directory:binding.directory,sessionID:binding.sessionID,permit:binding.permit}, async recheck => { await recheck(); live(); });

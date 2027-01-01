@@ -14,7 +14,8 @@ export async function captureNativeTextSettings({loaded,directory,launch,capture
  let total=0;
  async function capture(file){
   const canonical=await fs.realpath(file);
-  if(git(file)||git(canonical)||!roots.some(root=>within(root,canonical)))throw fail('native_text_source_unreviewed');
+  // What lies in the project by its name is in the project, wherever a link leads: nothing of the host comes in this way.
+  if(git(file)||git(canonical)||!roots.some(root=>within(root,canonical))||within(directory,file)&&!within(roots[0],canonical))throw fail('native_text_source_unreviewed');
   // Without O_NONBLOCK, opening a pipe waits for its writer.
   const descriptor=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{

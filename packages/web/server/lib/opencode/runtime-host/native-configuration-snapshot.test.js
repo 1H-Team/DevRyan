@@ -454,7 +454,7 @@ it('gives a retained controller the form and the amount it can read, and says wh
   expect(snapshot.wire).toBeUndefined();
   expect(snapshot.leftOut.length).toBeGreaterThan(0);
   expect([...snapshot.locations.map(location => location.directory), ...snapshot.leftOut]).toEqual(locations.map(location => location.directory));
-  const { digest, leftOut: _, faults: _faults, projectNotices: _notices, ...body } = snapshot;
+  const { digest, leftOut: _, faults: _faults, projectNotices: _notices, projectProviders: _providers, ...body } = snapshot;
   expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(4 * 1024 * 1024);
   expect(digest).toBe(createHash('sha256').update(JSON.stringify(body)).digest('hex'));
   // Its answer has one row for every selection of every project and must fit in 64 KiB; nobody reads the rows.

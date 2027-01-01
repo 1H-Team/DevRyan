@@ -309,7 +309,7 @@ const OPENCODE_ROUTES_TABLE = Object.freeze({
     entry('not-applicable', null, 'e23af3f42d47d13a', "app.post('/api/provider/cursor-acp/session-prewarm', async (req, res) => { try { if (!curs…", [], AFTER_GROUP),
     entry('not-applicable', null, '33628162ca6d5c2a', "app.post('/api/provider/cursor-acp/configure', async (req, res) => { try { if (!cursorSdkR…", [], AFTER_GROUP),
     entry('not-applicable', null, 'ebd22dd5bdae6394', "app.get('/api/session', async (req, res, next) => { try { const directory = await resolveR…", [], AFTER_GROUP),
-    entry('not-applicable', null, 'a5c1237152fdca12', "app.get('/api/config/providers', async (req, res) => { let upstreamPayload = { providers: …", [], AFTER_GROUP),
+    entry('not-applicable', null, '492827d605e64d22', "app.get('/api/config/providers', async (req, res) => { let upstreamPayload = { providers: …", [], AFTER_GROUP),
     entry('not-applicable', null, 'b756e3b2cb71da04', "app.get('/api/session/status', async (req, res) => { try { const client = resolveGen2OpenC…", [], AFTER_GROUP),
     entry('not-applicable', null, '3efca6dc2216f5d5', "app.post('/api/session/:sessionID/prompt_async', (req, _res, next) => { if (req.body && ty…", [], AFTER_GROUP),
     entry('not-applicable', null, '2528b8b62249c4c4', "app.post('/api/session/:sessionID/prompt_async', async (req, res, next) => { const session…", [], AFTER_GROUP),

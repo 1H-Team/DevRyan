@@ -57,6 +57,18 @@ describe("bootstrapDirectory session list readiness", () => {
     })
   })
 
+  test("a project that is not open does not hold the app back; any other refusal does", async () => {
+    for (const [code, expected] of [["native_project_left_out", { status: "complete", sessionListStatus: "ready", bootstrapError: undefined }],
+      ["other", { status: "partial", bootstrapError: "config.get failed (409): This project is not open: a settings file is broken" }]] as const) {
+      let state = createState()
+      const refused = () => Promise.resolve({ error: { code, error: "This project is not open: a settings file is broken" }, response: { status: 409 } })
+      const sdk = { ...createSdk(), path: { get: refused }, config: { get: refused } } as unknown as OpencodeClient
+      await bootstrapDirectory({ directory: "/broken", sdk, getState: () => state, set: (patch) => { state = { ...state, ...patch } },
+        global: { config: {}, projects: [], providers: { all: [], connected: [], default: {} } }, loadSessions: () => {} })
+      expect({ status: state.status, sessionListStatus: state.sessionListStatus, bootstrapError: state.bootstrapError }).toMatchObject(expected)
+    }
+  })
+
   test("loads sessions concurrently, waits for required data, then starts optional enrichment", async () => {
     let state = createState()
     const sdk = createSdk()

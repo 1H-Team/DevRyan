@@ -17,6 +17,7 @@ import {
   savedApprovalsEnabled,
 } from './saved-permission-facade.js';
 import { toV1Projects } from './projection/catalog.js';
+import { orOpenCatalog } from './left-out-catalog.js';
 import { pageV1Sessions } from './projection/sessions.js';
 import { PROMPT_MESSAGE_ID_HEADER, PROMPT_ORIGIN_HEADER, readPromptMessageIdHeader } from './admission.js';
 import { checkBrowserSessionPatchBody, evaluateOpenCodeV2Request, normalizeOpenCodeV2Path } from './route-policy.js';
@@ -57,6 +58,7 @@ export const resolveFacadeDirectory = async (req, resolveRequestDirectory) => {
   return typeof resolved === 'string' ? resolved : resolved?.directory;
 };
 
+const namesDirectory = (req) => Boolean(req.query?.directory || req.headers?.['x-opencode-directory']);
 const stringQuery = (req, key) => {
   const value = req.query?.[key];
   if (value === undefined) return undefined;
@@ -281,10 +283,12 @@ export const createOpenCodeV2FacadeRouter = (deps) => {
   for (const [path, operation] of Object.entries({
     agent: 'agents', command: 'commands', skill: 'skills', provider: 'providerList', 'config/providers': 'providers',
     config: 'config', 'global/config': 'config', mcp: 'mcp', path: 'path', 'project/current': 'project', vcs: 'vcs',
-  })) route('get', `/${path}`, async (client, _req, _res, options) => {
+  })) route('get', `/${path}`, async (client, req, _res, options) => {
     // The model catalog is where Claude first matters: connect it once if Claude Code is installed.
     if (operation === 'providers' || operation === 'providerList') await integrations.claudeAutoConnect?.(options).catch(() => false);
-    return client.catalog[operation]({ directory: options.directory }, options);
+    const read = (directory) => client.catalog[operation]({ directory }, { ...options, directory });
+    return !namesDirectory(req) || ['agents', 'providers', 'providerList'].includes(operation)
+      ? orOpenCatalog(deps.getNativeRuntimeOwner, options.directory, read) : read(options.directory);
   });
   route('get', '/project', async (_client, _req, _res, options) => toV1Projects(unwrapList(await request({ ...options, label: 'browser.projects', path: '/api/project' }))));
   route('get', '/lsp', () => []);

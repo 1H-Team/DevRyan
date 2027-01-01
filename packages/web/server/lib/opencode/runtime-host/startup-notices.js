@@ -51,7 +51,7 @@ export function startupNotices({ directories = [], faults = {}, notices = {} } =
       ...(projectsAtFault ? [`${projects(projectsAtFault)} because of something in ${projectsAtFault === 1 ? 'its' : 'their'} own files. All other projects work. Open ${projectsAtFault === 1 ? 'it' : 'one of them'} to see the reason.`] : []),
     ].join(' ') }] : []),
     ...(inPart ? [{ code: 'project_settings_left_out', count: inPart,
-      message: `${inPart} ${inPart === 1 ? 'project names' : 'projects name'} a model provider that is not used: a project can only use provider packages that come with DevRyan or that the host's own settings name. An administrator can add the provider to the host's settings. The application log names it.` }] : []),
+      message: `${inPart} ${inPart === 1 ? 'project has' : 'projects have'} settings that are not used: a project cannot bring its own provider package, change where the keys of this computer go, or name files outside its folder. ${inPart === 1 ? 'It opens' : 'They open'} without them. The application log names each one; an administrator can add them to the host's settings.` }] : []),
     ...(dataRoot?.code === 'data_root_merged' ? [{ code: 'data_root_merged', count: 1,
       message: 'DevRyan moved its data from ~/.config/openchamber to ~/.config/devryan. Older files whose names already existed there were kept in a legacy-openchamber folder inside it.' }] : []),
     ...(dataRoot && dataRoot.code !== 'data_root_merged' ? [{ code: 'data_root_kept_in_place', count: 1,

@@ -922,6 +922,22 @@ describe('OpenCode provider routes', () => {
     fetchSpy.mockRestore();
   });
 
+  it('gives the models of the first open location for a project that is not open', async () => {
+    readAuthFile.mockReturnValue({});
+    const refused = Object.assign(new Error('This project is not open'), { code: 'native_project_left_out', status: 409 });
+    const asked = [], providers = async ({ directory }) => {
+      asked.push(directory);
+      if (directory === '/broken') throw refused;
+      return { providers: [{ id: 'openai', name: 'OpenAI', models: {} }], default: {} };
+    };
+    const { app } = createApp({ cursorSdkRuntime: null, openCodeClient: { generation: () => 2, catalog: { providers } },
+      getNativeRuntimeOwner: () => ({ getConfigurationSnapshot: () => ({ locations: [{ directory: '/home' }] }) }) });
+    const response = await request(app).get('/api/config/providers?directory=%2Fbroken').expect(200);
+    expect(asked).toEqual(['/broken', '/home']);
+    expect(response.body.catalogIncomplete).toBeUndefined();
+    expect(response.body.providers.map((provider) => provider.id)).toContain('openai');
+  });
+
   it('marks the catalog incomplete when integrations throw and upstream failed', async () => {
     readAuthFile.mockReturnValue({});
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'));

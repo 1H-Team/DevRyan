@@ -22,6 +22,7 @@ import { createV2MessageId, PROMPT_MESSAGE_ID_HEADER } from './v2/admission.js';
 import { createStandardSessionTitleRuntime } from './standard-session-title-runtime.js';
 import { registerQuestionRoutes } from './question-routes.js';
 import { resolveGen2OpenCodeClient } from './opencode-client-seam.js';
+import { orOpenCatalog } from './v2/left-out-catalog.js';
 import { readFacadeMessagePage, resolveFacadeDirectory, sendOpenCodeFacadeError, toBrowserMessageRecord, validateFacadeBody } from './v2/facade-routes.js';
 import { createGlobalAgentsMdRuntime } from './global-agents-md-runtime.js';
 import { registerGlobalAgentsMdRoutes } from './global-agents-md-routes.js';
@@ -641,7 +642,7 @@ export const registerOpenCodeRoutes = (app, dependencies) => {
       try {
         const client = resolveGen2OpenCodeClient(openCodeClient);
         const directory = await resolveRequestDirectory(req);
-        const parsed = await client.catalog.providers({ directory });
+        const parsed = await orOpenCatalog(getNativeRuntimeOwner, directory, (from) => client.catalog.providers({ directory: from }));
         if (parsed && typeof parsed === 'object') {
           upstreamPayload = parsed;
           upstreamOk = true;

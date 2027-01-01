@@ -11,6 +11,7 @@ import {
   readConfigFile,
   writeConfig,
 } from './shared.js';
+import { acceptFileReferences } from './project-settings.js';
 
 // Configuration of the built-in agent orchestration (derived from Oh My OpenCode
 // Slim). It is always active; no plugin entry enables it.
@@ -256,7 +257,10 @@ const resolveSlimConfig = (workingDirectory, options = {}) => {
   const userConfigPath = findSlimConfigPath(configDirectory);
   const projectConfigPath = findProjectSlimConfigPath(workingDirectory);
   const userConfig = readSlimConfigFile(userConfigPath);
-  const projectConfig = readSlimConfigFile(projectConfigPath, PROJECT_FILE_LIMIT);
+  const projectNotices = [];
+  const projectConfig = acceptFileReferences(readSlimConfigFile(projectConfigPath, PROJECT_FILE_LIMIT), {
+    directory: workingDirectory, base: projectConfigPath ? path.dirname(projectConfigPath) : workingDirectory, say: (sentence) => projectNotices.push(sentence),
+  });
   const mergedConfig = mergePluginConfigs(userConfig, projectConfig);
   const activePreset = getActivePresetName(mergedConfig, options);
   const agents = normalizeSlimAgents(mergedConfig, activePreset);
@@ -268,6 +272,7 @@ const resolveSlimConfig = (workingDirectory, options = {}) => {
     projectConfigPath,
     userConfig,
     projectConfig,
+    projectNotices,
     mergedConfig,
     activePreset,
     agents,
