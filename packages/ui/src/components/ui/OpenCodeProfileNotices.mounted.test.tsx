@@ -1,5 +1,5 @@
 import React, { act } from 'react';
-import { expect, mock, test } from 'bun:test';
+import { beforeEach, expect, mock, test } from 'bun:test';
 import { withDom } from '@/test/mountedDom';
 
 const shown: Array<{ title: string; id?: string; description?: string; duration?: number }> = [];
@@ -12,6 +12,7 @@ mock.module('@/stores/useConfigStore', () => ({ useConfigStore: (select: (state:
 const projects = [{ id: 'a', path: '/work/broken' }, { id: 'b', path: '/work/good', label: 'Good' }];
 mock.module('@/stores/useProjectsStore', () => ({ useProjectsStore: { getState: () => ({ projects }) } }));
 const { OpenCodeProfileNotices } = await import('./OpenCodeProfileNotices');
+beforeEach(() => { shown.length = 0; dismissed.length = 0; });
 
 test('a startup that continued past a refusal says so until the condition clears', async () => withDom(async container => {
   const { createRoot } = await import('react-dom/client');
@@ -42,7 +43,6 @@ test('a startup that continued past a refusal says so until the condition clears
 test('a project that is not open is named with its reason', async () => withDom(async container => {
   const { createRoot } = await import('react-dom/client');
   const root = createRoot(container as unknown as Element), original = globalThis.fetch;
-  shown.length = 0;
   globalThis.fetch = (async (url: string) => {
     if (url === '/health') return Response.json({ startupNotices: [{ code: 'startup_projects_left_out', count: 1, message: '1 project is not open.' }] });
     return url.endsWith(encodeURIComponent('/work/broken'))
