@@ -769,3 +769,31 @@ fn the_diagnostics_name_the_failure_and_nothing_of_the_machine() {
         }
     }
 }
+
+#[test]
+fn a_start_that_hangs_is_said_and_can_be_left() {
+    let mut app = Window::open();
+    let later = |app: &mut Window, seconds| {
+        app.runtime.state.owner.age(Duration::from_secs(seconds));
+        // Another poll, as the timer brings it.
+        app.runtime.state.app.wake();
+        app.frame();
+    };
+    later(&mut app, 50);
+    app.tell(Fact::Progress(Progress::Phase("bundle_data_copy".into())));
+    later(&mut app, 50);
+    assert_eq!(app.buttons(), [""; 0]);
+    later(&mut app, 11);
+    assert!(
+        app.hears("This is taking longer than usual.") && app.hears("copying your data"),
+        "{:?}",
+        app.heard()
+    );
+    assert_eq!(app.buttons(), ["Copy Diagnostics", "Quit DevRyan"]);
+    app.tell(Fact::Progress(Progress::Phase("bundle_selection".into())));
+    assert_eq!(app.buttons(), [""; 0], "it went on");
+    later(&mut app, 61);
+    app.effects();
+    app.press("quit");
+    assert_eq!(app.effects(), [Effect::Stop(Run(1))]);
+}

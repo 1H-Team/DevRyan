@@ -4,7 +4,7 @@
 //! of them: `shell.rs` tells the windows what changed.
 
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use devryan_app_backend::{Connection, Notice, Report};
 use devryan_app_lifecycle::{Action, Effect, Event, Lifecycle, Quitting, Run, State};
@@ -78,6 +78,26 @@ impl Owner {
                 ..
             }
         )
+    }
+
+    /// Lets time itself be heard; true when that changed something.
+    pub fn look(&mut self) -> bool {
+        let due = self.due().is_some_and(|rest| rest.is_zero());
+        if due {
+            self.step(Event::Look);
+        }
+        due
+    }
+
+    /// How long until [`Self::look`] has something to do.
+    pub fn due(&self) -> Option<Duration> {
+        self.lifecycle.due().map(|due| due.saturating_sub(self.since.elapsed()))
+    }
+
+    /// As if the app had run for this much longer.
+    #[cfg(test)]
+    pub(crate) fn age(&mut self, by: Duration) {
+        self.since = self.since.checked_sub(by).unwrap();
     }
 
     pub fn act(&mut self, action: Action) -> Turn {

@@ -13,7 +13,7 @@ use devryan_app_lifecycle::{Action, Consent, Failure, Next, Quitting, State};
 use devryan_app_ui::screens::{self, Copied, Request};
 use devryan_app_ui::sign_in::{self, Form, Hears, Wish};
 use devryan_app_ui::{Theme, controls};
-use rune::{AppHandle, CloseResponse, ColorScheme, Cx, El, SharedWindowSpec, Tx, WindowHandle, WindowPlacement, col};
+use rune::{AppHandle, CloseResponse, ColorScheme, Cx, El, SharedWindowSpec, Tx, WakeKey, WindowHandle, WindowPlacement, col};
 
 use crate::awake::Awake;
 use crate::command::Command;
@@ -32,6 +32,9 @@ use crate::window;
 /// The key of the window Rune opens the app with. It hides and never closes, so there is always
 /// a window that hears the system ask the app to quit.
 pub const MAIN: &str = "main";
+
+/// Wakes the app when a start has taken long.
+const PATIENCE: WakeKey = WakeKey::new(1);
 
 /// Makes the page of a new window.
 pub type NewPage = fn() -> Box<dyn Page>;
@@ -236,7 +239,7 @@ impl Shell {
 
     /// Takes what has come since the last frame; true when a view has changed. Any window may poll for all.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
-        let mut changed = false;
+        let mut changed = self.owner.look();
         while let Some(turn) = self.owner.hear() {
             changed = true;
             self.follow(turn, tx);
@@ -244,6 +247,9 @@ impl Shell {
             if self.owner.asks() {
                 self.reopen();
             }
+        }
+        if let Some(rest) = self.owner.due() {
+            tx.wake_after_key(PATIENCE, rest);
         }
         let answered = |(host, guest): (&String, &mut Guest)| guest.poll(&self.wake).then(|| host.clone());
         let answered: Vec<String> = self.guests.iter_mut().filter_map(answered).collect();
