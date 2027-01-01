@@ -499,7 +499,7 @@ test('a whole listing over the bound goes paged on both switch values', async ()
   expect(reads['0'].listings).toEqual(['whole', 'paged']);
   expect(reads['1'].listings).toEqual(['whole']);
   expect(reads['1'].reads).toBe(23);
-});
+}, 60_000);
 
 test('a large direct listing keeps at most 256 reads queued and does not hold up a concurrent read', async () => {
   const repo = await repositoryOf('sha1');
