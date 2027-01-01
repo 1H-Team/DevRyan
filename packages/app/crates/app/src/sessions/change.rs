@@ -31,6 +31,8 @@ struct Devryan {
     fussy: Arc<AtomicBool>,
     /// The list does not come yet.
     slow: Arc<AtomicBool>,
+    /// It hangs up when asked who is there.
+    away: Arc<AtomicBool>,
     streams: Arc<Mutex<Vec<TcpStream>>>,
 }
 
@@ -73,6 +75,7 @@ impl Devryan {
             let known = header("cookie: s=").filter(|_| !self.over.load(SeqCst));
             let person = signs_in.clone().or(known);
             let (status, answer) = match path.split('?').next()? {
+                "/auth/session" if self.away.load(SeqCst) => return None,
                 "/health" => (200, json!({ "devryanVersion": "2.0.18" })),
                 "/auth/session" if person.is_some() => (200, json!({ "authenticated": true, "mode": "multi-user", "principal": { "id": person } })),
                 _ if person.is_none() => (401, json!({ "authenticated": false, "locked": true, "mode": "multi-user" })),
@@ -480,4 +483,22 @@ fn the_owner_is_one_person_whatever_the_server_calls_them() {
     window.waits("Alpha");
     assert_eq!(window.current().as_deref(), Some("ses_Alpha"));
     second.slow.store(false, SeqCst);
+}
+
+#[test]
+fn a_server_that_is_away_has_ended_no_session() {
+    let server = Devryan::with("/one", "Alpha");
+    let mut window = Window::elsewhere(&server);
+    window.signs_in("one@example.com");
+    window.waits("Alpha");
+    window.opens("ses_Alpha");
+    server.away.store(true, SeqCst);
+    let asked = server.count("GET /auth/session");
+    server.end_sessions();
+    window.until("the question whether the session holds", |_| server.count("GET /auth/session") > asked);
+    window.never("Sign in to DevRyan");
+    assert!(window.says("Alpha") && !window.says("Your session has ended."));
+    // It is asked again once it is back.
+    server.away.store(false, SeqCst);
+    window.waits("Your session has ended.");
 }
