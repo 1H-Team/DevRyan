@@ -162,7 +162,8 @@ impl SessionsPage {
             Row::Project { .. } | Row::Group { .. } => self.toggle(key),
             Row::Session(row) => {
                 self.current = Some(row.session.id.clone());
-                if let (Some(server), Some(directory)) = (&self.server, &row.session.directory) {
+                // While the new list is awaited, `open` does this once it is there.
+                if let (Some(server), Some(directory), false) = (&self.server, &row.session.directory, self.awaits) {
                     server.client().open(directory);
                 }
             }

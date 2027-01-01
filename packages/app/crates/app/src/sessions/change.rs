@@ -278,7 +278,9 @@ fn the_same_person_after_a_restart_is_where_they_were() {
     window.signs_in("one@example.com");
     window.waits("Alpha");
     assert_eq!(window.current().as_deref(), Some("ses_Alpha"));
-    // What the new server has not named, it is not asked for.
+    // What the new server has not named, it is not asked for, also when the old list is clicked.
+    window.opens("ses_Alpha");
+    thread::sleep(Duration::from_millis(200));
     assert_eq!(second.count("directory="), 0, "{:?}", second.asked.lock().unwrap());
     second.slow.store(false, SeqCst);
     window.until("the questions", |_| second.count("question?directory=%2Fone") > 0);
