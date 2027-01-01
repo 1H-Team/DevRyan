@@ -266,6 +266,13 @@
       ]
     },
     {
+      "file": "packages/web/server/lib/opencode/runtime-host/project-faults.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "runIf", "text": "runIf(process.getuid?.() !== 0)", "condition": "skipped as root, who can read every file", "ci": "yes" }
+      ]
+    },
+    {
       "file": "packages/web/server/lib/opencode/runtime-selection.test.js",
       "ciJobs": ["tests"],
       "guards": [
