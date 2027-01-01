@@ -746,9 +746,26 @@ fn a_stop_signal_ends_the_app_through_its_server() {
     assert_eq!(window.effects(), [Effect::Stop(Run(1))]);
 }
 
+/// What fails about a file says which: the code is enough for whoever helps.
 #[test]
 fn the_diagnostics_name_the_failure_and_nothing_of_the_machine() {
     let window = Window::with([failed("bundle_rebind_failed")]);
     let text = window.runtime.state.diagnostics();
-    assert!(text.contains("What happened (bundle_rebind_failed)") && !text.contains("/Users/"), "{text}");
+    assert!(text.contains("What happened (bundle_rebind_failed)"), "{text}");
+
+    let failure = |path: &str| Failure::new("bundle_file_denied", format!("EACCES: permission denied, open '{path}'"));
+    for path in ["/Users/someone/.config/devryan/x", "~/Library/x", r"C:\Users\someone"] {
+        let mut refused = Window::with([held(true)]);
+        refused.press("resume");
+        refused.press("confirm-resume");
+        refused.tell(Fact::ResumeRefused(failure(path)));
+        for window in [Window::with([Fact::StartFailed(failure(path))]), refused] {
+            assert!(window.hears(path), "the screen says it all");
+            let text = window.runtime.state.diagnostics();
+            assert!(
+                text.contains("bundle_file_denied") && !text.contains(path) && !text.contains("EACCES"),
+                "{text}"
+            );
+        }
+    }
 }

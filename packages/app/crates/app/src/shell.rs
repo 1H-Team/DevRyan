@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use devryan_app_lifecycle::{Action, Next, Quitting, State};
+use devryan_app_lifecycle::{Action, Consent, Failure, Next, Quitting, State};
 use devryan_app_ui::screens::{self, Copied, Request};
 use devryan_app_ui::sign_in::{self, Form, Hears, Wish};
 use devryan_app_ui::{Theme, controls};
@@ -502,8 +502,17 @@ impl Shell {
 
     /// What the user can send on: what failed, and of which app. No path, no name, no data.
     fn diagnostics(&self) -> String {
+        // Messages come from wherever something failed, and the ones about files name them.
+        let told = |failure: &Failure| match failure.message.trim() {
+            message if message.contains(['/', '\\']) => format!("(its message names a file) ({})", failure.code),
+            message => format!("{message} ({})", failure.code),
+        };
         let state = match self.owner.state() {
-            State::Failed(failure) => format!("start failed: {} ({})", failure.message, failure.code),
+            State::Failed(failure) => format!("start failed: {}", told(failure)),
+            State::Held {
+                consent: Consent::Refused(failure),
+                ..
+            } => format!("start held, and its resume refused: {}", told(failure)),
             state => format!("{state:?}"),
         };
         format!(
