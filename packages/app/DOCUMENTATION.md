@@ -88,6 +88,8 @@ Nothing is copied by hand where the web UI has a file for it: colours are `packa
 - `node packages/app/qa/measure.mjs`: start to first frame, to signed in and to the list, memory and idle CPU, against a real server; `--crowd` does it with 2,000 sessions, in 10 projects on the real server and in 30 on a stand-in (`qa/crowd.mjs`), and also times frames while scrolling, searching and under 200 events a second.
 - `cargo deny --offline check bans licenses sources`.
 
+`DEVRYAN_TEST_BEHIND_PROXY` is set only by a test of `crates/backend/src/connection.rs`, for the copy of itself it runs behind a proxy; the app does not read it.
+
 The App workflow (`.github/workflows/app.yml`, one macOS job) runs all of these but the session list's run and the measurement when something the app is built from changes; the window test does not fail it yet. It is apart from `ci.yml` because a release waits for that one.
 
 Every test has a home of its own in the OS temp directory and leaves no process.
