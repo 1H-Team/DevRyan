@@ -91,19 +91,22 @@ async function endController(controlRoot, row, boot) {
 }
 
 /** Process leases that wait for a receipt their launcher never finished, by the
- * folder of the receipt. `unreachable` are those whose view is outside their store. */
+ * folder of the receipt. `unreachable` are those whose view is outside their store.
+ * `holding` says that one of them keeps the start back: the verification refuses an
+ * open command, never an ended one whose view was not cleared yet. */
 async function leasesWithoutReceipt(launch) {
-  const waiting = [], unreachable = [];
+  const waiting = [], unreachable = []; let holding = false;
   let ledgers; try { ledgers = await readBundleLeaseInventory(launch, { unfinished: true }); }
-  catch { return { waiting, unreachable }; } // A history that cannot be read is refused by name in the verification.
+  catch { return { waiting, unreachable, holding }; } // A history that cannot be read is refused by name in the verification.
   for (const ledger of ledgers) for (const { key, value: lease } of ledger.records) {
     if (lease.executionKind !== 'process' || lease.cancelledBeforeStart || ['published', 'cancelled'].includes(lease.state) && lease.cleaned && !lease.cleanupPending) continue;
+    const open = !['published', 'cancelled'].includes(lease.state) || Boolean(lease.cleanupPending);
     const directory = path.dirname(lease.viewDirectory ?? ''), views = path.join(ledger.root, 'views');
-    if (!path.isAbsolute(directory) || directory === views || !containsPath(views, directory)) { unreachable.push({ root: ledger.root, key }); continue; }
+    if (!path.isAbsolute(directory) || directory === views || !containsPath(views, directory)) { unreachable.push({ root: ledger.root, key }); holding ||= open; continue; }
     if (await fs.realpath(directory).catch(unlessMissing(null)) !== directory) continue;
-    try { await readSessionExecutionReceipt(lease); } catch { waiting.push(directory); }
+    try { await readSessionExecutionReceipt(lease); } catch { waiting.push(directory); holding ||= open; }
   }
-  return { waiting, unreachable };
+  return { waiting, unreachable, holding };
 }
 
 async function hasActiveTasks(launch) {
@@ -238,7 +241,7 @@ export async function settleStoppedRuntimeAtStartup({ controlRoot, log = console
     report.push('retired a prepared recovery whose evidence has changed');
   }
 
-  const open = controllers.filter(row => !row.ended), { waiting, unreachable } = await leasesWithoutReceipt(launch);
+  const open = controllers.filter(row => !row.ended), { waiting, unreachable, holding } = await leasesWithoutReceipt(launch);
   // A running task needs the receipts of every controller, and here one cannot be named.
   const unproven = (!controllers.length || foreign.length > 0) && await hasActiveTasks(launch);
   let restartRequired = false;
@@ -254,7 +257,7 @@ export async function settleStoppedRuntimeAtStartup({ controlRoot, log = console
       // Controllers of an earlier boot are proven one by one.
       for (const row of open.filter(row => row.earlierBoot)) await endController(controlRoot, row, boot);
       await mark();
-      restartRequired = waiting.length > 0 || unreachable.length > 0 || unproven || open.some(row => !row.ended);
+      restartRequired = holding || unproven || open.some(row => !row.ended);
     }
   }
   const cleared = await removeEndedControllers(controlRoot, controllers);

@@ -2025,8 +2025,8 @@ test('default startup leaves abandoned leases to the strict gate when a live own
  expect(await recoverSelectedBundleLeasesAtStartup({controlRoot:running.controlRoot,log:{},
   verifyArtifacts:async()=>({controller:running.binding().descriptor.launch.controllerBinary})}))
   .toEqual({status:'failed',code:'mutation_termination_unconfirmed'});
- expect(await running.launch(running.pinned)).toBe(running.controlRoot);
- expect(readStartupBundleUpgradeFailure()).toBe('bundle_execution_unsettled');expect(running.binding().selection.revision).toBe(1);
+ await expect(running.launch(running.pinned)).rejects.toMatchObject({code:'bundle_restart_required'});
+ expect(running.binding().selection.revision).toBe(1);
  expect(await (await openChangeStore(spawned.root,spawned.gitDir)).get(`leases/${changeKey(spawned.token)}.json`)).toMatchObject({state:'ready'});
 },90_000);
 test('default startup never downgrades and never upgrades to an unpinned shipped version',async()=>{

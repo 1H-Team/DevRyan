@@ -289,6 +289,15 @@ test('a command whose view is outside its store is settled as uncertain by a res
   }
 });
 
+test('an ended command whose view was not cleared yet asks for no restart, since it holds nothing back', async () => {
+  for (const change of [{}, { viewDirectory: '/elsewhere/view/worktree' }]) {
+    const f = await stoppedBundle(); await fs.rm(path.dirname(f.receiptFile), { recursive: true }); await folder(f, { boot: BOOT, receipt: JSON.stringify(RECEIPT) });
+    const command = await lease(f, { state: 'cancelled' }, '');
+    if (change.viewDirectory) { const store = await openChangeStore(command.root, path.join(command.root, 'git')); store.set(`leases/${changeKey(command.value.token)}.json`, { ...command.value, ...change }); await store.commit(); }
+    expect(await settle(f)).toMatchObject({ status: 'settled', restartRequired: false });
+  }
+});
+
 test('a run that ended while it was still copying the view of a tool call leaves nothing that holds the start', async () => {
   const f = await stoppedBundle(), command = await lease(f, { state: 'preparing', executionKind: undefined }, null);
   expect(await settle(f)).toMatchObject({ restartRequired: false });

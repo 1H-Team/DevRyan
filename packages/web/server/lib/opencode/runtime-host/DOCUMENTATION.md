@@ -1628,8 +1628,8 @@ that mark, so the same holds for it. The one case this misses is a clock set bac
 crash and forward again after it, within one boot. Beside a completed receipt,
 `ended-by-restart.json` says that a later start wrote it.
 
-Without the proof the receipts stay as they are. If a lease or a task then cannot
-be settled, the start ends with `bundle_restart_required`, whose sentence asks for
+Without the proof the receipts stay as they are. If an open command or a task then
+cannot be settled, the start ends with `bundle_restart_required`, whose sentence asks for
 the restart that gives the proof; no button or preparation is needed.
 
 The trusted native action `beginNativeBundleRebootRecovery` in
