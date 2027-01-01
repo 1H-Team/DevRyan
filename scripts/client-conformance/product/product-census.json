@@ -1013,6 +1013,51 @@
       "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change)"
     },
     {
+      "file": "packages/ui/src/components/session/sidebar/appSessionRows.oracle.test.tsx",
+      "tests": [
+        "the app's rows are held to today's sidebar"
+      ],
+      "flag": "global-defined:document",
+      "family": "global-sessions-store",
+      "reason": "the test mounts today's sidebar hooks in the shared test document (test/mountedDom.ts), which defines document as a data property the recorder did not wrap, so what engine code does through it is not recorded; recording it needs that helper to assign document (a tests-only change)"
+    },
+    {
+      "file": "packages/ui/src/components/session/sidebar/appSessionRows.oracle.test.tsx",
+      "tests": [
+        "the app's rows are held to today's sidebar"
+      ],
+      "flag": "global-defined:window",
+      "family": "global-sessions-store",
+      "reason": "the test mounts today's sidebar hooks in the shared test document (test/mountedDom.ts), which defines window as a data property the recorder did not wrap, so what engine code does through it is not recorded; recording it needs that helper to assign window (a tests-only change)"
+    },
+    {
+      "file": "packages/ui/src/components/session/sidebar/appSessionRows.oracle.test.tsx",
+      "tests": [
+        "the app's rows are held to today's sidebar"
+      ],
+      "flag": "global-defined:document",
+      "family": "session-ui-store",
+      "reason": "the test mounts today's sidebar hooks in the shared test document (test/mountedDom.ts), which defines document as a data property the recorder did not wrap, so what engine code does through it is not recorded; recording it needs that helper to assign document (a tests-only change)"
+    },
+    {
+      "file": "packages/ui/src/components/session/sidebar/appSessionRows.oracle.test.tsx",
+      "tests": [
+        "the app's rows are held to today's sidebar"
+      ],
+      "flag": "global-defined:window",
+      "family": "session-ui-store",
+      "reason": "the test mounts today's sidebar hooks in the shared test document (test/mountedDom.ts), which defines window as a data property the recorder did not wrap, so what engine code does through it is not recorded; recording it needs that helper to assign window (a tests-only change)"
+    },
+    {
+      "file": "packages/ui/src/components/session/sidebar/appSessionRows.oracle.test.tsx",
+      "tests": [
+        "the app's rows are held to today's sidebar"
+      ],
+      "flag": "port-no-line",
+      "family": "session-ui-store",
+      "reason": "the test filters its sessions with isUserVisibleSessionRecord itself, a port of the session UI store, while the session UI store has no step in the case; the stack cannot tell that from a closure of the family whose frame a tail call removed. The case is about the sidebar's rows, which the app's own test compares"
+    },
+    {
       "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
       "tests": [
         "dispatches fully captured OFF/ON rows without resolving live history",
