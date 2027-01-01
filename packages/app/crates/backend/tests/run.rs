@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use devryan_app_backend::{Backend, Config, Connection, Report};
-use devryan_app_lifecycle::{Fact, Held, Loss, Progress};
+use devryan_app_lifecycle::{Access, Fact, Held, Loss, Progress};
 
 /// A launch secret of the server's: it has it, and no process shows it.
 const SECRET: &str = "made-up-launch-secret";
@@ -154,6 +154,29 @@ fn a_start_signs_the_owner_in_and_a_stop_leaves_nothing() {
     run.assert_over();
 }
 
+/// What the real server calls the owner, which decides whose a page is: the same at every start, and the same as
+/// when it is asked later. With accounts that work there is no owner's session: a person signs in.
+#[test]
+fn the_owner_has_the_name_the_server_gives_them() {
+    for (mode, name) in [
+        ("ok", "local-admin"),
+        ("accounts-off", "2b0c8f4e-5d1a-4c3b-9e7f-1a2b3c4d5e6f"),
+        ("accounts-away", "2b0c8f4e-5d1a-4c3b-9e7f-1a2b3c4d5e6f"),
+    ] {
+        let home = Home::new();
+        for _ in 0..2 {
+            let mut run = Run::start(home.config(mode));
+            assert_eq!(run.fact(), Fact::Ready, "{mode}");
+            let connection = run.connection.take().unwrap();
+            assert_eq!(connection.owner(), Some(name), "{mode}");
+            assert_eq!(connection.access(), Access::Granted(name.into()), "{mode}");
+            run.backend.stop();
+            assert_eq!(run.fact(), Fact::Ended, "{mode}");
+        }
+        home.assert_empty();
+    }
+}
+
 #[test]
 fn a_server_that_dies_and_an_edge_that_dies_are_each_told_and_leave_nothing() {
     let edge = repository().join("packages/web/server/lib/edge/native/devryan-edge").display().to_string();
@@ -165,6 +188,47 @@ fn a_server_that_dies_and_an_edge_that_dies_are_each_told_and_leave_nothing() {
         assert_eq!(run.fact(), Fact::Lost(loss));
         home.assert_empty();
         run.assert_over();
+    }
+}
+
+/// The server, the edge, or the app's end of the channel goes at each stage of a start: before the server has
+/// said a word, while it reports a phase, while it takes long after one, and while it is held.
+#[test]
+fn whatever_dies_at_any_stage_of_a_start_is_told_once_and_leaves_nothing() {
+    let edge = repository().join("packages/web/server/lib/edge/native/devryan-edge").display().to_string();
+    for stage in ["silent", "previous", "ok", "held"] {
+        for dies in ["node ", edge.as_str(), ""] {
+            let home = Home::new();
+            let mut run = Run::start(home.config(stage));
+            let since = Instant::now();
+            let there = |run: &mut Run| match stage {
+                "silent" => home.processes().iter().any(|(_, command)| command.starts_with("node ")),
+                "held" => run.fact() == Fact::Held(Held { revision: 7, can_resume: true }),
+                _ => loop {
+                    if let Report::Fact(Fact::Progress(Progress::Phase(_))) = run.reports.recv_timeout(WAIT).expect("a phase") {
+                        break true;
+                    }
+                },
+            };
+            while !there(&mut run) {
+                assert!(since.elapsed() < WAIT, "{stage}: {:?}", home.processes());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if dies.is_empty() {
+                run.backend.abandon();
+            } else {
+                home.kill(dies);
+                let fact = run.fact();
+                let told = match &fact {
+                    Fact::StartFailed(failure) => stage != "held" && !failure.code.is_empty(),
+                    Fact::Lost(loss) => stage == "held" && *loss == if dies == "node " { Loss::Server } else { Loss::Edge },
+                    _ => false,
+                };
+                assert!(told, "{stage}, {dies}: {fact:?}");
+            }
+            home.assert_empty();
+            run.assert_over();
+        }
     }
 }
 

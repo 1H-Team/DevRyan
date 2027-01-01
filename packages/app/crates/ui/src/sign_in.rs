@@ -33,6 +33,14 @@ pub struct Door<'a> {
     pub id: &'a str,
     /// The user's name for another machine's; `None` for this one's own.
     pub label: Option<&'a str>,
+    /// Another machine's.
+    pub address: Option<&'a str>,
+    /// What is sent there can be read on the way.
+    pub open: bool,
+    /// The window is at it because of a link from outside the app.
+    pub by_link: bool,
+    /// The user was in, and the session is over.
+    pub ended: bool,
     /// What it answered; `None` while it is asked.
     pub access: Option<&'a Access>,
     /// It has said how it wants to be asked, and is asked now.
@@ -56,12 +64,13 @@ impl<S> Clone for Hears<S> {
 impl<S> Copy for Hears<S> {}
 
 const WIDTH: f32 = 320.0;
+const SERVER: &str = "server";
 
 pub fn view<S: 'static>(door: &Door, theme: &Theme, cx: &Cx<S>, hears: Hears<S>) -> El {
     let content = match (door.signing_in, door.access) {
         (Some(gate), _) | (None, Some(Access::Asked(gate))) => ask(door, gate, theme, hears),
         (None, Some(Access::Refused(refusal))) => refused(door, *refusal, theme, hears),
-        (None, Some(Access::Granted) | None) => screens::waiting(theme, "Connecting…"),
+        (None, Some(Access::Granted(_)) | None) => screens::waiting(theme, "Connecting…"),
     };
     screens::framed(content, theme, cx)
 }
@@ -139,7 +148,11 @@ fn ask<S: 'static>(door: &Door, gate: &Gate, theme: &Theme, hears: Hears<S>) -> 
         .items_center()
         .gap(4.0)
         .child(screens::heading(theme, title))
-        .child(screens::paragraph(detail, theme.muted.into()).key("message"));
+        .child(screens::paragraph(detail, theme.muted.into()).key("message"))
+        .children(about(door).into_iter().map(|(key, words)| match key {
+            SERVER => screens::paragraph(&words, theme.foreground.into()).key(key),
+            _ => screens::paragraph(&words, theme.warning.into()).key(key).role("alert"),
+        }));
     let mut page = col()
         .key("sign-in")
         .role("form")
@@ -158,6 +171,30 @@ fn ask<S: 'static>(door: &Door, gate: &Gate, theme: &Theme, hears: Hears<S>) -> 
         page = page.child(col().items_center().gap(4.0).child(local).child(hint));
     }
     page
+}
+
+/// Who gets the password, and what to know before it is typed.
+fn about(door: &Door) -> Vec<(&'static str, String)> {
+    let server = match (door.label, door.address) {
+        (Some(label), Some(address)) if label != address => format!("{label} ({address})"),
+        (Some(name), _) | (None, Some(name)) => name.into(),
+        (None, None) => "This computer".into(),
+    };
+    let mut about = vec![(SERVER, format!("Server: {server}"))];
+    let mut warn = |key, words: &str| about.push((key, words.into()));
+    if door.ended {
+        warn("ended", "Your session has ended. Sign in again to continue.");
+    }
+    if door.by_link {
+        warn("by-link", "A link outside DevRyan opened this server. Sign in only if you expected that.");
+    }
+    if door.open {
+        warn(
+            "open",
+            "The connection to this server is not encrypted. Others on the network can read what you send, your password too.",
+        );
+    }
+    about
 }
 
 /// The test identities a server offers on its own machine: no password is typed for them.
@@ -237,6 +274,36 @@ fn field<S: 'static>(theme: &Theme, key: &'static str, words: &str, edit: &TextE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_is_asked_for_with_the_servers_name_and_what_to_mind() {
+        let form = Form::default();
+        let home = Door {
+            id: "local",
+            label: None,
+            address: None,
+            open: false,
+            by_link: false,
+            ended: false,
+            access: None,
+            signing_in: None,
+            wrong: false,
+            form: &form,
+        };
+        assert_eq!(about(&home), [(SERVER, "Server: This computer".into())]);
+        let office = Door {
+            label: Some("Office"),
+            address: Some("http://10.0.0.2"),
+            open: true,
+            by_link: true,
+            ended: true,
+            ..home
+        };
+        let about = about(&office);
+        assert_eq!(about[0].1, "Server: Office (http://10.0.0.2)");
+        assert_eq!(about.iter().map(|(key, _)| *key).collect::<Vec<_>>(), [SERVER, "ended", "by-link", "open"]);
+        assert!(about[3].1.contains("not encrypted"));
+    }
 
     #[test]
     fn a_host_is_named_and_a_wait_is_counted() {

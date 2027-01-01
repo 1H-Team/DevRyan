@@ -4,6 +4,7 @@
 //! DevRyan since 1.2 has the same ones.
 
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,11 +37,30 @@ impl Address {
     }
 }
 
+impl Address {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether what is sent there can be read on the way: plain `http` to a machine that is not this one.
+    pub fn is_open(&self) -> bool {
+        let Some(authority) = self.0.strip_prefix("http://") else { return false };
+        let uri: Option<Uri> = format!("http://{authority}").parse().ok();
+        let host = uri.as_ref().and_then(Uri::host).unwrap_or_default();
+        let address = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>();
+        !address.map_or_else(|_| host.eq_ignore_ascii_case("localhost"), |address| address.is_loopback())
+    }
+}
+
 impl fmt::Display for Address {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
     }
 }
+
+/// Whoever a server lets in without a name for them: `acceptPrincipal`'s own default. It is the owner of a
+/// server that has no accounts.
+pub const OWNER: &str = "local-admin";
 
 /// Who signs in. Never printed, and not kept once it is sent.
 pub enum Person {
@@ -88,8 +108,9 @@ fn reach(address: &Address, roots: Vec<Certificate<'static>>, tries: &[Duration]
         200..300 if named("devryanVersion") => Ok(connection),
         // One from before the rename: its own routes have the old name only.
         200..300 if named("openchamberVersion") => Ok(connection.renamed()),
-        // A gate in front of it; the session's answer says more.
-        401 | 403 => Ok(connection),
+        // A gate in front of it. Only a DevRyan's own answer about the session shows that there is one behind
+        // it: anything else would be sent the password.
+        401 | 403 if connection.access() != Access::Refused(Refusal::Unexpected) => Ok(connection),
         500.. => Err(Refusal::Unreachable),
         _ => Err(Refusal::NotDevRyan),
     }
@@ -98,7 +119,11 @@ fn reach(address: &Address, roots: Vec<Certificate<'static>>, tries: &[Duration]
 impl Connection {
     /// Whether the server lets this app in, with the session it has or without one. Blocks.
     pub fn access(&self) -> Access {
-        self.get("/auth/session").map_or(Access::Refused(Refusal::Unreachable), |answer| read(&answer))
+        self.get("/auth/session")
+            .map_or(Access::Refused(Refusal::Unreachable), |answer| match gate(&answer) {
+                Some(gate) => Access::Asked(gate),
+                None => read(&answer),
+            })
     }
 
     /// Signs `person` in; `Asked` means that this was not the right password. Blocks.
@@ -107,21 +132,31 @@ impl Connection {
             Person::Password { email, password } => ("/auth/session", json!({ "email": email, "password": password, "trustDevice": false })),
             Person::Test(role) => ("/auth/agent-test-session", json!({ "role": role })),
         };
-        self.post(path, &body).map_or(Access::Refused(Refusal::Unreachable), |answer| read(&answer))
+        self.post(path, &body)
+            .map_or(Access::Refused(Refusal::Unreachable), |answer| match answer.status {
+                401 => Access::Asked(Gate::default()),
+                _ => read(&answer),
+            })
     }
 }
 
-/// `classifySessionResponse`.
+/// How a DevRyan asks for a person; `None` for any other answer, a stranger's 401 too.
+fn gate(answer: &Answer) -> Option<Gate> {
+    let body = &answer.body;
+    let ours = body["authenticated"] == false && (body["mode"].is_string() || body["locked"] == true);
+    (answer.status == 401 && ours).then(|| Gate {
+        accounts: body["mode"] == "multi-user",
+        tunnel: body["tunnelLocked"] == true,
+        tests: tests(&body["agentTestIdentities"]),
+    })
+}
+
+/// `classifySessionResponse`, for what asks for no person.
 fn read(answer: &Answer) -> Access {
     let body = &answer.body;
     Access::Refused(match (answer.status, body["code"].as_str()) {
-        (200..300, _) if body["authenticated"] == true => return Access::Granted,
-        (401, _) => {
-            return Access::Asked(Gate {
-                accounts: body["mode"] == "multi-user",
-                tunnel: body["tunnelLocked"] == true,
-                tests: tests(&body["agentTestIdentities"]),
-            });
+        (200..300, _) if body["authenticated"] == true => {
+            return Access::Granted(body["principal"]["id"].as_str().unwrap_or(OWNER).into());
         }
         (429, _) => Refusal::TooManyAttempts {
             minutes: body["retryAfter"].as_u64().unwrap_or(60).div_ceil(60).max(1),

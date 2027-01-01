@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 devryan-app-backend.workspace = true
+devryan-app-client.workspace = true
 devryan-app-lifecycle.workspace = true
 devryan-app-ui.workspace = true
 devryan-edge.workspace = true

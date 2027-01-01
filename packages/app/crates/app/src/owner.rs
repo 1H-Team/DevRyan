@@ -4,12 +4,13 @@
 //! of them: `shell.rs` tells the windows what changed.
 
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use devryan_app_backend::{Connection, Notice, Report};
 use devryan_app_lifecycle::{Action, Effect, Event, Lifecycle, Quitting, Run, State};
 
 use crate::command::Command;
+use crate::hosts::Hosts;
 use crate::page::Wake;
 
 /// What other threads tell the owner.
@@ -19,6 +20,8 @@ pub enum News {
     StopRequested,
     /// The user clicked a notification.
     Clicked(Option<Command>),
+    /// The saved servers are these now.
+    Hosts(Hosts),
 }
 
 /// Carries out every effect but `Quit`, which is the shell's.
@@ -37,6 +40,7 @@ pub struct Turn {
     pub notice: Option<Notice>,
     /// The user asked for the app from outside it.
     pub clicked: Option<Option<Command>>,
+    pub hosts: Option<Hosts>,
 }
 
 pub struct Owner {
@@ -80,6 +84,26 @@ impl Owner {
         )
     }
 
+    /// Lets time itself be heard; true when that changed something.
+    pub fn look(&mut self) -> bool {
+        let due = self.due().is_some_and(|rest| rest.is_zero());
+        if due {
+            self.step(Event::Look);
+        }
+        due
+    }
+
+    /// How long until [`Self::look`] has something to do.
+    pub fn due(&self) -> Option<Duration> {
+        self.lifecycle.due().map(|due| due.saturating_sub(self.since.elapsed()))
+    }
+
+    /// As if the app had run for this much longer.
+    #[cfg(test)]
+    pub(crate) fn age(&mut self, by: Duration) {
+        self.since = self.since.checked_sub(by).unwrap();
+    }
+
     pub fn act(&mut self, action: Action) -> Turn {
         self.step(Event::User(action))
     }
@@ -95,6 +119,10 @@ impl Owner {
             },
             News::Clicked(command) => Turn {
                 clicked: Some(command),
+                ..Turn::default()
+            },
+            News::Hosts(hosts) => Turn {
+                hosts: Some(hosts),
                 ..Turn::default()
             },
             // A run that was given up may still report its connection.

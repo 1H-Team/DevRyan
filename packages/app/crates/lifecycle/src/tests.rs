@@ -39,7 +39,8 @@ fn a_start_shows_its_progress_and_opens() {
             State::Starting {
                 run: Run(1),
                 progress,
-                after: None
+                after: None,
+                long: false
             }
         );
     }
@@ -178,7 +179,7 @@ fn a_quit_stops_the_backend_first_from_every_state_that_has_one() {
             let mut app = Lifecycle {
                 state: app.state.clone(),
                 last: Run(1),
-                losses: vec![],
+                ..Lifecycle::default()
             };
             assert_eq!(app.step(Duration::ZERO, run(1, end)), [Effect::Quit]);
         }
@@ -259,4 +260,30 @@ fn an_answer_nobody_waits_for_asks_nothing() {
 fn a_backend_that_goes_while_it_is_asked_leaves_nothing_to_interrupt() {
     assert_eq!(quitting().0.step(Duration::ZERO, run(1, Fact::Lost(Loss::Server))), [Effect::Quit]);
     assert_eq!(quitting().0.step(Duration::ZERO, run(1, Fact::RestartAsked)), [Effect::Stop(Run(1))]);
+}
+
+#[test]
+fn a_start_that_says_nothing_new_for_a_minute_is_told_until_it_goes_on() {
+    let long = |app: &Lifecycle| matches!(app.state(), State::Starting { long: true, .. });
+    let (mut app, _) = after([Event::Launch]);
+    let phase = |name: &str| run(1, Fact::Progress(Progress::Phase(name.into())));
+    assert_eq!(app.due(), Some(START_PATIENCE));
+    app.step(Duration::from_secs(50), phase("bundle_data_copy"));
+    app.step(Duration::from_secs(61), Event::Look);
+    assert!(!long(&app), "it went on eleven seconds ago");
+    assert_eq!(app.due(), Some(Duration::from_secs(110)));
+    app.step(Duration::from_secs(110), Event::Look);
+    assert!(long(&app) && app.due().is_none());
+    app.step(Duration::from_secs(120), phase("bundle_selection"));
+    assert!(!long(&app));
+    app.step(Duration::from_secs(180), Event::Look);
+    assert!(long(&app));
+    assert_eq!(app.step(Duration::from_secs(181), user(Action::Quit)), [Effect::Stop(Run(1))]);
+
+    // Each start has its own minute, and what does not start has none.
+    let (mut app, _) = after([Event::Launch, run(1, Fact::Ready)]);
+    assert_eq!(app.due(), None);
+    app.step(Duration::from_secs(500), run(1, Fact::Lost(Loss::Edge)));
+    app.step(Duration::from_secs(501), Event::Look);
+    assert!(!long(&app));
 }

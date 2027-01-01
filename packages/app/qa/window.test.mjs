@@ -285,8 +285,8 @@ test('the real server of another DevRyan lets a person in with its password', as
     await enter('not this');
     await app.sees('Incorrect password. Try again.');
     await enter(password);
-    // The page asks for its sessions with the new session: this server's OpenCode is not up.
-    await app.sees('OpenCode is restarting');
+    // The page reads the stream with the new session: this server's OpenCode does not come up.
+    await app.sees('its OpenCode is not ready yet');
     assert.ok(!app.log.includes(password), 'the password is in the log');
     await quit(app);
 
@@ -306,7 +306,11 @@ test('a person signs in to a server with accounts, and a server that is away is 
     const answer = (status, value, headers = {}) => { response.writeHead(status, { 'Content-Type': 'application/json', ...headers }); response.end(JSON.stringify(value)); };
     if (request.url === '/health') answer(200, { status: 'ok', openchamberVersion: '1.2.20' });
     else if (request.url === '/auth/session') answer(inside ? 200 : 401, { authenticated: inside, mode: 'multi-user' }, inside ? { 'Set-Cookie': 's=1; Path=/; HttpOnly' } : {});
-    else answer(inside ? 200 : 401, inside ? [{}, {}] : { error: 'Authentication required' });
+    else if (!inside) answer(401, { error: 'Authentication required' });
+    else if (request.url === '/api/global/event') { response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.write('event: devryan.subscription-ready\ndata: {}\n\n'); }
+    else if (request.url === '/api/config/settings') answer(200, { projects: [{ id: 'one', path: '/one' }], activeProjectId: 'one' });
+    else if (request.url.startsWith('/api/experimental/session?')) answer(200, ['Alpha chat', 'Beta chat'].map((title) => ({ id: title, title, directory: '/one', time: { created: 1, updated: 1 } })));
+    else answer(200, request.url === '/api/session-activity' ? {} : []);
   });
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
   const url = `http://127.0.0.1:${server.address().port}`;
@@ -322,7 +326,8 @@ test('a person signs in to a server with accounts, and a server that is away is 
     await picture(app, 'sign-in-wrong');
     await type('password', 'made up');
     await app.press('connect');
-    await app.sees('2 sessions');
+    await app.sees('Alpha chat');
+    await app.sees('Beta chat');
     await quit(app);
   } finally {
     server.closeAllConnections();

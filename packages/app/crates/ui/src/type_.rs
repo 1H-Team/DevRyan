@@ -31,12 +31,25 @@ fn size(name: &str) -> Option<f32> {
     Some(line.split_once("rem'")?.0.parse::<f32>().ok()? * REM)
 }
 
-/// Buttons (`uiLabel`, medium, tracked by 0.01 em as `button.tsx` has it).
-pub fn label() -> TextStyle {
+fn ui_label() -> f32 {
     static SIZE: OnceLock<f32> = OnceLock::new();
     // The file is compiled in and `the_sizes_are_the_web_uis` reads it: the fallback never shows in a built app.
-    let size = *SIZE.get_or_init(|| size("uiLabel").unwrap_or(14.0));
-    TextStyle::new(size, 500.0).lh(20.0).tracking(size * 0.01)
+    *SIZE.get_or_init(|| size("uiLabel").unwrap_or(14.0))
+}
+
+/// A line of a list (`typography-ui-label`, normal).
+pub fn line() -> TextStyle {
+    TextStyle::new(ui_label(), 400.0).lh(20.0)
+}
+
+/// A project's name in the sidebar (`sortableItems.tsx`: 1.08 of a line).
+pub fn project() -> TextStyle {
+    TextStyle::new(ui_label() * 1.08, 400.0).lh(22.0)
+}
+
+/// Buttons (`uiLabel`, medium, tracked by 0.01 em as `button.tsx` has it).
+pub fn label() -> TextStyle {
+    TextStyle::new(ui_label(), 500.0).lh(20.0).tracking(ui_label() * 0.01)
 }
 
 /// A recovery screen's title and its text (`packages/electron/startup-splash.mjs`, the page these screens replace).

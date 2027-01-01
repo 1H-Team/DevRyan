@@ -10,10 +10,13 @@ on:
     paths:
       - '.github/workflows/app.yml'
       - 'packages/app/**'
-      # The edge the app starts, whose crate it also compiles in, and the server's side of it.
+      # The edge the app starts, whose crate it also compiles in, the client engine, and the server's side.
       - 'packages/native/Cargo.*'
       - 'packages/native/rust-toolchain.toml'
       - 'packages/native/crates/edge/**'
+      - 'packages/native/crates/client-engine/**'
+      # The engine compiles a file of it in.
+      - 'packages/harness-runtime/native/ledger-core/**'
       - 'packages/web/server/index.js'
       - 'packages/web/server/lib/edge/**'
       - 'packages/shared-runtime/lib/launch-secret-names.js'
@@ -30,6 +33,8 @@ on:
       - 'packages/native/Cargo.*'
       - 'packages/native/rust-toolchain.toml'
       - 'packages/native/crates/edge/**'
+      - 'packages/native/crates/client-engine/**'
+      - 'packages/harness-runtime/native/ledger-core/**'
       - 'packages/web/server/index.js'
       - 'packages/web/server/lib/edge/**'
       - 'packages/shared-runtime/lib/launch-secret-names.js'

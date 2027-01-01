@@ -661,6 +661,7 @@ name = "devryan-app"
 version = "0.1.0"
 dependencies = [
  "devryan-app-backend",
+ "devryan-app-client",
  "devryan-app-lifecycle",
  "devryan-app-ui",
  "devryan-edge",
@@ -683,6 +684,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "devryan-app-client"
+version = "0.1.0"
+dependencies = [
+ "devryan-app-backend",
+ "devryan-app-lifecycle",
+ "devryan-client-engine",
+ "objc2-core-foundation",
+ "serde_json",
+]
+
+[[package]]
 name = "devryan-app-lifecycle"
 version = "0.1.0"
 
@@ -694,6 +706,10 @@ dependencies = [
  "rune",
  "serde_json",
 ]
+
+[[package]]
+name = "devryan-client-engine"
+version = "0.1.0"
 
 [[package]]
 name = "devryan-edge"

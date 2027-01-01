@@ -4,7 +4,9 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use rune::ColorScheme;
 use serde_json::{Value, json};
@@ -37,8 +39,48 @@ fn root(home: &Path, variable: impl Fn(&str) -> Option<OsString>) -> Option<Path
 /// runtime bundle's, or the data root's while there is no bundle (`native-settings-directory.mjs`). The
 /// bundle is not verified here: only the window's place and appearance are taken from the file.
 pub fn read(root: &Path) -> Value {
-    let bundles = bundles(env::home_dir().as_deref(), |name| env::var_os(name));
-    settings_in(&bundles.and_then(|bundles| selected(&bundles)).unwrap_or_else(|| root.into()))
+    directory(root).as_deref().map(settings_in).unwrap_or_default()
+}
+
+/// `None` while nobody can say which it is.
+fn directory(root: &Path) -> Option<PathBuf> {
+    match bundles(env::home_dir().as_deref(), |name| env::var_os(name)) {
+        Some(bundles) => data_of(&bundles, root),
+        None => Some(root.into()),
+    }
+}
+
+/// Notices that the server has written the settings.
+pub struct Changes {
+    directory: Box<dyn Fn() -> Option<PathBuf> + Send>,
+    seen: Option<(PathBuf, SystemTime, u64)>,
+}
+
+impl Changes {
+    pub fn of(root: PathBuf) -> Self {
+        Self::within(move || directory(&root))
+    }
+
+    fn within(directory: impl Fn() -> Option<PathBuf> + Send + 'static) -> Self {
+        Self {
+            directory: Box::new(directory),
+            seen: None,
+        }
+    }
+
+    /// The settings, when they are others than at the last call. Ones that cannot be read are no change: they
+    /// say nothing about what the user has removed.
+    pub fn look(&mut self) -> Option<Value> {
+        let file = (self.directory)()?.join("settings.json");
+        let found = fs::metadata(&file).ok()?;
+        let now = Some((file, found.modified().ok()?, found.len()));
+        if now == self.seen {
+            return None;
+        }
+        let settings = json_in(&now.as_ref()?.0)?;
+        self.seen = now;
+        Some(settings)
+    }
 }
 
 fn settings_in(directory: &Path) -> Value {
@@ -59,9 +101,14 @@ fn bundles(home: Option<&Path>, variable: impl Fn(&str) -> Option<OsString>) -> 
     Some(state.join("devryan/runtime-bundles"))
 }
 
-/// The selected bundle's data directory.
-fn selected(bundles: &Path) -> Option<PathBuf> {
-    let selection = json_in(&bundles.join("selection.json"))?;
+/// The selected bundle's data directory, and `root` only where no bundle was ever selected: beside a selection
+/// that cannot be read, the settings in `root` are an old copy.
+fn data_of(bundles: &Path, root: &Path) -> Option<PathBuf> {
+    let selection = match fs::read(bundles.join("selection.json")) {
+        Ok(selection) => serde_json::from_slice::<Value>(&selection).ok()?,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Some(root.into()),
+        Err(_) => return None,
+    };
     let id = selection["selectedBundleID"].as_str()?;
     let plain = !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte));
     plain.then(|| bundles.join("bundles").join(id).join("web-data"))
@@ -126,15 +173,57 @@ mod tests {
     }
 
     #[test]
+    fn settings_are_noticed_once_when_they_change_and_not_while_they_cannot_be_read() {
+        let home = TestHome::new();
+        let (at, file) = (home.to_path_buf(), home.join("settings.json"));
+        let mut changes = Changes::within(move || Some(at.clone()));
+        assert_eq!(changes.look(), None);
+        fs::write(&file, r#"{"a":1}"#).unwrap();
+        assert_eq!(changes.look(), Some(json!({ "a": 1 })));
+        assert_eq!(changes.look(), None);
+        fs::write(&file, r#"{"a":"#).unwrap();
+        assert_eq!(changes.look(), None);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(changes.look(), None);
+        fs::write(&file, r#"{"a":22}"#).unwrap();
+        assert_eq!(changes.look(), Some(json!({ "a": 22 })));
+    }
+
+    /// Servers that an old copy does not know would be signed out of.
+    #[test]
+    fn a_selection_that_cannot_be_read_is_no_change_and_an_absent_one_is_the_data_root() {
+        let home = TestHome::new();
+        let (root, at) = (home.join("root"), home.join("bundles"));
+        let data = at.join("bundles/one/web-data");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::write(root.join("settings.json"), r#"{"old":1}"#).unwrap();
+        fs::write(data.join("settings.json"), r#"{"new":1}"#).unwrap();
+        let (bundles, selection) = (at.clone(), at.join("selection.json"));
+        let mut changes = Changes::within(move || data_of(&bundles, &root));
+        assert_eq!(changes.look(), Some(json!({ "old": 1 })));
+        fs::write(&selection, r#"{"selectedBundleID":"one"}"#).unwrap();
+        assert_eq!(changes.look(), Some(json!({ "new": 1 })));
+        for broken in ["", r#"{"selectedBundleID":"#, "{}"] {
+            fs::write(&selection, broken).unwrap();
+            assert_eq!(changes.look(), None, "{broken}");
+        }
+        fs::remove_file(&selection).unwrap();
+        fs::create_dir(&selection).unwrap();
+        assert_eq!(changes.look(), None, "a folder in its place");
+    }
+
+    #[test]
     fn the_selected_bundles_settings_count() {
         let home = TestHome::new();
         let at = bundles(Some(&home), |_| None).unwrap();
         assert_eq!(at, home.join(".local/state/devryan/runtime-bundles"));
-        assert_eq!(selected(&at), None);
+        let root = Path::new("/root");
+        assert_eq!(data_of(&at, root).as_deref(), Some(root), "no bundle yet");
         fs::create_dir_all(&at).unwrap();
         for (id, there) in [("one-2_3", true), ("", false), ("../../elsewhere", false)] {
             fs::write(at.join("selection.json"), json!({ "selectedBundleID": id }).to_string()).unwrap();
-            assert_eq!(selected(&at), there.then(|| at.join("bundles").join(id).join("web-data")), "{id}");
+            assert_eq!(data_of(&at, root), there.then(|| at.join("bundles").join(id).join("web-data")), "{id}");
         }
         let named = |name: &str| (name == "DEVRYAN_RUNTIME_BUNDLE_ROOT").then(|| "/bundles".into());
         assert_eq!(bundles(Some(&home), named).unwrap(), Path::new("/bundles"));

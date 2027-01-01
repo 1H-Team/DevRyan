@@ -196,6 +196,7 @@ describe('script test selection', () => {
     const [{ prefix, tests: [reader] }] = TREE_READERS;
     assert.deepEqual(withMarkdownReaders(null, [`${prefix}README.md`]).tests, [...MARKDOWN_READERS, reader].sort());
     assert.deepEqual(withMarkdownReaders(null, ['packages/native/DOCUMENTATION.md']).tests, [...MARKDOWN_READERS, 'scripts/check-native.test.mjs'].sort());
+    assert.deepEqual(withMarkdownReaders(null, ['packages/app/DOCUMENTATION.md']).tests, [...MARKDOWN_READERS, SUITE_CONTRACT].sort());
     assert.deepEqual(withMarkdownReaders(null, ['docs/sel-other.md']).tests, [...MARKDOWN_READERS].sort());
   });
 
@@ -302,6 +303,7 @@ describe('script test selection on this repository', () => {
       ['scripts/docs/validate-docs.mjs', 'the docs:validate command; script tests run it only on fixture roots'],
       ['scripts/docs/doc-retention.mjs', 'reads file names, not contents'],
       ['scripts/check-native.test.mjs', 'lists only packages/native; reads that workspace\'s DOCUMENTATION.md (a tree reader), not the checkout\'s Markdown'],
+      ['scripts/test-suite-contract.test.mjs', 'reads one document by name, packages/app/DOCUMENTATION.md, and a change of it selects this test (TREE_READERS)'],
       ['scripts/perf/ledger-benchmark.mjs', 'lists its own fixture repositories'],
       ['scripts/perf/ledger-profile-worker.mjs', 'lists its own fixture repositories'],
     ]);

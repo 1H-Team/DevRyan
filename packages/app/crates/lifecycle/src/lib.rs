@@ -21,6 +21,8 @@ pub use access::{Access, Gate, Refusal};
 /// This many losses within [`LOSS_WINDOW`] end the automatic restarts.
 pub const LOSS_LIMIT: usize = 3;
 pub const LOSS_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// A start that says nothing new for this long may hang: the user is told, and has ways on.
+pub const START_PATIENCE: Duration = Duration::from_secs(60);
 /// The code of the failure the app names itself, after [`LOSS_LIMIT`] losses.
 pub const LOST_REPEATEDLY: &str = "local_service_lost_repeatedly";
 
@@ -138,6 +140,8 @@ pub enum State {
         run: Run,
         progress: Progress,
         after: Option<Loss>,
+        /// It has been at this for [`START_PATIENCE`].
+        long: bool,
     },
     Held {
         run: Run,
@@ -197,6 +201,8 @@ pub enum Event {
     Launch,
     Backend(Run, Fact),
     User(Action),
+    /// Nothing but time has passed ([`Lifecycle::due`]).
+    Look,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,6 +225,9 @@ pub struct Lifecycle {
     last: Run,
     /// When the backend was lost, within the window.
     losses: Vec<Duration>,
+    /// The time of the present step, and of the last one that brought the start on.
+    now: Duration,
+    moved: Duration,
 }
 
 impl Default for Lifecycle {
@@ -229,9 +238,12 @@ impl Default for Lifecycle {
                 run: Run(0),
                 progress: Progress::Launching,
                 after: None,
+                long: false,
             },
             last: Run(0),
             losses: Vec::new(),
+            now: Duration::ZERO,
+            moved: Duration::ZERO,
         }
     }
 }
@@ -241,13 +253,27 @@ impl Lifecycle {
         &self.state
     }
 
+    /// When time itself is the next event.
+    pub fn due(&self) -> Option<Duration> {
+        matches!(self.state, State::Starting { long: false, .. }).then(|| self.moved + START_PATIENCE)
+    }
+
     /// Takes one event, `at` a time that never goes back, and returns what to do, in order.
     pub fn step(&mut self, at: Duration, event: Event) -> Vec<Effect> {
+        self.now = at;
         match event {
             Event::Launch => self.start(None),
             Event::User(action) => self.user(action),
             Event::Backend(run, fact) if Some(run) == self.run() => self.backend(at, run, fact),
             Event::Backend(..) => vec![],
+            Event::Look => {
+                if self.due().is_some_and(|due| due <= at)
+                    && let State::Starting { long, .. } = &mut self.state
+                {
+                    *long = true;
+                }
+                vec![]
+            }
         }
     }
 
@@ -265,7 +291,9 @@ impl Lifecycle {
             run: self.last,
             progress: Progress::Launching,
             after,
+            long: false,
         };
+        self.moved = self.now;
         vec![Effect::Start(self.last)]
     }
 
@@ -377,7 +405,10 @@ impl Lifecycle {
         }
         match (fact, &mut self.state) {
             (Fact::QuitRisk(risk), State::Running { quitting: Some(quitting), .. }) => *quitting = Quitting::Confirming(risk),
-            (Fact::Progress(now), State::Starting { progress, .. }) => *progress = now,
+            (Fact::Progress(now), State::Starting { progress, long, .. }) => {
+                (*progress, *long) = (now, false);
+                self.moved = at;
+            }
             (Fact::Held(held), State::Starting { .. }) => {
                 self.state = State::Held {
                     run,

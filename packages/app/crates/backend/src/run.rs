@@ -368,7 +368,7 @@ fn open(listen: &str, channel: &Arc<Channel>, tell: &Tell) -> Result<(), Failure
         (Some(name), Some(value)) => Some((name.to_owned(), value.to_owned())),
         _ => None,
     };
-    tell(Report::Connected(Connection::new(listen, session, channel.clone())));
+    tell(Report::Connected(Connection::of_owner(listen, session, channel.clone())));
     tell(Report::Fact(Fact::Ready));
     Ok(())
 }

@@ -3,16 +3,16 @@
 //! app, whatever number of windows shows it: how the app gets in, and once it
 //! is in, the [`Server`] of those windows' pages.
 
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, SendError, channel};
 use std::thread;
 
 use devryan_app_backend::{Address, Connection, Person, connect};
-use devryan_app_lifecycle::{Access, Gate};
+use devryan_app_lifecycle::{Access, Gate, Refusal};
 use devryan_app_ui::sign_in::{Door, Form};
 use serde_json::Value;
 
 use crate::page::Wake;
-use crate::server::Server;
+use crate::server::{Server, Whose};
 
 /// The id of this machine's own server.
 pub const LOCAL: &str = "local";
@@ -56,6 +56,18 @@ impl Hosts {
 /// What a server said, and the way to it if there was none yet.
 type Came = (Option<Connection>, Access);
 
+/// What an answer changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heard {
+    Nothing,
+    /// What the door says.
+    Door,
+    /// The user is in: [`Guest::server`].
+    Came,
+    /// The user was in and is not any more.
+    Gone,
+}
+
 /// The app at one server's door.
 #[derive(Default)]
 pub struct Guest {
@@ -66,6 +78,8 @@ pub struct Guest {
     /// While a person signs in: what the server asked for.
     signing_in: Option<Gate>,
     wrong: bool,
+    /// The user was in, and the session is over.
+    ended: bool,
     pub form: Form,
     coming: Option<Receiver<Came>>,
     server: Option<Server>,
@@ -78,8 +92,8 @@ impl Guest {
             connection: Some(connection),
             ..Self::default()
         };
-        if guest.connection.as_ref().is_some_and(Connection::signed_in) {
-            guest.take((None, Access::Granted), wake);
+        if let Some(owner) = guest.connection.as_ref().and_then(Connection::owner).map(str::to_owned) {
+            guest.take((None, Access::Granted(owner)), wake);
         } else {
             guest.knock(wake);
         }
@@ -95,8 +109,27 @@ impl Guest {
         guest
     }
 
-    pub fn host(&self) -> Option<&Host> {
-        self.host.as_ref()
+    /// Whether it is the door of `host`: a name may have been given to another address since.
+    pub fn is_at(&self, host: &Host) -> bool {
+        self.host.as_ref().is_some_and(|own| own.address == host.address)
+    }
+
+    /// The user calls it something else now.
+    pub fn rename(&mut self, label: &str) {
+        if let Some(host) = &mut self.host {
+            host.label = label.into();
+        }
+    }
+
+    pub fn connection(&self) -> Option<&Connection> {
+        self.connection.as_ref()
+    }
+
+    /// The server is not the user's any more: what is theirs there ends too.
+    pub fn part(self) {
+        if let (Some(connection), true) = (self.connection, self.server.is_some()) {
+            thread::spawn(move || connection.sign_out());
+        }
     }
 
     /// The server, once it has let the user in.
@@ -125,7 +158,7 @@ impl Guest {
                 }
                 Err(refusal) => (None, Access::Refused(refusal)),
             },
-            (None, None) => (None, Access::Refused(devryan_app_lifecycle::Refusal::Unreachable)),
+            (None, None) => (None, Access::Refused(Refusal::Unreachable)),
         });
     }
 
@@ -149,7 +182,13 @@ impl Guest {
             return;
         };
         if self.coming.is_none() {
-            self.ask(wake, move || (None, connection.sign_in(person)));
+            self.ask(wake, move || {
+                let connection = connection.anew();
+                match connection.sign_in(person) {
+                    Access::Granted(person) => (Some(connection), Access::Granted(person)),
+                    access => (None, access),
+                }
+            });
             self.signing_in = Some(gate);
         }
     }
@@ -158,28 +197,55 @@ impl Guest {
         if self.coming.is_some() {
             return;
         }
-        let (tell, coming) = channel();
-        self.coming = Some(coming);
         self.access = None;
         self.wrong = false;
+        self.start(wake, question);
+    }
+
+    fn start(&mut self, wake: &Wake, question: impl FnOnce() -> Came + Send + 'static) {
+        let (tell, coming) = channel();
+        self.coming = Some(coming);
         let wake = wake.clone();
         thread::spawn(move || {
-            let _ = tell.send(question());
+            // Nobody waits any more: a session that came of it is nobody's.
+            if let Err(SendError((Some(connection), Access::Granted(_)))) = tell.send(question()) {
+                connection.sign_out();
+            }
             wake();
         });
     }
 
-    /// Takes the server's answer; true when there was one.
-    pub fn poll(&mut self, wake: &Wake) -> bool {
-        let Some(Ok(came)) = self.coming.as_ref().map(Receiver::try_recv) else {
-            return false;
-        };
-        self.coming = None;
-        self.take(came, wake);
-        true
+    /// Takes the server's answer. While the user is in, a refused request makes it ask whether they still are.
+    pub fn poll(&mut self, wake: &Wake) -> Heard {
+        if let Some(Ok(came)) = self.coming.as_ref().map(Receiver::try_recv) {
+            self.coming = None;
+            return self.take(came, wake);
+        }
+        if let (Some(server), None) = (&self.server, &self.coming)
+            && server.connection().was_refused()
+        {
+            let connection = server.connection().clone();
+            self.start(wake, move || (None, connection.access()));
+        }
+        Heard::Nothing
     }
 
-    fn take(&mut self, (connection, access): Came, wake: &Wake) {
+    fn take(&mut self, (connection, access): Came, wake: &Wake) -> Heard {
+        if self.server.is_some() {
+            let same = |person: &String| self.server.as_ref().is_some_and(|server| server.whose().person == *person);
+            match &access {
+                Access::Granted(person) if same(person) => return Heard::Nothing,
+                // A server that is away has ended nothing: the stream tries on, and is refused when it is back.
+                Access::Refused(Refusal::Unreachable) => return Heard::Nothing,
+                Access::Granted(_) => {}
+                _ => {
+                    self.server = None;
+                    self.ended = true;
+                    self.access = Some(access);
+                    return Heard::Gone;
+                }
+            }
+        }
         self.connection = connection.or(self.connection.take());
         let asked = self.signing_in.take();
         self.access = Some(match (access, asked) {
@@ -190,15 +256,29 @@ impl Guest {
             }
             (access, _) => access,
         });
-        if self.access == Some(Access::Granted) {
-            self.server = self.connection.clone().map(|connection| Server::new(connection, wake.clone()));
-        }
+        let (Some(Access::Granted(person)), Some(connection)) = (&self.access, &self.connection) else {
+            return Heard::Door;
+        };
+        let whose = Whose {
+            host: self.host.as_ref().map_or(LOCAL.into(), |host| host.id.clone()),
+            address: self.host.as_ref().map(|host| host.address.clone()),
+            person: person.clone(),
+        };
+        self.server = Some(Server::new(connection.clone(), whose, wake.clone()));
+        self.ended = false;
+        Heard::Came
     }
 
-    pub fn door<'a>(&'a self, id: &'a str) -> Door<'a> {
+    /// `by_link`: the window is at it because of a link from outside.
+    pub fn door<'a>(&'a self, id: &'a str, by_link: bool) -> Door<'a> {
+        let address = self.host.as_ref().map(|host| &host.address);
         Door {
             id,
             label: self.host.as_ref().map(|host| host.label.as_str()),
+            address: address.map(Address::as_str),
+            open: address.is_some_and(Address::is_open),
+            by_link,
+            ended: self.ended,
             access: self.access.as_ref(),
             signing_in: self.signing_in.as_ref(),
             wrong: self.wrong,

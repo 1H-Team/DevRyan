@@ -81,13 +81,25 @@ pub fn described(failure: &Failure) -> String {
 /// The screen for `state`; `None` while the app runs and its page has the window.
 pub fn view<S: 'static>(state: &State, copied: Copied, theme: &Theme, cx: &Cx<S>, ask: Ask<S>) -> Option<El> {
     let content = match state {
-        State::Starting { progress, after, .. } => {
+        State::Starting { progress, after, long, .. } => {
             let words = status(progress);
             let words = waiting(theme, &after.map_or(words.to_owned(), |loss| format!("{} {words}", lost(loss))));
             match progress {
                 Progress::PreviousStays => {
                     let quit = act(theme, "quit", "Quit DevRyan", Kind::Outline, ask, Request::Act(Action::Quit));
                     col().items_center().gap(16.0).child(words).child(quit)
+                }
+                // No Retry: it would interrupt a long copy of the user's data, as Quit does. The next start throws a half
+                // copy away and makes a new one (`discardCandidate` in runtime-bundle.js).
+                _ if *long => {
+                    let advice = paragraph(
+                        "This is taking longer than usual. With a lot of data it can take several minutes, and waiting is safe. Quitting interrupts it, and DevRyan begins again at the next start.",
+                        theme.muted.into(),
+                    );
+                    let quit = act(theme, "quit", "Quit DevRyan", Kind::Outline, ask, Request::Act(Action::Quit));
+                    let ways = row().wrap().justify_center().gap(8.0).children([copy(theme, copied, ask), quit]);
+                    let advice = advice.key("long").role("alert");
+                    col().items_center().gap(16.0).child(words).child(advice).child(ways)
                 }
                 _ => words,
             }

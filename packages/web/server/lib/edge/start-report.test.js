@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describeStartupCode } from '@devryan/shared-runtime/startup-diagnostics.js';
 
 let dir;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devryan-start-report-')); });
@@ -46,6 +47,12 @@ describe('the start report', () => {
         message: 'DevRyan found a saved record that refers to a deleted session or message, so it did not start. Record: tasks/targets/one. Install the latest DevRyan update. Your existing data has not been reset.',
       }]);
     }
+  });
+
+  it('says what a person can do about a start their own files prevent', () => {
+    const { lines } = run(`throw Object.assign(new Error('native_skill_too_large: /Users/someone/x'), { code: 'native_skill_too_large' });`);
+    expect(lines).toEqual([{ event: 'failed', code: 'native_skill_too_large', message: describeStartupCode('native_skill_too_large') }]);
+    expect(lines[0].message).toContain('Make it smaller or remove it');
   });
 
   it('names an error without a code, and reports nothing after the ready line', () => {

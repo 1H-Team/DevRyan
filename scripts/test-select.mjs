@@ -60,6 +60,8 @@ export const TREE_READERS = Object.freeze([
   Object.freeze({ prefix: 'packages/harness-runtime/native/ledger-core/', tests: Object.freeze(['scripts/build-ledger-core.test.mjs']) }),
   Object.freeze({ prefix: 'packages/harness-runtime/native/ledger/', tests: Object.freeze(['scripts/build-ledger-native.test.mjs']) }),
   Object.freeze({ prefix: 'packages/native/', tests: Object.freeze(['scripts/check-native.test.mjs']) }),
+  // Reads the command that runs the app's session test, which no lane runs.
+  Object.freeze({ prefix: 'packages/app/DOCUMENTATION.md', tests: Object.freeze(['scripts/test-suite-contract.test.mjs']) }),
 ]);
 /**
  * Script tests only the full suite runs (`validate:full`, `test:full`, CI's

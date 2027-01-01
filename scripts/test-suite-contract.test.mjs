@@ -211,12 +211,13 @@ describe('full test-suite contract', () => {
       'packages/ui/',
       'packages/web/',
     ];
-    // The app's test of a real window needs the app's own Rust workspace built and a Mac's screen:
-    // the App workflow runs it, no lane of ci.yml does.
-    const appWindowTest = 'packages/app/qa/window.test.mjs';
-    assert.deepEqual(allTests.filter((file) => file.startsWith('packages/app/')), [appWindowTest]);
-    assert.ok(readFileSync(path.join(repositoryRoot, '.github/workflows/app.yml'), 'utf8').includes(`node --test ${appWindowTest}`));
-    const uncovered = allTests.filter((file) => file !== appWindowTest && !fullGateRoots.some((root) => file.startsWith(root)));
+    // The app's tests of a real window need the app's own Rust workspace built and a Mac's screen:
+    // the App workflow runs one, no lane of ci.yml does. The other also needs the native runtime
+    // and is run by hand, by the command its document gives.
+    const appWindowTests = { 'packages/app/qa/sessions.test.mjs': 'packages/app/DOCUMENTATION.md', 'packages/app/qa/window.test.mjs': '.github/workflows/app.yml' };
+    assert.deepEqual(allTests.filter((file) => file.startsWith('packages/app/')).sort(), Object.keys(appWindowTests));
+    for (const [file, where] of Object.entries(appWindowTests)) assert.ok(readFileSync(path.join(repositoryRoot, where), 'utf8').includes(`node --test ${file}`), file);
+    const uncovered = allTests.filter((file) => !(file in appWindowTests) && !fullGateRoots.some((root) => file.startsWith(root)));
     assert.deepEqual(uncovered, []);
 
     const scriptTests = new Set(discoverScriptTestFiles(repositoryRoot));
