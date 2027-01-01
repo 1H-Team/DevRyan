@@ -6,18 +6,20 @@ import {afterAll,expect,test} from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {Context,Effect,Layer,Schema} from 'effect';
+import {Context,Deferred,Effect,Layer,Schema} from 'effect';
 import {LayerNode} from '@opencode/util/effect/layer-node';
 import {Global} from '@opencode/util/global';
 import {Bus} from '@opencode/core/bus';
 import {Database} from '@opencode/core/database/database';
 import {Instance} from '@opencode/core/instance/service';
+import {LocationServiceMap} from '@opencode/core/location-service-map';
 import {Project} from '@opencode/core/project';
 import {SessionEvent} from '@opencode/core/session/event';
 import {SessionExecution} from '@opencode/core/session/execution';
 import {SessionInbox} from '@opencode/core/session/inbox';
 import {SessionMessage} from '@opencode/core/session/message';
 import {SessionProjector} from '@opencode/core/session/projector';
+import {SessionRestart} from '@opencode/core/session/execution/restart';
 import {SessionRunner} from '@opencode/core/session/runner/index';
 import {SessionSchema} from '@opencode/core/session/schema';
 import {SessionStore} from '@opencode/core/session/store';
@@ -78,8 +80,9 @@ const boot=(root:string)=>Effect.gen(function*(){
     return {...database,db:new Proxy(database.db,{get:(target,key)=>{const value:unknown=key==='$client'?watched:Reflect.get(target,key);return typeof value==='function'&&key!=='$client'?value.bind(target):value;}})};
   })).pipe(Layer.provide(layer));
   const services=Context.makeUnsafe<Instance.Services>(new Map(Context.make(SessionRunner.Service,runner).mapUnsafe));
-  const layer=LayerNode.compile(LayerNode.group([Bus.node,Database.node,Project.node,SessionProjector.node,SessionStore.node,SessionInbox.node,SessionExecution.node]),{replacements:[
+  const layer=LayerNode.compile(LayerNode.group([Bus.node,Database.node,Project.node,SessionProjector.node,SessionStore.node,SessionInbox.node,SessionExecution.node,SessionRestart.node]),{replacements:[
     Global.node.replace(Global.layerWith({home:root,data:root,cache:root,config:root,state:root,tmp:root,bin:root,log:root,repos:root})),
+    LocationServiceMap.node.mock({get:()=>Layer.unwrap(Effect.die('no location here'))}),
     Instance.node.replace(Layer.succeed(Instance.Service,Instance.Service.of({provide:()=>effect=>effect.pipe(Effect.provideContext(services))}))),
     Database.node.replace(Database.configured({path:path.join(root,'native.db')}).mapLayer(layer=>gates.captureDatabase(beforeStart(layer)))),
     // The product's bus: observers of a published event, and through them a parent waiting for its child.
@@ -108,7 +111,7 @@ const boot=(root:string)=>Effect.gen(function*(){
   const count=(operation:string)=>operations.filter(value=>value===operation).length;
   const settled=execution.awaitIdle(sessionID).pipe(Effect.timeout('5 seconds'),Effect.orDie);
   if(!core)throw Error('core execution missing');
-  return {gates,control,operations,deferred,drains,steps,authorized,asked,stepped,execution,core,inbox:owned,sql,enqueue,row,started,told,failures,bus,created,queuedWakes,count,settled,
+  return {restart:Context.get(context,SessionRestart.Service),gates,control,operations,deferred,drains,steps,authorized,asked,stepped,execution,core,inbox:owned,sql,enqueue,row,started,told,failures,bus,created,queuedWakes,count,settled,
     pending:owned.list(sessionID).pipe(Effect.map(items=>items.map((item):string=>item.id))),
     admitted:()=>({claim:count('store.claim'),drain:count('runner.drain')})};
 });
@@ -411,7 +414,8 @@ test('after a crash a subagent\'s claim no longer refuses the next prompt, and t
     yield* h.sql.unsafe('UPDATE session_v2 SET time_suspended=1').pipe(Effect.orDie);
   }));
   await lifetime(root,h=>Effect.gen(function*(){
-    yield* h.gates.controls.releaseAbandonedChildClaims;
+    // What the engine runs at its start; core's own restart behind it stays refused.
+    h.control.refuse='restart.resume';yield* Effect.exit(h.restart.resumeSuspendedSessions);h.control.refuse=undefined;expect(h.drains).toEqual([]);
     expect(yield* claims(h)).toEqual([[sessionID,true],[child,false]]);
     expect(yield* idle(h)).toBe('native_queued_input_blocked');
     yield* h.sql.unsafe('UPDATE session_v2 SET time_suspended=NULL WHERE id=?',[sessionID]).pipe(Effect.orDie);
@@ -420,3 +424,14 @@ test('after a crash a subagent\'s claim no longer refuses the next prompt, and t
     expect(yield* idle(h)).toBe('native_queued_input_blocked');
   }));
 });
+check('a subagent that is running keeps its claim',h=>Effect.gen(function*(){
+  const child=SessionSchema.ID.make('ses_doorbell_child'),running=yield* Deferred.make<void>(),finish=yield* Deferred.make<void>();
+  const claimed=h.sql.unsafe<{claimed:number}>('SELECT time_suspended IS NOT NULL AS claimed FROM session_v2 WHERE id=?',[child]).pipe(Effect.orDie,Effect.map(rows=>Boolean(rows[0]?.claimed)));
+  yield* h.bus.publish(SessionEvent.Created,Schema.decodeUnknownSync(SessionEvent.Created.data)({...h.created,sessionID:child,parentID:sessionID,slug:'child'}));
+  h.control.duringDrain=Deferred.succeed(running,undefined).pipe(Effect.andThen(Deferred.await(finish)));
+  yield* h.execution.wake(child);yield* Deferred.await(running).pipe(Effect.timeout('5 seconds'));
+  yield* h.gates.controls.releaseAbandonedChildClaims;
+  expect(yield* claimed).toBe(true);
+  yield* Deferred.succeed(finish,undefined);yield* h.execution.awaitIdle(child).pipe(Effect.timeout('5 seconds'));
+  expect(yield* claimed).toBe(false);
+}));
