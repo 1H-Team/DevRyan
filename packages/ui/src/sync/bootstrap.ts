@@ -11,9 +11,9 @@ import type { GlobalState, State } from "./types"
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const QUESTION_PARTIAL_HEADER = "x-devryan-question-partial"
 
-const PROJECT_LEFT_OUT = "native_project_left_out"
 /** The server runs, but this project is not open because of something in its own files. */
-class ProjectLeftOutError extends Error {}
+const PROJECT_LEFT_OUT = "native_project_left_out"
+const isProjectLeftOut = (error: unknown) => (error as { code?: unknown } | undefined)?.code === PROJECT_LEFT_OUT
 
 /**
  * SDK returns `{ data, error, response }` without throwing on non-2xx.
@@ -33,7 +33,7 @@ function unwrap<T>(
     const message = body?.message !== undefined ? String(body.message)
       : typeof body?.error === "string" ? body.error : String(rawError)
     // Written for the person; the name of the request would only confuse.
-    const err = body?.code === PROJECT_LEFT_OUT ? new ProjectLeftOutError(message)
+    const err = isProjectLeftOut(body) ? Object.assign(new Error(message), { code: PROJECT_LEFT_OUT })
       : new Error(`${name} failed${status ? ` (${status})` : ""}: ${message}`)
     if (status !== undefined) {
       ;(err as Error & { status?: number }).status = status
@@ -275,7 +275,7 @@ export async function bootstrapDirectory(input: {
 
   // Nothing of a project that is not open can be loaded, and trying again changes nothing. The app goes on
   // without it, so that its person can read why (OpenCodeProfileNotices) and use or add another project.
-  if (phase1Errors.some((error) => error instanceof ProjectLeftOutError)) {
+  if (phase1Errors.some(isProjectLeftOut)) {
     await sessions
     set({ status: "complete", bootstrapError: undefined, sessionListStatus: "ready", sessionListError: undefined })
     return

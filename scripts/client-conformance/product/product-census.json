@@ -1291,6 +1291,7 @@
     {
       "file": "packages/ui/src/sync/bootstrap-session-list.test.ts",
       "tests": [
+        "a project that is not open does not hold the app back; any other refusal does",
         "does not resurrect a guarded provider retry from the bootstrap status snapshot",
         "exposes critical failure instead of leaving preparing directory without a Retry error",
         "late responses from a cancelled directory cannot finish or replace state",
