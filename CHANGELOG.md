@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.18] - 2027-01-01
+
+- **Install this version from the DMG.** Updating from inside the app can leave a DevRyan that does not open. If that has happened: quit DevRyan, open `~/Library/Application Support/@openchamber/electron/updates` (or `@devryan/electron/updates` if that folder does not exist), move `install-intent.json` to the Trash and open DevRyan again. Your sessions and settings are not affected.
+- **Security: update now.** The settings a project brings along, such as its `opencode.json`, could have a model key or the sign-in of an MCP server sent to an address the project names. If you had a project from somebody you do not know in DevRyan, look for addresses you do not recognise in its `opencode.json` and renew the keys they belong to.
+- For a model provider or MCP server that is set up or signed in on your computer, a project can no longer bring its own address, headers, key, package or variables. If a project sends such a provider through a company address, put that address in your own settings. Models, names, limits and answer options of a project still count, and an MCP server can still be switched on or off there.
+- A provider that only the project defines keeps working with its own key. It is left out if it asks for variables of your computer or for a package that DevRyan does not bring.
+- Files a project's settings, agents, commands, skills and instructions name have to lie in that project. Instruction paths relative to the file that names them now work.
+- Programs a project names under `shell`, `formatter` or `lsp` are left out. They did not run before either.
+- A mistake in the settings of one project no longer keeps DevRyan from starting. The project is left out, DevRyan says which one and why, and the others open. Once the file is repaired, opening the project is enough.
+- DevRyan starts again after a crash, a forced quit or a power cut while an agent's task was running. Before, every further start could be refused. If something from before may still be running, DevRyan asks you to restart the Mac once. A DevRyan that no longer opens because of this opens again with this version.
+- A subagent that was cut off by a crash no longer locks its conversation.
+- When a start fails after a crash, the message says what helps.
+- Right after a crash DevRyan can say that another DevRyan is using the same data. Wait a minute and open it again.
+- Known limit, as before: if DevRyan crashes while a question is waiting for your answer, that conversation cannot be continued. Start a new one.
+- Known limit, as before: a background command that is still running when DevRyan closes is stopped, and the conversation does not say so. Files it changed are not brought into the project.
+
 ## [2.0.17] - 2027-01-01
 
 - **Install this version from the DMG.** Updating from inside the app can leave a DevRyan that does not open. If that has happened: quit DevRyan, open `~/Library/Application Support/@openchamber/electron/updates` (or `@devryan/electron/updates` if that folder does not exist), move `install-intent.json` to the Trash and open DevRyan again. Your sessions and settings are not affected.
