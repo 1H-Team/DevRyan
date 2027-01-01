@@ -4,12 +4,42 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.17] - 2027-01-01
+
+- **Install this version from the DMG.** Updating from inside the app can leave a DevRyan that does not open. If that has happened: quit DevRyan, open `~/Library/Application Support/@openchamber/electron/updates` (or `@devryan/electron/updates` if that folder does not exist), move `install-intent.json` to the Trash and open DevRyan again. Your sessions and settings are not affected.
+- **Security: update soon if people with limited access use your DevRyan.** A signed-in person could get past the limits of their account: see folders and Git views of other open projects, take over another person's session, see and stop other people's managed tasks, and in the worst case run commands on the computer DevRyan runs on. This was not possible without signing in.
+- Tell the agent when a command it runs in the background has ended: while it still answers, after its answer, and after a restart. If you pressed Stop, nothing starts again; the notice goes along with your next message, and that message is the one answered.
+- Keep the files of a running command when you send another message. If a command was still working when you wrote again, or used Steer, what it had changed could be dropped. Its files now arrive in the project when it ends, also after a message in Plan mode.
+- When the files of an ended command cannot be brought into the project, say why instead of an error that ended in "undefined".
+- Two commands that changed the same words of a file no longer leave a mixture of both: the text that arrived first stays, the file is named, and the agent is told to read it again and repeat the edit. Changes to different places of a file are still brought together.
+- Scheduled tasks run again after DevRyan was restarted. Before, a repeating task ended with an error each time and a one-time task failed once and was switched off. A task that cannot start yet, for example because OpenCode is not ready, now stays due, says what it is waiting for and runs once when it can. A one-time task that was switched off by this error stays off: give it a new time and switch it on again.
+- When you move a one-time scheduled task to a later time, it now runs at the new time. Before, it still ran at the old time and never at the new one.
+- Saving a scheduled task from a window that was opened before its run no longer makes it run a second time.
+- A scheduled task whose command no longer exists now says so and does not run. Before, the command was sent to the model as plain text.
+- DevRyan did not start with many projects: from about 13, or from about 7 with many skills of your own. It now opens up to 200. If there are more, or they do not fit, DevRyan starts without the rest and says so. A project that is not open keeps its sessions and its scheduled tasks; the one you had open last stays open. When large skills, agents or instruction files prevent a start, the message now says what to do.
+- Opening something in a project that had been removed, or through another spelling of its path such as a symbolic link, could stop OpenCode for up to half a minute.
+- After a restart in the first second, DevRyan no longer noticed when OpenCode stopped.
+- With a connected Claude account and several projects, a start could fail, and some projects had no Claude models. DevRyan now asks Claude Code once for all projects.
 - Fix the local server not shutting down properly when the terminal or program that read its log is gone.
 - Terminal: keep about 10,000 lines to scroll back through instead of a few hundred.
 - Terminal: after a dropped connection or a reopened page, show what was missed once, with the program's screen as it was. The last output and the exit code of a program that ended while you were away stay readable for 30 minutes.
 - Terminal: a window that stops reading no longer slows the program down or fills the server's memory.
 - Terminal: a new window size reaches the program in order with what you type.
 - Keep a copy of the desktop app's drafts, queued messages, pinned sessions and shortcuts in the data folder of the DevRyan server the app is connected to, so that a later version of the app can take them over. Nothing reads the copy yet.
+- Quitting DevRyan no longer takes up to 10 seconds now and then. The window's own reconnect, or a preview page with live reload, could hold the server open.
+- Fix an internal error that could restart the local runtime while DevRyan was starting, which made a start much slower, or cut its orderly shutdown short while you quit.
+- A server told to stop with a single signal could keep running without its runtime when closing that runtime failed once. It now tries once more and ends in order.
+- Show a repository's status, diffs and history with Git's built-in tools only: external diff tools, text conversions and file system monitors are no longer used for these views. Git filters, such as Git LFS, still run, and so do hooks when you change something.
+- In a partial clone, say when a diff, the history or a commit needs files that are not on this computer, instead of loading them while you look. Opening the commit in a terminal loads them.
+- Leave environment files out of folder diffs and commit message suggestions for people with limited access.
+- People with limited access see the Git changes, history, commits and worktree operations of their own projects, also when a project is a folder of a larger repository.
+- For people with limited access, a repository has to lie completely in its project. One that uses another repository's data, such as a clone made with `git clone --shared`, is refused with a message.
+- Show the new link itself in the diff of a symbolic link to a folder.
+- Say when a file is too large to show its changes.
+- Git views show the server's reason when they cannot be loaded.
+- Git settings: list a saved sign-in only when it names a user.
+- Git status: count a new symbolic link as one changed line, as Git does.
+- An `/api` or `/auth` address typed into the browser's address bar is no longer answered. Pages, links, downloads and previews of the app work as before, and so do command-line clients.
 
 ## [2.0.16] - 2026-12-22
 
