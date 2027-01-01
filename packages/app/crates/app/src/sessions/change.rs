@@ -454,3 +454,30 @@ fn a_server_saved_at_another_address_is_left_at_once() {
     window.waits("NewOne");
     assert_eq!(new.count("old"), 0);
 }
+
+/// The server knows the owner by the id of their account when its accounts are switched off.
+#[test]
+fn the_owner_is_one_person_whatever_the_server_calls_them() {
+    let (first, second) = (Devryan::with("/one", "Alpha"), Devryan::with("/one", "Alpha"));
+    let starts = |window: &mut Window, server: &Devryan| {
+        let connection = Connection::owned(&server.address, "s", "the-owners-account").unwrap();
+        window.tell(Report::Connected(connection));
+        window.tell(Report::Fact(Fact::Ready));
+    };
+    first.fussy.store(true, SeqCst);
+    let mut window = Window::open(Arc::default());
+    starts(&mut window, &first);
+    window.waits("Alpha");
+    window.opens("ses_Alpha");
+    window.until("the question whether the session holds", |_| first.count("GET /auth/session") > 1);
+    window.never("Sign in to DevRyan");
+    assert_eq!(window.current().as_deref(), Some("ses_Alpha"));
+    assert_eq!(first.count("/api/global/event"), 1, "it was taken for a new session");
+
+    second.slow.store(true, SeqCst);
+    window.tell(Report::Fact(Fact::Lost(Loss::Server)));
+    starts(&mut window, &second);
+    window.waits("Alpha");
+    assert_eq!(window.current().as_deref(), Some("ses_Alpha"));
+    second.slow.store(false, SeqCst);
+}

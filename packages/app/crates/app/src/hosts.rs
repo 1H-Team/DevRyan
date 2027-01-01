@@ -6,7 +6,7 @@
 use std::sync::mpsc::{Receiver, SendError, channel};
 use std::thread;
 
-use devryan_app_backend::{Address, Connection, OWNER, Person, connect};
+use devryan_app_backend::{Address, Connection, Person, connect};
 use devryan_app_lifecycle::{Access, Gate, Refusal};
 use devryan_app_ui::sign_in::{Door, Form};
 use serde_json::Value;
@@ -92,8 +92,8 @@ impl Guest {
             connection: Some(connection),
             ..Self::default()
         };
-        if guest.connection.as_ref().is_some_and(Connection::signed_in) {
-            guest.take((None, Access::Granted(OWNER.into())), wake);
+        if let Some(owner) = guest.connection.as_ref().and_then(Connection::owner).map(str::to_owned) {
+            guest.take((None, Access::Granted(owner)), wake);
         } else {
             guest.knock(wake);
         }

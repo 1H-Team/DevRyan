@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use devryan_app_lifecycle::Failure;
+use devryan_app_lifecycle::{Access, Failure};
 use serde_json::Value;
 use ureq::config::ConfigBuilder;
 use ureq::typestate::AgentScope;
@@ -77,6 +77,8 @@ pub struct Connection {
     session: Arc<Session>,
     /// How long the event stream may say nothing.
     silence: Duration,
+    /// Whose the session it was made with is, by the server's id for them.
+    owner: Option<String>,
     /// Only to the server this app started.
     channel: Option<Arc<Channel>>,
 }
@@ -106,8 +108,22 @@ impl Connection {
                 ..Session::default()
             }),
             silence: EVENTS_SILENCE,
+            owner: None,
             channel: Some(channel),
         }
+    }
+
+    /// The same, knowing whose the session is. Only the server can say: the owner of this machine is `local-admin`
+    /// to a server that never had accounts, and the account's own id to one whose accounts are switched off or
+    /// cannot be reached. Blocks.
+    pub(crate) fn of_owner(listen: &str, session: Option<(String, String)>, channel: Arc<Channel>) -> Self {
+        let mut connection = Self::new(listen, session, channel);
+        if connection.signed_in()
+            && let Access::Granted(person) = connection.access()
+        {
+            connection.owner = Some(person);
+        }
+        connection
     }
 
     pub(crate) fn remote(agent: Agent, address: &Address) -> Self {
@@ -117,6 +133,7 @@ impl Connection {
             old: false,
             session: Arc::default(),
             silence: EVENTS_SILENCE,
+            owner: None,
             channel: None,
         }
     }
@@ -131,6 +148,7 @@ impl Connection {
     pub fn anew(&self) -> Self {
         Self {
             session: Arc::default(),
+            owner: None,
             ..self.clone()
         }
     }
@@ -171,12 +189,26 @@ impl Connection {
         let channel = Channel::over(stream)?;
         channel.close();
         let session = ("session".into(), "fixture".into());
-        Ok(Self::new("127.0.0.1:0", Some(session), Arc::new(channel)))
+        Ok(Self {
+            owner: Some(crate::OWNER.into()),
+            ..Self::new("127.0.0.1:0", Some(session), Arc::new(channel))
+        })
     }
 
     /// A connection to a test's own server at `listen`; every call over its channel succeeds.
     #[cfg(feature = "fixtures")]
     pub fn to(listen: &str) -> std::io::Result<Self> {
+        Self::with(listen, None)
+    }
+
+    /// The same, as a run makes it for the owner, with this session.
+    #[cfg(feature = "fixtures")]
+    pub fn owned(listen: &str, name: &str, value: &str) -> std::io::Result<Self> {
+        Self::with(listen, Some((name.into(), value.into())))
+    }
+
+    #[cfg(feature = "fixtures")]
+    fn with(listen: &str, session: Option<(String, String)>) -> std::io::Result<Self> {
         use std::io::{BufRead, BufReader, Write};
 
         struct Nobody;
@@ -197,7 +229,7 @@ impl Connection {
         });
         let reader = channel.clone();
         std::thread::spawn(move || reader.read(BufReader::new(ours), &mut Nobody));
-        Ok(Self::new(listen, None, channel))
+        Ok(Self::of_owner(listen, session, channel))
     }
 
     /// Tells the server whether a window of the app has the keyboard: it keeps quiet about what the user sees.
@@ -205,6 +237,11 @@ impl Connection {
         if let Some(channel) = &self.channel {
             channel.push("window.focused", focused.into());
         }
+    }
+
+    /// This machine's owner, if the server let them in with the session of this run.
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
     }
 
     /// Whether there is a session. The server may have ended it since: [`Self::access`] asks.

@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use devryan_app_backend::{Backend, Config, Connection, Report};
-use devryan_app_lifecycle::{Fact, Held, Loss, Progress};
+use devryan_app_lifecycle::{Access, Fact, Held, Loss, Progress};
 
 /// A launch secret of the server's: it has it, and no process shows it.
 const SECRET: &str = "made-up-launch-secret";
@@ -152,6 +152,29 @@ fn a_start_signs_the_owner_in_and_a_stop_leaves_nothing() {
     assert!(connection.get("/api/system/info").is_err());
     home.assert_empty();
     run.assert_over();
+}
+
+/// What the real server calls the owner, which decides whose a page is: the same at every start, and the same as
+/// when it is asked later. With accounts that work there is no owner's session: a person signs in.
+#[test]
+fn the_owner_has_the_name_the_server_gives_them() {
+    for (mode, name) in [
+        ("ok", "local-admin"),
+        ("accounts-off", "2b0c8f4e-5d1a-4c3b-9e7f-1a2b3c4d5e6f"),
+        ("accounts-away", "2b0c8f4e-5d1a-4c3b-9e7f-1a2b3c4d5e6f"),
+    ] {
+        let home = Home::new();
+        for _ in 0..2 {
+            let mut run = Run::start(home.config(mode));
+            assert_eq!(run.fact(), Fact::Ready, "{mode}");
+            let connection = run.connection.take().unwrap();
+            assert_eq!(connection.owner(), Some(name), "{mode}");
+            assert_eq!(connection.access(), Access::Granted(name.into()), "{mode}");
+            run.backend.stop();
+            assert_eq!(run.fact(), Fact::Ended, "{mode}");
+        }
+        home.assert_empty();
+    }
 }
 
 #[test]
