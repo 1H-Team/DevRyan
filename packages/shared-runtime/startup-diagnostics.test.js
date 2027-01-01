@@ -51,5 +51,7 @@ test('edge and ledger codes reach the copied diagnostics, and only their codes',
 test('a start that a person can repair is explained without its internal code', () => {
   for (const code of ['native_configuration_snapshot_too_large', 'native_skill_catalog_too_large', 'native_text_sources_too_large', 'native_configuration_sources_too_large'])
     expect(describeStartupCode(code)).toMatch(/^(?!.*native_)[A-Z].*then try again\. Your existing data has not been reset\.$/);
+  for (const code of ['bundle_restart_required', 'bundle_execution_unsettled', 'bundle_task_unsettled', 'bundle_upgrade_owner_active', 'bundle_reboot_recovery_changed'])
+    expect(describeStartupCode(code)).toMatch(/^(?!.*bundle_)[A-Z].*(?:[Rr]estart your Mac|then try again).*\. Your existing data has not been reset\.$/);
   for (const other of ['native_process_failed', 'toString', undefined, 7]) expect(describeStartupCode(other)).toBeUndefined();
 });

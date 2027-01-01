@@ -76,8 +76,30 @@ const ownSettings = {
   native_process_boot_timeout: 'OpenCode did not start in time. Close other programs that keep this computer busy, then try again.',
 };
 
+// A start after a run that did not end by itself: a crash, a forced quit, a power cut.
+const UNFINISHED = 'Work from the last run could not be closed. Try again. If this message stays, restart your Mac, then open DevRyan.';
+const DAMAGED = 'A file that DevRyan saved in the last run is damaged or incomplete. Install the latest DevRyan, then try again. If this message stays, copy the diagnostics and report it.';
+const afterCrash = {
+  bundle_restart_required: 'DevRyan did not end normally, and a command it had started may still be running. Restart your Mac, then open DevRyan.',
+  bundle_upgrade_owner_active: 'Another DevRyan is using the same data. Quit it, then try again.',
+  bundle_execution_unsettled: UNFINISHED,
+  bundle_task_unsettled: UNFINISHED,
+  migration_revert_pending: UNFINISHED,
+  bundle_execution_path_unknown: UNFINISHED,
+  bundle_reboot_identity_unavailable: UNFINISHED,
+  bundle_reboot_recovery_changed: 'The saved work changed after the recovery was prepared. Prepare it once more, then restart your Mac.',
+  bundle_materialization_pending: DAMAGED,
+  bundle_harness_layout_invalid: DAMAGED,
+  bundle_harness_record_invalid: DAMAGED,
+  bundle_task_ledger_invalid: DAMAGED,
+  bundle_document_invalid: DAMAGED,
+};
+
 /** The sentence for a startup code that a person can act on, or undefined. */
-export const describeStartupCode = code => typeof code === 'string' && Object.hasOwn(ownSettings, code) ? `${ownSettings[code]} ${KEPT}` : undefined;
+export const describeStartupCode = code => {
+  const text = [ownSettings, afterCrash].find(table => typeof code === 'string' && Object.hasOwn(table, code))?.[code];
+  return text && `${text} ${KEPT}`;
+};
 
 export function describeArtifactFailure(value) {
   const diagnostic = parseArtifactDiagnostic(value);

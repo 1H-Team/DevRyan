@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { createDiagnosticSanitizer } from '@devryan/harness-runtime/lib/sanitizer.js';
 import { isLaunchSecret } from '@devryan/shared-runtime/lib/launch-secret-names.js';
-import { artifactDiagnostic, describeArtifactFailure, describeReferenceFailure } from '@devryan/shared-runtime/startup-diagnostics.js';
+import { artifactDiagnostic, describeArtifactFailure, describeReferenceFailure, describeStartupCode } from '@devryan/shared-runtime/startup-diagnostics.js';
 import { hasShell } from './previous-server.js';
 
 const READY_FD = 4;
@@ -32,11 +32,11 @@ export function openStartReport({ env = process.env, fd = READY_FD, events = pro
 
 export const reportStartPhase = (phase) => send({ event: 'phase', phase });
 
-/** What the user reads: a runtime that does not verify and a record without its session have words of their own. */
+/** What the user reads: a cause that a person can act on has words of its own. */
 const describe = (error, code) => {
   if (code === 'native_runtime_artifacts_unverified') return describeArtifactFailure(artifactDiagnostic(error));
   if (code === 'bundle_message_reference_lost' || code === 'bundle_session_reference_lost') return describeReferenceFailure(error);
-  return redacted(String(error?.message ?? error ?? ''));
+  return describeStartupCode(code) ?? redacted(String(error?.message ?? error ?? ''));
 };
 
 /** A JSON parse error quotes the text around the fault, which may be part of a key: Node's two wordings, then Bun's. */
