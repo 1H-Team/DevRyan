@@ -876,12 +876,26 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     })).pipe(Layer.provide(layer)))),
     SessionRestart.node.replace(SessionRestart.node.mapLayer((layer) => Layer.effect(SessionRestart.Service, Effect.gen(function* () {
       const inner = yield* SessionRestart.Service;
-      return SessionRestart.Service.of({ resumeSuspendedSessions: checked(async () => {
+      return SessionRestart.Service.of({ resumeSuspendedSessions: releaseAbandonedChildClaims.pipe(Effect.andThen(checked(async () => {
         await bridge.awaitReady();
         if (startupClosed) await new Promise<void>((resolve) => startupWaiters.add(resolve));
-      }, 'restart.hydrate').pipe(Effect.andThen(mutate('restart.resume', undefined, undefined, inner.resumeSuspendedSessions))) });
+      }, 'restart.hydrate')), Effect.andThen(mutate('restart.resume', undefined, undefined, inner.resumeSuspendedSessions))) });
     })).pipe(Layer.provide(layer)))),
   ];
+  // A claim marks a session for core's own restart, which this host refuses: the
+  // task ledger owns what becomes of a subagent. Its run ended with the process
+  // before this one, and its claim would refuse every later prompt of the tree.
+  // A root keeps its claim: the message it was answering has its own recovery.
+  const releaseAbandonedChildClaims = Effect.suspend(() => {
+    const sessions = store, running = execution;
+    if (!sessions || !running) return Effect.void;
+    return Effect.gen(function* () {
+      for (const sessionID of yield* sessions.listSuspended()) {
+        const session = yield* sessions.get(sessionID);
+        if (session?.parentID && !(yield* running.isActive(sessionID))) yield* sessions.release(sessionID);
+      }
+    });
+  });
   const stop = async (sessionID: string) => {
     if (!execution) throw new HostRefusal('native_execution_unavailable', 503, 'session.hold', sessionID);
     const id = SessionSchema.ID.make(sessionID);
@@ -930,6 +944,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       const database=yield* Database.Service; removalDatabase=database;return database;
     })).pipe(Layer.provide(layer)),
     controls: {
+    releaseAbandonedChildClaims,
     queuedPrimaryIdleOwned:async({sessionID,messageID,permit}:{readonly sessionID:string;readonly messageID?:string;readonly permit:OperationPermit})=>withRemovalPermit({operation:'queued.input.inspect',sessionID,messageID},permit,async()=>{
       const dependencies=queuedDependencies();
       const row=await runControllerEffect(dependencies.store.get(SessionSchema.ID.make(sessionID)));

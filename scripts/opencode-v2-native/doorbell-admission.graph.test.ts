@@ -402,3 +402,21 @@ check('a deferred wake on a reverted session waits in the doorbell until the rev
   yield* h.sql.unsafe('UPDATE session_v2 SET revert=NULL WHERE id=?',[sessionID]).pipe(Effect.orDie);
   yield* h.execution.poke(sessionID);yield* h.settled;expect(h.drains).toEqual([['msg_muted']]);
 }));
+test('after a crash a subagent\'s claim no longer refuses the next prompt, and the root keeps its own for its recovery',async()=>{
+  const root=await scratch(),child=SessionSchema.ID.make('ses_doorbell_child');
+  const claims=(h:Host)=>h.sql.unsafe<{id:string;claimed:number}>('SELECT id,time_suspended IS NOT NULL AS claimed FROM session_v2 ORDER BY id').pipe(Effect.orDie,Effect.map(rows=>rows.map(row=>[row.id,Boolean(row.claimed)])));
+  const idle=(h:Host)=>Effect.promise(()=>h.gates.controls.queuedPrimaryIdleOwned({sessionID,messageID:'msg_next',permit}).then(()=>'idle',(error:unknown)=>error instanceof HostRefusal?error.code:String(error)));
+  await lifetime(root,h=>Effect.gen(function*(){
+    yield* h.bus.publish(SessionEvent.Created,Schema.decodeUnknownSync(SessionEvent.Created.data)({...h.created,sessionID:child,parentID:sessionID,slug:'child'}));
+    yield* h.sql.unsafe('UPDATE session_v2 SET time_suspended=1').pipe(Effect.orDie);
+  }));
+  await lifetime(root,h=>Effect.gen(function*(){
+    yield* h.gates.controls.releaseAbandonedChildClaims;
+    expect(yield* claims(h)).toEqual([[sessionID,true],[child,false]]);
+    expect(yield* idle(h)).toBe('native_queued_input_blocked');
+    yield* h.sql.unsafe('UPDATE session_v2 SET time_suspended=NULL WHERE id=?',[sessionID]).pipe(Effect.orDie);
+    expect(yield* idle(h)).toBe('idle');
+    yield* h.sql.unsafe('UPDATE session_v2 SET time_suspended=1 WHERE id=?',[child]).pipe(Effect.orDie);
+    expect(yield* idle(h)).toBe('native_queued_input_blocked');
+  }));
+});
