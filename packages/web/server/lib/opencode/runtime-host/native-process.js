@@ -6,6 +6,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { sessionExecutionProfile, verifySessionExecutionLauncher } from '@devryan/harness-runtime/lib/session-execution.js';
 import { startParentDeathWatchdog } from '../parent-death-watchdog.js';
 import { registerManagedOpenCodeProcess, unregisterManagedOpenCodeProcess, reapOrphanedManagedOpenCodeProcesses } from '../managed-process-registry.js';
+import { recordControllerBoot } from './native-controller-record.js';
 import { NATIVE_PROCESS_LIMITS, parseNativeBoot, parseNativeCommand, parseNativeReply, encodeNativeProcessMessage } from './native-process-protocol.js';
 import { NativeCommandRefusal } from './native-command-refusal.js';
 import { createDiagnosticSanitizer, sanitizeNativeSchemaPath } from '@devryan/harness-runtime/lib/sanitizer.js';
@@ -58,6 +59,7 @@ export const prepareSupervisedController = async (boot, supervisor) => {
   if (await fs.promises.realpath(controlBase) !== controlBase || !(await fs.promises.lstat(controlBase)).isDirectory()) throw failure('native_controller_roots_invalid');
   const controlDirectory = path.join(controlBase, boot.instanceID);
   await fs.promises.mkdir(controlDirectory, { mode: 0o700 });
+  await recordControllerBoot(controlDirectory);
   const profile = path.join(controlDirectory, 'controller.sb'), receiptPath = path.join(controlDirectory, 'termination.json');
   await fs.promises.writeFile(profile, sessionExecutionProfile({ viewDirectory: databaseDirectory, scratchDirectory: boot.globals.tmp,
     auxiliaryDirectory, socketDirectory: null, writableDirectories, deniedReadDirectories }), { flag: 'wx', mode: 0o600 });

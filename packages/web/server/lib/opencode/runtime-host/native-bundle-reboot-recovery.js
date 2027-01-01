@@ -123,6 +123,11 @@ async function readIntent(controlRoot) {
   } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
+export async function supersedeNativeBundleRebootRecovery(controlRoot, intent) {
+  const { fenceID } = intent ?? await readIntent(controlRoot);
+  await fs.rename(intentPath(controlRoot), path.join(controlRoot, 'recovery', `reboot-superseded-${fenceID}.json`));
+}
+
 /** Trusted native action only; prepares evidence but never reboots the machine. */
 export async function beginNativeBundleRebootRecovery({ controlRoot, expectedRevision, readBootIdentity = readMacosBootIdentity,
   assertOwnerAbsent = assertNoLiveOwner, verifyArtifacts = verifyNativeRuntimeArtifacts, ownerLost = executionHostOwnerLost }) {
@@ -156,7 +161,7 @@ export async function beginNativeBundleRebootRecovery({ controlRoot, expectedRev
         // The evidence under an unfinished fence changed, so it can never
         // complete. Leases it already recovered stay recovered; retire it and
         // fence the current evidence instead of refusing every later launch.
-        await fs.rename(intentPath(controlRoot), path.join(controlRoot, 'recovery', `reboot-superseded-${prior.fenceID}.json`));
+        await supersedeNativeBundleRebootRecovery(controlRoot, prior);
       }
       const ledgers = await readBundleLeaseInventory(launch, { allRecords: true });
       if (canonicalJSON(before.map(row => row.root)) !== canonicalJSON(ledgers.map(row => row.root))) throw fail('bundle_reboot_recovery_changed');

@@ -1560,7 +1560,9 @@ receipt file is absent, reserved more than ten minutes earlier, is cancelled as
 never started: the supervisor creates its receipt exclusively before it forks,
 the confined command cannot write beside its view, and no owner of the bundle is
 alive to launch a late supervisor. An existing but empty or invalid receipt
-means the command may have run and stays held. It refuses while a live process
+means the command may have run and stays held, unless a restart of the computer
+completed it first (below). A call that was still copying its view has no kind yet
+and started nothing; it is cancelled like a control lease. It refuses while a live process
 owns the bundle (`assertNoLiveOwner`). It cancels and cleans through the existing
 `recoverExecutionLeases` and logs the `bundle_lease_recovery` startup phase only
 when it has work. It never throws; anything left unsettled still fails the
@@ -1577,6 +1579,44 @@ finishes them.
 upgrade work; full bundle verification still owns admission. Its refusal carries
 identifier-only `detail` (ledger prefix, lease token, state, kind), which the
 startup upgrade writes to the log.
+
+`native-bundle-stopped-runtime.js` (`settleStoppedRuntimeAtStartup`) is the one
+place that clears what a run that did not end by itself left in the way, inside
+`bootstrap.lock` and before any recovery step. With a live holder of
+`orchestration/owner.lock` it touches nothing (`owned`). In order:
+
+1. Locks that name their holder by process number only are taken away when that
+   number now belongs to a process started after the lock was written: the
+   orchestration owner (by its last renewal, silent for 45 s), `selection.lock`,
+   the provider recovery, context and change-history locks.
+2. Entries of ended owners leave both process registries; a controller that still
+   runs is ended by its exact instance, a foreign process at its number never. A
+   registry that cannot be read is refused and kept; after a restart of the
+   computer it is renamed to `*.unreadable-<id>`.
+3. A change history (`session-mutations/<key>`) without a state reference and
+   without a view never reached its first record and is removed.
+4. A prepared reboot recovery is finished. When its evidence has changed and the
+   restart is proven as below, it is retired.
+5. Receipts without an end (the launcher was killed, or the power failed) are
+   completed as killed commands, when a restart of the computer is proven.
+6. Ended controller folders go, except the newest 32 and the one a rollback names:
+   every launch makes one, and recovery reads them all.
+
+The proof of a restart: every folder under `.native-controller` belongs to an
+earlier boot. Each launch makes its folder before anything of it runs, so nothing
+of the bundle can then be running. A folder names its boot in `boot.json` (the
+kernel's boot-session UUID). A folder of a version that wrote none (up to v2.0.17)
+counts as earlier when it was made more than five minutes before this boot and the
+kernel's boot time agrees with the start time of process 1 within two minutes; the
+first follows every change of the clock and the second does not, so a changed clock
+proves nothing. Otherwise it is marked as seen in this boot (`observed`), and the
+next restart proves it. The one case this misses is a clock set back before the
+crash and forward again after it, within one boot. Beside a completed receipt,
+`ended-by-restart.json` says that a later start wrote it.
+
+Without the proof the receipts stay as they are. If a lease or a task then cannot
+be settled, the start ends with `bundle_restart_required`, whose sentence asks for
+the restart that gives the proof; no button or preparation is needed.
 
 The trusted native action `beginNativeBundleRebootRecovery` in
 `native-bundle-reboot-recovery.js` prepares `recovery/reboot.json` under the
@@ -1889,6 +1929,11 @@ claim on that member is released through the held-tree `removal.release-claim`
 permit (`release-removal-claim-owned`); an active member or a member that was not
 settled is never released and still refuses deletion. Quiet retention removal
 keeps refusing any claim.
+At the controller's start, before core's own restart step (which this host refuses),
+the claims of inactive subagent sessions are released (`releaseAbandonedChildClaims`):
+their process has ended, the task ledger decides what becomes of them, and a claim
+left behind would refuse every later prompt of the conversation. A root keeps its
+claim for the recovery of the message it was answering.
 Startup inherits unfinished native removals only after full selected-bundle
 verification supplies the checkpoint's preserved state ref and object ID. The
 mutation ledger compares the inherited decision and each member's generation
@@ -2129,7 +2174,7 @@ instance, closed phase, and physical exit on every commit. A failed ledger save
 retains that proof for Retry Apply; a later controller invalidates it. The strict
 `bundle_task_unsettled` verifier remains unchanged.
 
-`native-bundle-task-recovery.js` runs under the default bundle bootstrap lock after native lease recovery and before strict verification/upgrade. It settles active managed task records through a temporary scheduler in load-only mode and ordinary atomic ledger ownership, preserving canonical child references and resumable results without prompting, observing, launching queued work or arming automatic recovery. Authority requires absence of another host owner, confined termination receipts for every retained controller instance (at least one), empty controller/provider process registries, settled execution leases, and repeated verification of the temporary ledger owner. Missing, malformed or linked receipts, live/unknown owners and unsettled writers leave the active records untouched, so the existing strict bundle gate still refuses startup. PID absence alone never settles tasks. A crash leaves its controller in the process registry; recovery first reaps entries whose owner is gone, as the next launch would. Windows cold recovery remains disabled until its native ownership proof is available.
+`native-bundle-task-recovery.js` runs under the default bundle bootstrap lock after native lease recovery and before strict verification/upgrade. It settles active managed task records through a temporary scheduler in load-only mode and ordinary atomic ledger ownership, preserving canonical child references and resumable results without prompting, observing, launching queued work or arming automatic recovery. Authority requires absence of another host owner, confined termination receipts for every retained controller instance (at least one), empty controller/provider process registries, settled execution leases, and repeated verification of the temporary ledger owner. Missing, malformed or linked receipts, live/unknown owners and unsettled writers leave the active records untouched, so the existing strict bundle gate still refuses startup. PID absence alone never settles tasks. What a crash leaves in the process registry is gone by then (`native-bundle-stopped-runtime.js`). Windows cold recovery remains disabled until its native ownership proof is available.
 
 
 ## Native result collection and assigned plans
@@ -2347,4 +2392,4 @@ and unclaimed. `resumeWaitingProjects()` runs it after a start that opened its p
 
 The controller loads every project before it answers, so its start deadline grows by
 half a second for each. `describeStartupCode` in `@devryan/shared-runtime` holds the
-sentences for the limits a person's own files can reach.
+sentences for the limits a person's own files can reach and for what a crash can leave.

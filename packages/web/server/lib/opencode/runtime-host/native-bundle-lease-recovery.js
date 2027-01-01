@@ -96,7 +96,10 @@ export async function recoverAbandonedControlLeases({ launch, createRuntime = ({
   const storage = path.join(launch.webDataDirectory, 'harness', 'session-mutations');
   const inventory = await readBundleLeaseInventory(launch, { unfinished: true });
   const processLedgers = inventory.filter(ledger => ledger.records.some(row => row.value.executionKind === 'process' && needsRecovery(row.value)));
-  const ledgers = inventory.map(ledger => ({ ...ledger, abandoned: lease => neverSpawnedControlLease(lease)
+  // A tool call gets its kind when it is claimed, after its view is ready and before
+  // anything is started, so a run that ended while it copied a view left nothing running.
+  const unclaimed = lease => lease.executionKind === undefined && ['preparing', 'ready', 'cancelled'].includes(lease.state);
+  const ledgers = inventory.map(ledger => ({ ...ledger, abandoned: lease => (neverSpawnedControlLease(lease) || unclaimed(lease))
     && typeof lease.viewDirectory === 'string' && path.resolve(lease.viewDirectory) === lease.viewDirectory
     && containsPath(path.join(ledger.root, 'views'), lease.viewDirectory) && lease.viewDirectory !== path.join(ledger.root, 'views') }))
     .filter(ledger => ledger.records.some(row => needsRecovery(row.value) && (ledger.abandoned(row.value) || row.value.executionKind === 'process')));

@@ -22,7 +22,7 @@ import {protectNativeSetupSource,removeNativeSetupSource,resetAbandonedNativeSet
 import {canonicalJSON,isRecord,readBundleJSON,sha256} from './bundle-migration-inventory.js';
 import {reclaimReusedLock} from './native-setup-local-owners.js';
 import {upgradeSelectedNativeBundleAtStartup} from './native-bundle-startup-upgrade.js';
-import {finishNativeBundleRebootRecoveryAtStartup} from './native-bundle-reboot-recovery.js';
+import {settleStoppedRuntimeAtStartup} from './native-bundle-stopped-runtime.js';
 import {recordStartupBundleUpgradeFailure} from './bundle-startup-upgrade-status.js';
 import {recoverSelectedBundleLeasesAtStartup} from './native-bundle-lease-recovery.js';
 import {recoverSelectedBundleTasksAtStartup} from './native-bundle-task-recovery.js';
@@ -182,10 +182,15 @@ export async function provisionDefaultNativeBundle({env=process.env,home=os.home
    await recoverRuntimeBundleRebind({ controlRoot });
    const selected=readRuntimeBundleBinding({DEVRYAN_RUNTIME_BUNDLE_ROOT:controlRoot},{allowHeldInspection:true});
    if(selected.admission==='held'||selected.selection.reconciliationRequired)return controlRoot;
-   await finishNativeBundleRebootRecoveryAtStartup({controlRoot,verifyArtifacts});
+   const stopped=await settleStoppedRuntimeAtStartup({controlRoot,verifyArtifacts});
    // Every verification below refuses an unsettled lease of the selected bundle.
-   await recoverSelectedBundleLeasesAtStartup({controlRoot,verifyArtifacts});
-   await recoverSelectedBundleTasksAtStartup({controlRoot});
+   const leases=await recoverSelectedBundleLeasesAtStartup({controlRoot,verifyArtifacts});
+   const tasks=await recoverSelectedBundleTasksAtStartup({controlRoot});
+   // The verification would refuse too, without saying what helps.
+   if(leases.status==='failed'||tasks.status==='failed'){
+    if(stopped.status==='owned')throw fail('bundle_upgrade_owner_active');
+    if(stopped.restartRequired)throw fail('bundle_restart_required');
+   }
    if(await exists(sourceRoot))await removeNativeSetupSource({controlRoot,sourceRoot,verifySelected:async()=>{
     const store=createRuntimeBundleStore({controlRoot,allowRecoveredInputStartup:true,runMigration:async()=>{throw fail('bundle_migration_generation_invalid');},
      withQuiescedSource:async()=>{throw fail('bundle_quiescence_unverified');},

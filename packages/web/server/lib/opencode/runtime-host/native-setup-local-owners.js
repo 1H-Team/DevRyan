@@ -22,7 +22,7 @@ const existing = async file => {
 // and has 1 s resolution; the tolerance absorbs it and small clock steps.
 const PID_REUSE_TOLERANCE_MS = 2_000;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const processStartedAt = pid => {
+export const processStartedAt = pid => {
   const current = processIdentity(pid, (command, args, options) => spawnSync(command, args, { ...options, env: { ...options.env, TZ: 'UTC0' } }));
   if (!current) return null;
   const match = /^[A-Z][a-z]{2} ([A-Z][a-z]{2}) (\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/.exec(current.startIdentity);
