@@ -89,10 +89,11 @@ pub fn view<S: 'static>(state: &State, copied: Copied, theme: &Theme, cx: &Cx<S>
                     let quit = act(theme, "quit", "Quit DevRyan", Kind::Outline, ask, Request::Act(Action::Quit));
                     col().items_center().gap(16.0).child(words).child(quit)
                 }
-                // No Retry: a long copy of the user's data goes on, and what hangs ends with the app.
+                // No Retry: it would interrupt a long copy of the user's data, as Quit does. The next start throws a half
+                // copy away and makes a new one (`discardCandidate` in runtime-bundle.js).
                 _ if *long => {
                     let advice = paragraph(
-                        "This is taking longer than usual. You can keep waiting, or quit and open DevRyan again.",
+                        "This is taking longer than usual. With a lot of data it can take several minutes, and waiting is safe. Quitting interrupts it, and DevRyan begins again at the next start.",
                         theme.muted.into(),
                     );
                     let quit = act(theme, "quit", "Quit DevRyan", Kind::Outline, ask, Request::Act(Action::Quit));

@@ -865,7 +865,7 @@ fn a_start_that_hangs_is_said_and_can_be_left() {
     assert_eq!(app.buttons(), [""; 0]);
     later(&mut app, 11);
     assert!(
-        app.hears("This is taking longer than usual.") && app.hears("copying your data"),
+        app.hears("waiting is safe. Quitting interrupts it, and DevRyan begins again at the next start.") && app.hears("copying your data"),
         "{:?}",
         app.heard()
     );
