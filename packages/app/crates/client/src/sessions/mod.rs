@@ -34,6 +34,8 @@ pub struct List {
 pub struct Project {
     pub id: String,
     pub name: String,
+    /// Its directory, normalized.
+    pub path: String,
     /// Its path as it is shown, `~` for the home directory.
     pub description: String,
     /// Whether it was collapsed when the server last heard of it.

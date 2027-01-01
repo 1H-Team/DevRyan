@@ -11,12 +11,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use devryan_app_client::Watching;
+use devryan_app_client::sessions::rows::normalized;
 use devryan_app_client::sessions::view::{Choices, Row, SessionRow, marks, rows};
 use devryan_app_client::sessions::{Dot, Kind as Group, List, Sessions};
 use devryan_app_ui::controls::{Kind, button};
 use devryan_app_ui::{Theme, icons, screens, theme, type_};
 use rune::{Cx, Cycle, El, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, TextEdit, TextHighlight, Tx, col, el, row, text, text_input};
 
+use crate::command::Command;
 use crate::launch_report::milestone;
 use crate::page::{Page, on};
 use crate::server::Server;
@@ -62,6 +64,10 @@ pub struct SessionsPage {
     focused: bool,
     /// The session that is open.
     current: Option<String>,
+    /// The server has not told its list yet: one on the screen is from before its restart.
+    awaits: bool,
+    /// The directory of a project to show once it has.
+    wanted: Option<String>,
 }
 
 impl SessionsPage {
@@ -115,7 +121,26 @@ impl SessionsPage {
         self.lay_out();
     }
 
+    /// Shows the project of this directory, if the list has it. Nobody else hears of it: a link names it, and
+    /// whoever writes a web page writes links.
+    fn find(&mut self, directory: &str) {
+        let wanted = normalized(directory);
+        let found = self
+            .list()
+            .and_then(|list| list.projects.iter().find(|project| Some(&project.path) == wanted.as_ref()));
+        let Some(key) = found.map(|project| format!("project:{}", project.id)) else {
+            return eprintln!("devryan-app: a project that is not in the list was not opened");
+        };
+        self.search = TextEdit::default();
+        self.searched();
+        if self.at(&key).is_some_and(|at| Self::expanded(&self.lines[at].row) == Some(false)) {
+            self.toggle(&key);
+        }
+        self.cursor = Some(key);
+    }
+
     /// Tells a new client which directories are open: the one the person had open last, and the open session's.
+    /// Only what its own list has: another's may be nobody's business here.
     fn open(&self) {
         let (Some(list), Some(server)) = (self.list(), &self.server) else { return };
         let session = self.lines.iter().find_map(|line| match &line.row {
@@ -620,15 +645,29 @@ impl Page for SessionsPage {
     fn connect(&mut self, server: Server) {
         self.watching = Some(server.client().sessions());
         self.server = Some(server);
-        // The list of the run before stays on the screen until there is a new one.
-        if self.list().is_some() {
-            self.open();
-        }
+        // The same person's list of the run before stays on the screen until there is a new one.
+        self.awaits = true;
     }
 
     fn disconnect(&mut self) {
         self.server = None;
         self.watching = None;
+    }
+
+    fn takes(&self, command: &Command) -> bool {
+        matches!(command, Command::OpenProject(_)) && self.server.is_some()
+    }
+
+    fn command(&mut self, command: &Command, tx: &mut Tx) {
+        let Command::OpenProject(directory) = command else { return };
+        if self.awaits {
+            self.wanted = Some(directory.clone());
+            return;
+        }
+        self.find(directory);
+        if let Some(key) = self.cursor.clone() {
+            tx.scroll_into_view_in(LIST, key);
+        }
     }
 
     fn woke(&mut self) {
@@ -651,8 +690,14 @@ impl Page for SessionsPage {
         self.sessions = Some(sessions);
         self.lay_out();
         if first && self.list().is_some() {
-            self.open();
             milestone("sessions");
+        }
+        if self.awaits && self.list().is_some() {
+            self.awaits = false;
+            self.open();
+            if let Some(directory) = self.wanted.take() {
+                self.find(&directory);
+            }
         }
         true
     }
@@ -674,5 +719,7 @@ impl Page for SessionsPage {
     }
 }
 
+#[cfg(test)]
+mod change;
 #[cfg(test)]
 mod tests;

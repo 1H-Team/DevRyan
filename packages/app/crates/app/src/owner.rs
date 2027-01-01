@@ -10,6 +10,7 @@ use devryan_app_backend::{Connection, Notice, Report};
 use devryan_app_lifecycle::{Action, Effect, Event, Lifecycle, Quitting, Run, State};
 
 use crate::command::Command;
+use crate::hosts::Hosts;
 use crate::page::Wake;
 
 /// What other threads tell the owner.
@@ -19,6 +20,8 @@ pub enum News {
     StopRequested,
     /// The user clicked a notification.
     Clicked(Option<Command>),
+    /// The saved servers are these now.
+    Hosts(Hosts),
 }
 
 /// Carries out every effect but `Quit`, which is the shell's.
@@ -37,6 +40,7 @@ pub struct Turn {
     pub notice: Option<Notice>,
     /// The user asked for the app from outside it.
     pub clicked: Option<Option<Command>>,
+    pub hosts: Option<Hosts>,
 }
 
 pub struct Owner {
@@ -115,6 +119,10 @@ impl Owner {
             },
             News::Clicked(command) => Turn {
                 clicked: Some(command),
+                ..Turn::default()
+            },
+            News::Hosts(hosts) => Turn {
+                hosts: Some(hosts),
                 ..Turn::default()
             },
             // A run that was given up may still report its connection.

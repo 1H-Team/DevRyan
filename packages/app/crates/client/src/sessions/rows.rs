@@ -365,6 +365,7 @@ pub fn projects(input: &Input) -> Vec<Project> {
         out.push(Project {
             id: project.id.clone(),
             name: project_name(project, path),
+            path: path.to_owned(),
             description: displayed(path, input.home),
             collapsed: project.collapsed,
             groups,

@@ -46,6 +46,7 @@ fn list() -> List {
     let project = |id: &str, groups| Project {
         id: id.into(),
         name: id.into(),
+        path: format!("/home/{id}"),
         description: format!("~/{id}"),
         collapsed: false,
         groups,

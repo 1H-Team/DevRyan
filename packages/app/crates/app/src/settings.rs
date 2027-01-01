@@ -5,6 +5,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use rune::ColorScheme;
 use serde_json::{Value, json};
@@ -37,8 +38,45 @@ fn root(home: &Path, variable: impl Fn(&str) -> Option<OsString>) -> Option<Path
 /// runtime bundle's, or the data root's while there is no bundle (`native-settings-directory.mjs`). The
 /// bundle is not verified here: only the window's place and appearance are taken from the file.
 pub fn read(root: &Path) -> Value {
+    settings_in(&directory(root))
+}
+
+fn directory(root: &Path) -> PathBuf {
     let bundles = bundles(env::home_dir().as_deref(), |name| env::var_os(name));
-    settings_in(&bundles.and_then(|bundles| selected(&bundles)).unwrap_or_else(|| root.into()))
+    bundles.and_then(|bundles| selected(&bundles)).unwrap_or_else(|| root.into())
+}
+
+/// Notices that the server has written the settings.
+pub struct Changes {
+    directory: Box<dyn Fn() -> PathBuf + Send>,
+    seen: Option<(PathBuf, SystemTime, u64)>,
+}
+
+impl Changes {
+    pub fn of(root: PathBuf) -> Self {
+        Self::within(move || directory(&root))
+    }
+
+    fn within(directory: impl Fn() -> PathBuf + Send + 'static) -> Self {
+        Self {
+            directory: Box::new(directory),
+            seen: None,
+        }
+    }
+
+    /// The settings, when they are others than at the last call. Ones that cannot be read are no change: they
+    /// say nothing about what the user has removed.
+    pub fn look(&mut self) -> Option<Value> {
+        let file = (self.directory)().join("settings.json");
+        let found = fs::metadata(&file).ok()?;
+        let now = Some((file, found.modified().ok()?, found.len()));
+        if now == self.seen {
+            return None;
+        }
+        let settings = json_in(&now.as_ref()?.0)?;
+        self.seen = now;
+        Some(settings)
+    }
 }
 
 fn settings_in(directory: &Path) -> Value {
@@ -123,6 +161,23 @@ mod tests {
         assert_eq!(settings_in(&home), Value::Null);
         fs::write(home.join("settings.json"), "{\"themeMode\":").unwrap();
         assert_eq!(settings_in(&home), Value::Null);
+    }
+
+    #[test]
+    fn settings_are_noticed_once_when_they_change_and_not_while_they_cannot_be_read() {
+        let home = TestHome::new();
+        let (at, file) = (home.to_path_buf(), home.join("settings.json"));
+        let mut changes = Changes::within(move || at.clone());
+        assert_eq!(changes.look(), None);
+        fs::write(&file, r#"{"a":1}"#).unwrap();
+        assert_eq!(changes.look(), Some(json!({ "a": 1 })));
+        assert_eq!(changes.look(), None);
+        fs::write(&file, r#"{"a":"#).unwrap();
+        assert_eq!(changes.look(), None);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(changes.look(), None);
+        fs::write(&file, r#"{"a":22}"#).unwrap();
+        assert_eq!(changes.look(), Some(json!({ "a": 22 })));
     }
 
     #[test]

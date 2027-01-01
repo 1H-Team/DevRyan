@@ -32,6 +32,8 @@ const SIZE: (f32, f32) = (1280.0, 800.0);
 const MIN_SIZE: (f32, f32) = (800.0, 520.0);
 /// How soon a stop signal is seen.
 const STOP_CHECK: Duration = Duration::from_millis(200);
+/// How many of those pass between two looks at the settings' file.
+const SETTINGS_CHECK: u32 = 5;
 
 /// The app of `shell`, without its command line and window options: what the tests run headless.
 pub fn app(shell: impl FnOnce(AppHandle<Shell>) -> Shell + 'static) -> App<Shell> {
@@ -113,6 +115,7 @@ pub fn run(options: Options) -> ExitCode {
     let backend = options.backend;
     let root = settings::data_root();
     let home = root.clone();
+    let mut changes = root.clone().map(settings::Changes::of);
     let kept = root.as_deref().map(settings::read).unwrap_or_default();
     let places = root.map(|root| Places::load(root, &kept)).unwrap_or_default();
     let first = places.first();
@@ -135,7 +138,17 @@ pub fn run(options: Options) -> ExitCode {
     };
     let windows = app.handle();
     thread::spawn(move || {
-        while !sys::stop_requested() {
+        for round in 0_u32.. {
+            if sys::stop_requested() {
+                break;
+            }
+            // The settings page is the server's, and any client of it may take a server away.
+            if round % SETTINGS_CHECK == 0
+                && let Some(settings) = changes.as_mut().and_then(settings::Changes::look)
+            {
+                let _ = stop.send(News::Hosts(Hosts::read(&settings)));
+                windows.wake();
+            }
             thread::sleep(STOP_CHECK);
         }
         let _ = stop.send(News::StopRequested);

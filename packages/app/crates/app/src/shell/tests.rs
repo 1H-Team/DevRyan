@@ -771,6 +771,86 @@ fn the_diagnostics_name_the_failure_and_nothing_of_the_machine() {
 }
 
 #[test]
+fn a_password_is_gone_from_the_form_once_it_is_sent() {
+    let (mut hosts, _asked) = elsewhere(false);
+    hosts.default = Some("office".into());
+    let mut app = Window::knowing(hosts);
+    app.waits_for("Unlock DevRyan");
+    app.types("password", "not this");
+    let typed = |app: &Window| app.runtime.state.guests["office"].form.password.text.to_string();
+    assert_eq!(typed(&app), "not this");
+    app.press("connect");
+    assert_eq!(typed(&app), "");
+}
+
+/// What is still answered to whoever was there before ends their session, not the next one.
+#[test]
+fn each_sign_in_has_a_session_of_its_own() {
+    let (mut hosts, _asked) = elsewhere(false);
+    hosts.default = Some("office".into());
+    let mut app = Window::knowing(hosts);
+    app.waits_for("Unlock DevRyan");
+    let now = |app: &Window| app.runtime.state.guests["office"].connection().unwrap().clone();
+    let before = now(&app);
+    app.types("password", "made up");
+    app.press("connect");
+    app.waits_for("pressed 0, connected");
+    before.sign_out();
+    assert!(now(&app).signed_in());
+}
+
+#[test]
+fn a_sign_in_names_its_server_and_says_when_a_link_brought_it() {
+    let (hosts, _asked) = elsewhere(true);
+    let address = hosts.saved[0].address.to_string();
+    let mut app = Window::knowing(Hosts {
+        default: Some("office".into()),
+        ..hosts.clone()
+    });
+    app.waits_for("Sign in to DevRyan");
+    assert!(app.hears("Office") && app.hears(&address), "{:?}", app.heard());
+    assert!(!app.hears("A link outside DevRyan"));
+
+    let mut app = Window::knowing(hosts);
+    app.ready();
+    app.link("devryan://host/office");
+    app.waits_for("Sign in to DevRyan");
+    assert!(app.hears("A link outside DevRyan opened this server."), "{:?}", app.heard());
+    // The user's own way there is no link's.
+    app.press("use-local");
+    app.runtime.update(|shell, _| assert!(shell.show(MAIN, "office")));
+    app.frame();
+    assert!(app.hears("Sign in to DevRyan") && !app.hears("A link outside DevRyan"));
+}
+
+/// A notification is this machine's, whatever server the front window shows.
+#[test]
+fn a_clicked_notification_opens_its_session_on_this_machines_server() {
+    let (hosts, _asked) = elsewhere(false);
+    let mut app = Window::knowing(hosts);
+    app.ready();
+    app.link("devryan://host/office");
+    app.waits_for("Unlock DevRyan");
+    app.types("password", "made up");
+    app.press("connect");
+    app.waits_for("pressed 0, connected");
+    app.new_window();
+    let click = |app: &mut Window| {
+        app.backend.send(News::Clicked(Some(Command::OpenSession("ses_1".into())))).unwrap();
+        app.frame();
+    };
+    click(&mut app);
+    assert_eq!(app.buttons(), ["pressed 0, connected"], "the other server was asked");
+    assert_eq!(app.other("main-2", |window| buttons(window)), ["pressed 100, connected"]);
+    // With no window there, the front one goes.
+    app.runtime.request_close_window("main-2");
+    app.frame();
+    click(&mut app);
+    assert_eq!(app.runtime.state.views[MAIN].host, LOCAL);
+    assert_eq!(app.buttons(), ["pressed 100, connected"]);
+}
+
+#[test]
 fn a_start_that_hangs_is_said_and_can_be_left() {
     let mut app = Window::open();
     let later = |app: &mut Window, seconds| {
